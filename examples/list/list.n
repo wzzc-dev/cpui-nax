@@ -1,0 +1,205 @@
+mod list
+
+import fmt
+import os
+import cpui.core as core
+import cpui.ui as ui
+
+// ---------------------------------------------------------------------------
+// list: 100k-row virtual List, KeyedList and Table rendered offscreen.
+// Only visible rows become nodes, proving virtualization.
+// ---------------------------------------------------------------------------
+
+type list_app_t:ui.app_t = struct {
+    int rows = 100000
+    int selected = -1
+    int keyed_selected = -1
+    int table_selected = -1
+    int visible_list_rows = 0
+    int visible_keyed_rows = 0
+    int visible_table_rows = 0
+    int changes = 0
+    ui.sort_t sort = ui.sort_t.none()
+}
+
+fn list_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    self.visible_list_rows = 0
+    self.visible_keyed_rows = 0
+    self.visible_table_rows = 0
+    var cols = [ui.table_column_t.new('Name').w_fill().sortable(), ui.table_column_t.new('Value').w(90.0).align(core.text_align_t.END)]
+    ui_p.column().w_fill().p(20.0).gap(10.0).children(fn(ptr<ui.ui_t> body) {
+        body.heading('CPUI 100k virtual list on Nax')
+        body.text('A 100,000 row virtual list, keyed list and table render only their visible rows.').muted()
+
+        var lst = body.list(self.rows).w_fill().h(230.0).row_height(24.0).scrollbar_gutter().bordered().rounded_md()
+        var lresp = lst.show(fn(ptr<ui.ui_t> rowui, int i) {
+            self.visible_list_rows += 1
+            var btn = rowui.button(fmt.sprintf('Row %d', i + 1)).ghost().small()
+            if btn.clicked() {
+                self.selected = i
+                self.changes += 1
+            }
+        })
+        var top = ui_p.top_row(lresp)
+        body.text(fmt.sprintf('List: rows=%d offset=%.0f top_row=%d visible=%d selected=%d', self.rows, ui_p.scroll_offset(lresp), top.row(), self.visible_list_rows, self.selected)).text_sm().muted()
+
+        var kl = body.list(self.rows).w_fill().h(90.0).row_height(22.0).scrollbar_gutter().bordered().rounded_md()
+        var kl2 = kl.row_key(fn(int idx):string {
+            return fmt.sprintf('key-%d', idx)
+        })
+        var kresp = kl2.show(fn(ptr<ui.ui_t> rowui2, int j) {
+            self.visible_keyed_rows += 1
+            var b2 = rowui2.button(fmt.sprintf('Keyed %d', j + 1)).ghost().small()
+            if b2.clicked() {
+                self.keyed_selected = j
+                self.changes += 1
+            }
+        })
+        body.text(fmt.sprintf('Keyed list: visible=%d selected=%d', self.visible_keyed_rows, self.keyed_selected)).text_sm().muted()
+
+        var tbl = body.table(cols, self.rows).selected(&self.table_selected).sort(&self.sort).h(190.0).scrollbar_gutter().snap_start()
+        var tresp = tbl.show(fn(ptr<ui.table_row_t> row, int k) {
+            self.visible_table_rows += 1
+            row.text(fmt.sprintf('Item %d', k + 1))
+            row.text(fmt.sprintf('%d KB', (k + 1) * 3))
+        })
+        if tresp.changed() {
+            self.table_selected = self.table_selected
+            self.changes += 1
+        }
+        body.text(fmt.sprintf('Table: rows=%d visible=%d selected=%d sort=%d/%d hovered=%d', self.rows, self.visible_table_rows, self.table_selected, self.sort.column(), bi(self.sort.is_descending()), tresp.hovered())).text_sm().muted()
+    })
+}
+
+fn bi(bool b):int {
+    if b { return 1 }
+    return 0
+}
+
+fn list_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn list_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn list_app_t.update(&self, ptr<ui.app_control_t> app) {
+    if app.window_count() == 0 {
+        app.quit()
+    }
+}
+
+fn find_node_rect(ptr<ui.context_t> ctx, ui.node_kind_t kind, string label):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == kind && n.text == label { return n.rect }
+    }
+    return core.rect_t{}
+}
+
+fn click_center(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.app_t app, core.rect_t r) {
+    var x = r.x + r.w * 0.5
+    var y = r.y + r.h * 0.5
+    ctx.input.has_pointer = true
+    ctx.input.pointer = core.point_t.new(x, y)
+    ctx.input.pressed = true
+    ctx.input.down = true
+    ctx.input.released = false
+    ctx.frame(target, app)
+    ctx.input.pressed = false
+    ctx.input.down = false
+    ctx.input.released = true
+    ctx.frame(target, app)
+    ctx.input.released = false
+}
+
+fn json_out(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.frame_output_t out, ref<list_app_t> app):string {
+    var j = '{'
+    j = j + fmt.sprintf('"app":"list","rows":%d,"width":%d,"height":%d,"nodes":%d,"damaged":%.1f,', app.rows, target.canvas.width_v, target.canvas.height_v, ctx.last_nodes.len(), out.damaged())
+    j = j + fmt.sprintf('"state":{"selected":%d,"keyed_selected":%d,"table_selected":%d,"visible_list":%d,"visible_keyed":%d,"visible_table":%d,"changes":%d,"sort_column":%d,"sort_desc":%d}}', app.selected, app.keyed_selected, app.table_selected, app.visible_list_rows, app.visible_keyed_rows, app.visible_table_rows, app.changes, app.sort.column(), bi(app.sort.is_descending()))
+    return j
+}
+
+fn main() {
+    var png_path = 'list.png'
+    var json_path = ''
+    var simulate = false
+    var theme_name = 'light'
+    var args = os.args()
+    var i = 1
+    for i < args.len() {
+        var a = args[i]
+        if a == '--png' && i + 1 < args.len() {
+            png_path = args[i + 1]
+            i += 2
+        } else if a == '--json' && i + 1 < args.len() {
+            json_path = args[i + 1]
+            i += 2
+        } else if a == '--theme' && i + 1 < args.len() {
+            theme_name = args[i + 1]
+            i += 2
+        } else if a == '--simulate' {
+            simulate = true
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    var theme = core.theme_t.light()
+    if theme_name == 'dark' { theme = core.theme_t.dark() }
+    var target = ui.offscreen_t.new(900.0 as f32, 640.0 as f32, 1.0)
+    var ctx = ui.context_t.new(theme)
+    var app = new list_app_t()
+    ui.app_t handle = app
+    var out = ctx.frame(&target, handle)
+
+    if simulate {
+        // 1) Click virtual list Row 1 (index 0).
+        var row1 = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Row 1')
+        if row1.w > 0.0 { click_center(&ctx, &target, handle, row1) }
+        // 2) Wheel-scroll the list viewport by 300 px (moves offset to row 12).
+        var lrect = core.rect_t{}
+        var lfound = false
+        for int li = 0; li < ctx.last_nodes.len(); li += 1 {
+            var ln = ctx.last_nodes[li]
+            if !lfound && ln.kind == ui.node_kind_t.BOX && ln.scroll_content_v > 1000.0 {
+                lrect = ln.rect
+                lfound = true
+            }
+        }
+        if lrect.w > 0.0 {
+            ctx.input.has_pointer = true
+            ctx.input.pointer = core.point_t.new(lrect.x + lrect.w * 0.5, lrect.y + lrect.h * 0.5)
+            ctx.input.scroll = 300.0
+            ctx.frame(&target, handle)
+            ctx.input.scroll = 0.0
+            ctx.frame(&target, handle)
+        }
+        // 3) Click a scrolled-visible list row (Row 13).
+        var row13 = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Row 13')
+        if row13.w > 0.0 { click_center(&ctx, &target, handle, row13) }
+        // 4) Click first visible table row cell and sort header.
+        var item1 = find_node_rect(&ctx, ui.node_kind_t.TEXT, 'Item 1')
+        if item1.w > 0.0 { click_center(&ctx, &target, handle, item1) }
+        var name_hdr = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Name')
+        if name_hdr.w > 0.0 { click_center(&ctx, &target, handle, name_hdr) }
+        // 5) Click keyed list row 1.
+        var key1 = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Keyed 1')
+        if key1.w > 0.0 { click_center(&ctx, &target, handle, key1) }
+        ctx.input.has_pointer = false
+        out = ctx.frame(&target, handle)
+    }
+
+    var png_ok = core.write_png(png_path, target.canvas)
+    var ps = 'failed'
+    if png_ok { ps = 'ok' }
+    fmt.printf('list: frame %dx%d rows=%d nodes=%d damaged=%.1f visible_list=%d visible_keyed=%d visible_table=%d selected=%d keyed_selected=%d table_selected=%d changes=%d sort=%d/%d\n', target.canvas.width_v, target.canvas.height_v, app.rows, ctx.last_nodes.len(), out.damaged(), app.visible_list_rows, app.visible_keyed_rows, app.visible_table_rows, app.selected, app.keyed_selected, app.table_selected, app.changes, app.sort.column(), bi(app.sort.is_descending()))
+    fmt.printf('list: png %s -> %s\n', png_path, ps)
+    if json_path != '' {
+        var j = json_out(&ctx, &target, out, app)
+        var ok = core.write_text(json_path, j)
+        var js = 'failed'
+        if ok { js = 'ok' }
+        fmt.printf('list: json %s -> %s\n', json_path, js)
+    }
+}

@@ -34,7 +34,24 @@ pub type node_kind_t = enum {
     NUMBER_INPUT,
     TIME_INPUT,
     SIDEBAR_ITEM,
+    SELECT,
+    COMBOBOX,
+    CALENDAR_DAY,
+    TREE_ITEM,
+    MENU_BAR_ITEM,
+    MENU_ITEM,
+    RESIZE_HANDLE,
+    REORDER_ROW,
+    OPTION,
+    TOGGLE_GROUP_ITEM,
+    COLOR_PICKER,
+    COLOR_CHANNEL,
+    COLOR_PRESET,
+    FLOATING_TITLE,
 }
+
+pub type action_fn_t = fn():void
+pub type key_fn_t = fn(int):string
 
 pub type response_t = struct {
     int id_v = 0
@@ -160,6 +177,70 @@ pub type node_t = struct {
     bool link_v = false
     bool line_v = false
     f32 icon_size_v = -1.0
+
+    // Phase 3 data / overlay / interaction extensions
+    f32 scroll_offset_v = 0.0
+    f32 scroll_content_v = 0.0
+    f32 scroll_view_v = 0.0
+    f32 scroll_row_h_v = 28.0
+    core.scrollbar_show_t scrollbar_v = core.scrollbar_show_t.AUTO
+    bool scroll_gutter_v = false
+    int column_idx_v = -1
+    string key_v = ''
+    int depth_v = 0
+    bool has_children_v = false
+    bool open_v = false
+    string shortcut_v = ''
+    bool danger_v = false
+    bool active_item_v = false
+    bool hidden_v = false
+    ptr<core.point_t>? point_bound = null
+    ptr<core.size_t>? size_bound = null
+    f32 drag_dx_v = 0.0
+    f32 drag_dy_v = 0.0
+    ptr<[string]>? multi_bound = null
+
+    // Phase 3 data widgets / overlays
+    core.rect_t hit_clip_v = core.rect_t{}
+    bool hit_clipped_v = false
+    ptr<core.date_t>? date_bound = null
+    ptr<core.date_range_t>? range_bound = null
+    ptr<core.color_t>? color_bound = null
+    ptr<[string]>? selection_bound = null
+    ptr<[string]>? expanded_bound = null
+    [core.date_t] disabled_dates_v = []
+    [int] disabled_weekdays_v = []
+    core.date_t min_date_v = core.date_t{}
+    core.date_t max_date_v = core.date_t{}
+    core.date_t date_v = core.date_t{}
+    bool cal_range_v = false
+    bool cal_in_range_v = false
+    bool cal_start_v = false
+    bool cal_end_v = false
+    bool cal_today_v = false
+    bool cal_outside_v = false
+    bool cal_disabled_v = false
+    int cal_year_v = 0
+    int cal_month_v = 0
+    int cal_owner_v = -1
+    int color_channel_v = 0
+    core.color_t color_v = core.color_t{}
+    int color_owner_v = -1
+    int combo_mode_v = 0
+    int combo_highlight_v = -1
+    int overlay_owner_v = -1
+    int panel_idx_v = -1
+    bool tree_open_v = false
+    int tree_owner_v = -1
+    f32 resize_min_v = 0.0
+    f32 resize_max_v = 100000.0
+    f32 resize_min_h_v = 60.0
+    bool resize_second_v = false
+    bool resize_vertical_v = false
+    [string] disabled_values_v = []
+    [core.color_t] preset_colors_v = []
+    bool alpha_v = false
+    action_fn_t? action_cb = null
 }
 
 pub type context_state_t = struct {
@@ -204,6 +285,79 @@ pub type context_state_t = struct {
     core.theme_t theme_val = core.theme_t.light()
     core.appearance_t appearance = core.appearance_t.SYSTEM
     f32 zoom_val = 1.0
+
+    // Scroll offsets keyed by container node id (virtual lists, tables, scroll areas).
+    [int] scroll_ids = []
+    [f32] scroll_offsets = []
+    [f32] scroll_limits = []
+    [f32] scroll_row_hs = []
+    [f32] scroll_contents = []
+    [f32] scroll_views = []
+
+    // Open state flags keyed by widget node id (selects, comboboxes, date pickers, popups, menus).
+    [int] overlay_ids = []
+    [int] overlay_flags = []
+    [int] overlay_panel_ids = []
+    // Deferred popup interactions report changed/closed on the following frame.
+    [int] overlay_changed_pend = []
+    [int] overlay_closed_pend = []
+
+    // Combobox query / highlight state keyed by trigger node id.
+    [int] combo_ids = []
+    [string] combo_queries = []
+    [int] combo_highlights = []
+
+    // Calendar visible month state keyed by calendar container node id.
+    [int] cal_ids = []
+    [int] cal_years = []
+    [int] cal_months = []
+
+    // Table fallback selection/sort state keyed by table node id.
+    [int] table_ids = []
+    [int] table_selected_rows = []
+    [int] table_sort_cols = []
+    [int] table_sort_dirs = []
+
+    // Tree default-open state keyed by owner container node id + item key.
+    [int] tree_owner_ids = []
+    [string] tree_open_keys = []
+    [bool] tree_open_values = []
+
+    // Dialog state keyed by string: 0 closed, 1 open, 2 dismissed this frame.
+    [string] dialog_keys = []
+    [int] dialog_states = []
+    [int] dialog_panel_ids = []
+
+    // Toasts closed by key/text, plus first-seen timestamps for duration timing.
+    [string] closed_toasts = []
+    [bool] closed_toast_state = []
+    [string] toast_seen_keys = []
+    [f32] toast_seen_times = []
+    int toast_pos = 5
+    core.edges_t toast_insets = core.edges_t{}
+    int toast_frame_count = 0
+
+    // Drag source / drop target state (string payload adaptation).
+    int drag_source_id = -1
+    string drag_payload = ''
+    bool drag_active = false
+    bool drag_dropped = false
+    bool drag_outside = false
+    f32 drag_origin_x = 0.0
+    f32 drag_origin_y = 0.0
+    f32 drag_rel_x = 0.0
+    f32 drag_rel_y = 0.0
+
+    // Divider drag state.
+    int resize_active_id = -1
+    f32 resize_last_x = 0.0
+    f32 resize_last_y = 0.0
+
+    // Simple two-click reorder state.
+    int reorder_pick = -1
+    int reorder_list_id = -1
+    int reorder_to = -1
+    bool reorder_moved = false
 }
 
 pub type ui_t = struct {
@@ -219,6 +373,7 @@ pub type ui_t = struct {
     ptr<core.locale_t>? locale_p = null
     bool quit_requested_v = false
     int focus_on_open_v = -1
+    [pending_overlay_t] pending_overlays = []
 }
 
 pub fn ui_t.theme(self):core.theme_t {
@@ -633,6 +788,9 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
     var hover = false
     if have_prev && inp.has_pointer && !n.disabled_v {
         hover = prev.contains(inp.pointer.x, inp.pointer.y)
+        if hover && n.hit_clipped_v {
+            hover = n.hit_clip_v.contains(inp.pointer.x, inp.pointer.y)
+        }
     }
     r.hovered_v = hover
     if hover {
@@ -643,6 +801,13 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
         if hover && inp.pressed {
             st.pressed_id = n.id_v
             r.pressed_v = true
+            if n.kind == node_kind_t.RESIZE_HANDLE || n.kind == node_kind_t.FLOATING_TITLE {
+                if inp.has_pointer {
+                    st.resize_active_id = idx
+                    st.resize_last_x = inp.pointer.x
+                    st.resize_last_y = inp.pointer.y
+                }
+            }
         }
         if st.pressed_id == n.id_v && hover && inp.released {
             r.clicked_v = true
@@ -664,6 +829,33 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
             if n.kind == node_kind_t.ACCORDION_HEADER {
                 if accordion_toggle(self, idx) { r.changed_v = true }
             }
+            if n.kind == node_kind_t.CALENDAR_DAY {
+                if cal_day_apply(self, idx) { r.changed_v = true }
+            }
+            if n.kind == node_kind_t.TOGGLE_GROUP_ITEM {
+                if toggle_group_apply(self, idx) { r.changed_v = true }
+            }
+            if n.kind == node_kind_t.TREE_ITEM {
+                var chev_x = prev.x + 6.0 + n.depth_v as f32 * 16.0
+                var on_chev = n.has_children_v && inp.has_pointer && inp.pointer.x >= chev_x && inp.pointer.x <= chev_x + 18.0
+                if on_chev {
+                    if tree_toggle_item(self, idx) { r.changed_v = true }
+                } else {
+                    if tree_select_item(self, idx) { r.changed_v = true }
+                }
+            }
+            if n.kind == node_kind_t.MENU_ITEM && n.shortcut_v != '>' {
+                var act = n.action_cb
+                if !(act is null) {
+                    var cb = act as action_fn_t
+                    n.action_cb = null
+                    cb()
+                }
+                if n.overlay_owner_v >= 0 {
+                    overlay_set_open(self, n.overlay_owner_v, false)
+                    overlay_record_panel(self, n.overlay_owner_v, -1)
+                }
+            }
             if n.kind == node_kind_t.NUMBER_INPUT {
                 var mrect = number_minus_rect(n, prev)
                 var prect = number_plus_rect(n, prev)
@@ -682,6 +874,9 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
                 if dt >= 0.0 && dt < 0.35 && st.last_click_id == n.id_v {
                     r.double_clicked_v = true
                     r.clicks_v = 2
+                    if n.kind == node_kind_t.TREE_ITEM && n.has_children_v {
+                        if tree_toggle_item(self, idx) { r.changed_v = true }
+                    }
                 }
             }
             st.last_click_id = n.id_v
@@ -705,6 +900,83 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
                 *fp = v
             }
             r.changed_v = true
+        }
+        // Color channel press/drag updates the bound color.
+        if n.kind == node_kind_t.COLOR_CHANNEL && st.pressed_id == n.id_v && inp.down {
+            if inp.has_pointer {
+                var t = color_channel_from_pointer(prev, inp.pointer.x)
+                if !(n.color_bound is null) {
+                    var cp = n.color_bound as ptr<core.color_t>
+                    var oldc = *cp
+                    var nc = color_channel_set(oldc, n.color_channel_v, t)
+                    if !color_eq(oldc, nc) {
+                        *cp = nc
+                        n.color_v = nc
+                        r.changed_v = true
+                    }
+                } else {
+                    var nc2 = color_channel_set(n.color_v, n.color_channel_v, t)
+                    n.color_v = nc2
+                    r.changed_v = true
+                }
+            }
+        }
+        // Resize handle drag changes the bound size.
+        if n.kind == node_kind_t.RESIZE_HANDLE && st.resize_active_id == idx && inp.down {
+            if inp.has_pointer {
+                var delta = 0.0 as f32
+                var dx = inp.pointer.x - st.resize_last_x
+                var dy = inp.pointer.y - st.resize_last_y
+                if n.resize_vertical_v {
+                    delta = inp.pointer.x - st.resize_last_x
+                } else {
+                    delta = inp.pointer.y - st.resize_last_y
+                }
+                st.resize_last_x = inp.pointer.x
+                st.resize_last_y = inp.pointer.y
+                if !(n.size_bound is null) {
+                    if dx != 0.0 || dy != 0.0 {
+                        var sp = n.size_bound as ptr<core.size_t>
+                        var sz = *sp
+                        var nw = sz.w + dx
+                        var nh = sz.h + dy
+                        if nw < n.resize_min_v { nw = n.resize_min_v }
+                        if nh < n.resize_min_h_v { nh = n.resize_min_h_v }
+                        if nw > n.resize_max_v { nw = n.resize_max_v }
+                        *sp = core.size_t.new(nw, nh)
+                        n.slider_value_v = nw
+                        r.changed_v = true
+                    }
+                } else if delta != 0.0 && !(n.float_bound is null) {
+                    var fp = n.float_bound as ptr<f32>
+                    var nv = *fp + delta
+                    if nv < n.resize_min_v { nv = n.resize_min_v }
+                    if nv > n.resize_max_v { nv = n.resize_max_v }
+                    *fp = nv
+                    n.slider_value_v = nv
+                    r.changed_v = true
+                }
+            }
+        }
+        // Floating title drag moves the bound window position.
+        if n.kind == node_kind_t.FLOATING_TITLE && st.resize_active_id == idx && inp.down {
+            if inp.has_pointer {
+                var dx = inp.pointer.x - st.resize_last_x
+                var dy = inp.pointer.y - st.resize_last_y
+                st.resize_last_x = inp.pointer.x
+                st.resize_last_y = inp.pointer.y
+                if !(n.point_bound is null) && (dx != 0.0 || dy != 0.0) {
+                    var pp = n.point_bound as ptr<core.point_t>
+                    var curp = *pp
+                    *pp = core.point_t.new(curp.x + dx, curp.y + dy)
+                    n.drag_dx_v = dx
+                    n.drag_dy_v = dy
+                    r.changed_v = true
+                }
+            }
+        }
+        if inp.released && st.resize_active_id == n.id_v {
+            st.resize_active_id = -1
         }
     }
     if st.prev_focused_id == n.id_v && st.focused_id != n.id_v {
@@ -822,6 +1094,105 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
                     var fp = n.float_bound as ptr<f32>
                     *fp = nv
                 }
+                r.changed_v = true
+            }
+        }
+        if (n.kind == node_kind_t.OPTION || n.kind == node_kind_t.MENU_BAR_ITEM || n.kind == node_kind_t.MENU_ITEM || n.kind == node_kind_t.COLOR_PRESET) && (enter || space) {
+            r.clicked_v = true
+            r.clicks_v = 1
+            if n.kind == node_kind_t.MENU_ITEM && n.shortcut_v != '>' {
+                var actk = n.action_cb
+                if !(actk is null) {
+                    var cbk = actk as action_fn_t
+                    n.action_cb = null
+                    cbk()
+                }
+                if n.overlay_owner_v >= 0 {
+                    overlay_set_open(self, n.overlay_owner_v, false)
+                    overlay_record_panel(self, n.overlay_owner_v, -1)
+                }
+            }
+        }
+        if n.kind == node_kind_t.CALENDAR_DAY && (enter || space) {
+            if cal_day_apply(self, idx) { r.changed_v = true }
+            r.clicked_v = true
+            r.clicks_v = 1
+        }
+        if n.kind == node_kind_t.TOGGLE_GROUP_ITEM {
+            if enter || space {
+                if toggle_group_apply(self, idx) { r.changed_v = true }
+                r.clicked_v = true
+                r.clicks_v = 1
+            }
+            var tgd = 0
+            if inp.key_pressed(core.key_t.ARROW_RIGHT) || inp.key_pressed(core.key_t.ARROW_DOWN) { tgd += 1 }
+            if inp.key_pressed(core.key_t.ARROW_LEFT) || inp.key_pressed(core.key_t.ARROW_UP) { tgd -= 1 }
+            if tgd != 0 {
+                if toggle_group_step(self, idx, tgd) { r.changed_v = true }
+            }
+        }
+        if n.kind == node_kind_t.TREE_ITEM {
+            if enter || space {
+                r.clicked_v = true
+                r.clicks_v = 1
+                if tree_select_item(self, idx) { r.changed_v = true }
+                if n.has_children_v {
+                    if tree_toggle_item(self, idx) { r.changed_v = true }
+                }
+            }
+            if inp.key_pressed(core.key_t.ARROW_RIGHT) && n.has_children_v {
+                if tree_open_set(self, idx, true) { r.changed_v = true }
+            }
+            if inp.key_pressed(core.key_t.ARROW_LEFT) && n.has_children_v {
+                if tree_open_set(self, idx, false) { r.changed_v = true }
+            }
+        }
+        if n.kind == node_kind_t.COLOR_CHANNEL {
+            var cd = 0.0 as f32
+            if inp.key_pressed(core.key_t.ARROW_LEFT) || inp.key_pressed(core.key_t.ARROW_DOWN) { cd -= 5.0 / 255.0 }
+            if inp.key_pressed(core.key_t.ARROW_RIGHT) || inp.key_pressed(core.key_t.ARROW_UP) { cd += 5.0 / 255.0 }
+            if cd != 0.0 {
+                var curc = n.color_v
+                if !(n.color_bound is null) {
+                    var cp2 = n.color_bound as ptr<core.color_t>
+                    curc = *cp2
+                }
+                var ct = 0.0 as f32
+                var chn = n.color_channel_v
+                if chn == 0 {
+                    ct = curc.r as f32 / 255.0
+                } else if chn == 1 {
+                    ct = curc.g as f32 / 255.0
+                } else if chn == 2 {
+                    ct = curc.b as f32 / 255.0
+                } else {
+                    ct = curc.a as f32 / 255.0
+                }
+                var nt = core.clamp_f32(ct + cd, 0.0, 1.0)
+                var nc3 = color_channel_set(curc, chn, nt)
+                if !(n.color_bound is null) {
+                    var cp3 = n.color_bound as ptr<core.color_t>
+                    *cp3 = nc3
+                }
+                n.color_v = nc3
+                r.changed_v = true
+            }
+        }
+        if n.kind == node_kind_t.RESIZE_HANDLE {
+            var rd = 0.0 as f32
+            if n.resize_vertical_v {
+                if inp.key_pressed(core.key_t.ARROW_LEFT) { rd -= 4.0 }
+                if inp.key_pressed(core.key_t.ARROW_RIGHT) { rd += 4.0 }
+            } else {
+                if inp.key_pressed(core.key_t.ARROW_UP) { rd -= 4.0 }
+                if inp.key_pressed(core.key_t.ARROW_DOWN) { rd += 4.0 }
+            }
+            if rd != 0.0 && !(n.float_bound is null) {
+                var fp2 = n.float_bound as ptr<f32>
+                var nv2 = *fp2 + rd
+                if nv2 < n.resize_min_v { nv2 = n.resize_min_v }
+                if nv2 > n.resize_max_v { nv2 = n.resize_max_v }
+                *fp2 = nv2
                 r.changed_v = true
             }
         }

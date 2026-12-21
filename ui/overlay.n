@@ -1,0 +1,1669 @@
+mod ui
+
+import fmt
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// Overlays: tooltips, popovers, hover cards, menus, dialogs and toasts.
+// ---------------------------------------------------------------------------
+
+pub type popup_side_t = enum {
+    TOP,
+    BOTTOM,
+    LEFT,
+    RIGHT,
+}
+
+pub type popup_align_t = enum {
+    START,
+    CENTER,
+    END,
+}
+
+pub type toast_position_t = enum {
+    TOP_LEFT,
+    TOP_CENTER,
+    TOP_RIGHT,
+    BOTTOM_LEFT,
+    BOTTOM_CENTER,
+    BOTTOM_RIGHT,
+}
+
+pub type toast_tone_t = enum {
+    DEFAULT,
+    INFO,
+    SUCCESS,
+    WARNING,
+    DANGER,
+}
+
+fn toast_pos_code(toast_position_t p):int {
+    if p == toast_position_t.TOP_LEFT { return 0 }
+    if p == toast_position_t.TOP_CENTER { return 1 }
+    if p == toast_position_t.TOP_RIGHT { return 2 }
+    if p == toast_position_t.BOTTOM_LEFT { return 3 }
+    if p == toast_position_t.BOTTOM_CENTER { return 4 }
+    return 5
+}
+
+fn bi(bool b):int {
+    if b { return 1 }
+    return 0
+}
+
+fn ov_ui_of_popup(ptr<ui_t> ui_p):ptr<ui_t> {
+    return ui_p
+}
+
+pub type overlay_cb_t = fn(ptr<ui_t>):void
+
+pub type pending_overlay_t = struct {
+    ptr<ui_t>? ui_p = null
+    int record_owner = -1
+    int panel_owner = -1
+    core.rect_t anchor_v = core.rect_t{}
+    f32 width = 0.0
+    f32 est_h = 0.0
+    popup_side_t side_v = popup_side_t.BOTTOM
+    popup_align_t align_v = popup_align_t.START
+    core.style_t style_v = core.style_t{}
+    string label = ''
+    bool exact_v = false
+    bool hide_if_closed_v = false
+    bool has_cb = false
+    overlay_cb_t? cb = null
+}
+
+fn ov_queue_panel(ptr<ui_t> ui, int record_owner, int panel_owner, core.rect_t anchor, f32 width, f32 est_h, popup_side_t side, popup_align_t align, core.style_t base_style, string label, bool exact, bool hide_if_closed, bool has_cb, fn(ptr<ui_t>):void cb) {
+    var q = pending_overlay_t{
+        ui_p: ui,
+        record_owner: record_owner,
+        panel_owner: panel_owner,
+        anchor_v: anchor,
+        width: width,
+        est_h: est_h,
+        side_v: side,
+        align_v: align,
+        style_v: base_style,
+        label: label,
+        exact_v: exact,
+        hide_if_closed_v: hide_if_closed,
+        has_cb: has_cb,
+        cb: null,
+    }
+    if has_cb {
+        q.cb = cb as overlay_cb_t
+    }
+    ui.pending_overlays.push(q)
+}
+
+// Flush queued overlay panels after the regular widget tree exists, so node
+// indices of regular widgets stay stable when overlays open and close.
+pub fn ui_flush_overlays(ptr<ui_t> ui) {
+    var qi = 0
+    for int step = 0; step < 100000; step += 1 {
+        if qi >= ui.pending_overlays.len() { break }
+        var q = ui.pending_overlays[qi]
+        qi += 1
+        var x = q.anchor_v.x
+        var y = q.anchor_v.y
+        if !q.exact_v {
+            var pos = ov_anchor_pos(ui, q.anchor_v, q.width, q.est_h, q.side_v, q.align_v)
+            x = pos.x
+            y = pos.y
+        }
+        var st = q.style_v.absolute().left(x).top(y).w(q.width)
+        var nd = node_t{}
+        nd.kind = node_kind_t.BOX
+        nd.style = st
+        nd.overlay_owner_v = q.panel_owner
+        nd.label = q.label
+        var panel_idx = ui_add_child_at(ui, 0, nd)
+        if q.record_owner >= 0 {
+            overlay_record_panel(ui, q.record_owner, panel_idx)
+        }
+        if q.has_cb && !(q.cb is null) {
+            var prev = ui.parent
+            ui.parent = panel_idx
+            var cb_fn = q.cb as overlay_cb_t
+            cb_fn(ui)
+            ui.parent = prev
+        }
+        if q.hide_if_closed_v && q.record_owner >= 0 {
+            if !overlay_is_open(ui, q.record_owner) {
+                var pn = ui.nodes[panel_idx]
+                pn.hidden_v = true
+                ui.nodes[panel_idx] = pn
+            }
+        }
+    }
+    ui.pending_overlays = []
+}
+
+fn ov_text(ptr<ui_t> ui, int parent, string text, bool muted, f32 size_sentinel):int {
+    var nd = node_t{}
+    nd.kind = node_kind_t.TEXT
+    nd.text = text
+    if muted { nd.muted_v = true }
+    if size_sentinel != -1.0 { nd.text_size_v = size_sentinel }
+    nd.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit())
+    return ui_add_child_at(ui, parent, nd)
+}
+
+fn ov_text_colored(ptr<ui_t> ui, int parent, string text, core.color_t color, f32 size_sentinel):int {
+    var nd = node_t{}
+    nd.kind = node_kind_t.TEXT
+    nd.text = text
+    if size_sentinel != -1.0 { nd.text_size_v = size_sentinel }
+    nd.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit()).text_color(color)
+    return ui_add_child_at(ui, parent, nd)
+}
+
+fn ov_button(ptr<ui_t> ui, int parent, string text, int variant, bool small, bool icon_only, string icon):int {
+    var theme = ui.theme_val
+    var nd = node_t{}
+    nd.kind = node_kind_t.BUTTON
+    nd.text = text
+    nd.button_variant_v = variant
+    nd.small_v = small
+    nd.icon_only_v = icon_only
+    nd.icon_name = icon
+    nd.interactive_v = true
+    nd.focusable_v = true
+    var st = core.style_t.row()
+    if small { st = st.h(theme.control_height_sm) }
+    nd.style = st
+    return ui_add_child_at(ui, parent, nd)
+}
+
+fn ov_close_button(ptr<ui_t> ui, int parent):int {
+    return ov_button(ui, parent, '', 3, true, true, 'close')
+}
+
+fn ov_panel_style(ptr<ui_t> ui):core.style_t {
+    var theme = ui.theme_val
+    var st = core.style_t.column().p(8.0).gap_y(6.0).rounded(theme.radius_lg).bg(theme.surface).border(1.0, theme.border)
+    st.overflow_hidden_v = true
+    return st
+}
+
+fn ov_menu_style(ptr<ui_t> ui):core.style_t {
+    var theme = ui.theme_val
+    var st = core.style_t.column().p(4.0).gap_y(2.0).rounded(theme.radius).bg(theme.surface).border(1.0, theme.border)
+    st.overflow_hidden_v = true
+    return st
+}
+
+fn ov_tooltip_style(ptr<ui_t> ui):core.style_t {
+    var theme = ui.theme_val
+    var st = core.style_t.column().p(8.0).gap_y(4.0).rounded(theme.radius_sm).bg(theme.tooltip).border(1.0, theme.tooltip)
+    return st
+}
+
+fn ov_h_align(core.rect_t tr, f32 w, popup_align_t align):f32 {
+    if align == popup_align_t.CENTER { return tr.x + (tr.w - w) * 0.5 }
+    if align == popup_align_t.END { return tr.right() - w }
+    return tr.x
+}
+
+fn ov_v_align(core.rect_t tr, f32 h, popup_align_t align):f32 {
+    if align == popup_align_t.CENTER { return tr.y + (tr.h - h) * 0.5 }
+    if align == popup_align_t.END { return tr.bottom() - h }
+    return tr.y
+}
+
+fn ov_anchor_pos(ptr<ui_t> ui, core.rect_t tr, f32 w, f32 h, popup_side_t side, popup_align_t align):core.point_t {
+    var x = tr.x
+    var y = tr.y
+    if side == popup_side_t.TOP {
+        x = ov_h_align(tr, w, align)
+        y = tr.y - h - 6.0
+    } else if side == popup_side_t.BOTTOM {
+        x = ov_h_align(tr, w, align)
+        y = tr.bottom() + 6.0
+    } else if side == popup_side_t.LEFT {
+        x = tr.x - w - 6.0
+        y = ov_v_align(tr, h, align)
+    } else {
+        x = tr.right() + 6.0
+        y = ov_v_align(tr, h, align)
+    }
+    var max_x = ui.width_logical - w - 4.0
+    if max_x < 4.0 { max_x = 4.0 }
+    if x > max_x { x = max_x }
+    if x < 4.0 { x = 4.0 }
+    var max_y = ui.height_logical - h - 4.0
+    if max_y < 4.0 { max_y = 4.0 }
+    if y > max_y { y = max_y }
+    if y < 4.0 { y = 4.0 }
+    return core.point_t.new(x, y)
+}
+
+fn ov_add_panel(ptr<ui_t> ui, int owner, core.rect_t tr, f32 width, f32 est_h, popup_side_t side, popup_align_t align, core.style_t st_in):int {
+    var pos = ov_anchor_pos(ui, tr, width, est_h, side, align)
+    var st = st_in.absolute().left(pos.x).top(pos.y).w(width)
+    var nd = node_t{}
+    nd.kind = node_kind_t.BOX
+    nd.style = st
+    nd.overlay_owner_v = owner
+    var idx = ui_add_child_at(ui, 0, nd)
+    overlay_record_panel(ui, owner, idx)
+    return idx
+}
+
+fn ov_close_panel(ptr<ui_t> ui, int owner) {
+    overlay_set_open(ui, owner, false)
+    overlay_record_panel(ui, owner, -1)
+}
+
+fn ov_close_all(ptr<ui_t> ui) {
+    var st = ui.state_p as ptr<context_state_t>
+    for int i = 0; i < st.overlay_flags.len(); i += 1 {
+        st.overlay_flags[i] = 0
+        st.overlay_panel_ids[i] = -1
+    }
+}
+
+pub fn ui_t.close_popover(*self) {
+    ov_close_all(self)
+}
+
+fn ov_menu_owner_from_parent(ptr<ui_t> ui):int {
+    if ui.parent >= 0 && ui.parent < ui.nodes.len() {
+        var pn = ui.nodes[ui.parent]
+        return pn.overlay_owner_v
+    }
+    return -1
+}
+
+// --- Tooltip ----------------------------------------------------------------
+
+pub type tooltip_t = struct {
+    ptr<ui_t>? ui_p = null
+    response_t trigger_v = response_t{}
+    string text_v = ''
+    ptr<string>? text_ptr = null
+    popup_side_t side_v = popup_side_t.TOP
+    popup_align_t align_v = popup_align_t.CENTER
+    f32 delay_v = 0.0
+    bool focus_trigger_v = false
+}
+
+fn tooltip_ui(tooltip_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+fn tooltip_text(tooltip_t b):string {
+    if !(b.text_ptr is null) {
+        var tp = b.text_ptr as ptr<string>
+        return *tp
+    }
+    return b.text_v
+}
+
+fn tooltip_build(tooltip_t b, bool use_cb, fn(ptr<ui_t>):void cb):bool {
+    var ui = tooltip_ui(b)
+    var trigger = b.trigger_v
+    var idx = trigger.id()
+    var shown = trigger.hovered()
+    if b.focus_trigger_v && trigger.focused() { shown = true }
+    if !shown { return false }
+    var theme = ui.theme_val
+    var text = tooltip_text(b)
+    var ft = core.font_t.ui(theme.font_size_sm)
+    var w = 24.0 as f32
+    if text != '' {
+        w = core.text_measure_width(ft, text) + 18.0
+        if w < 24.0 { w = 24.0 }
+        if w > 320.0 { w = 320.0 }
+    } else {
+        w = 240.0
+    }
+    var est_h = 34.0 as f32
+    if use_cb { est_h = 180.0 }
+    if text != '' {
+        if use_cb {
+            var prev = ui.parent
+            var panel_idx = -1
+            // queue a callback that paints text then runs user callback
+            ov_queue_panel(ui, idx, idx, trigger.rect(), w, est_h, b.side_v, b.align_v, ov_tooltip_style(ui), 'tooltip-panel', false, false, true, fn(ptr<ui_t> u) {
+                var pn = u.parent
+                ov_text_colored(u, pn, text, theme.tooltip_foreground, -2.0)
+                var oldp = u.parent
+                u.parent = pn
+                cb(u)
+                u.parent = oldp
+            })
+        } else {
+            ov_queue_panel(ui, idx, idx, trigger.rect(), w, est_h, b.side_v, b.align_v, ov_tooltip_style(ui), 'tooltip-panel', false, false, true, fn(ptr<ui_t> u) {
+                ov_text_colored(u, u.parent, text, theme.tooltip_foreground, -2.0)
+            })
+        }
+    } else {
+        if use_cb {
+            ov_queue_panel(ui, idx, idx, trigger.rect(), w, est_h, b.side_v, b.align_v, ov_tooltip_style(ui), 'tooltip-panel', false, false, true, cb)
+        } else {
+            ov_queue_panel(ui, idx, idx, trigger.rect(), w, est_h, b.side_v, b.align_v, ov_tooltip_style(ui), 'tooltip-panel', false, false, false, fn(ptr<ui_t> u) {})
+        }
+    }
+    return true
+}
+
+pub fn ui_t.tooltip(*self, response_t trigger, string text):bool {
+    var tt = tooltip_t{ui_p: self, trigger_v: trigger, text_v: text, text_ptr: null}
+    return tooltip_build(tt, false, fn(ptr<ui_t> u) {})
+}
+
+pub fn ui_t.tooltip_with(*self, response_t trigger, ptr<string> text):tooltip_t {
+    return tooltip_t{ui_p: self, trigger_v: trigger, text_v: '', text_ptr: text}
+}
+
+pub fn tooltip_t.side(self, popup_side_t side):tooltip_t {
+    var out = self
+    out.side_v = side
+    return out
+}
+
+pub fn tooltip_t.align(self, popup_align_t align):tooltip_t {
+    var out = self
+    out.align_v = align
+    return out
+}
+
+pub fn tooltip_t.delay(self, f32 seconds):tooltip_t {
+    var out = self
+    out.delay_v = seconds
+    return out
+}
+
+pub fn tooltip_t.focus_trigger(self):tooltip_t {
+    var out = self
+    out.focus_trigger_v = true
+    return out
+}
+
+pub fn tooltip_t.show(self):bool {
+    return tooltip_build(self, false, fn(ptr<ui_t> u) {})
+}
+
+pub fn tooltip_t.children(self, fn(ptr<ui_t>):void cb):bool {
+    return tooltip_build(self, true, cb)
+}
+
+// --- Popover / HoverCard ----------------------------------------------------
+
+pub type popover_t = struct {
+    ptr<ui_t>? ui_p = null
+    response_t trigger_v = response_t{}
+    popup_side_t side_v = popup_side_t.BOTTOM
+    popup_align_t align_v = popup_align_t.START
+    f32 width_v = 240.0
+}
+
+fn popover_ui(popover_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+pub fn ui_t.popover(*self, response_t trigger):popover_t {
+    return popover_t{ui_p: self, trigger_v: trigger}
+}
+
+pub fn popover_t.side(self, popup_side_t side):popover_t {
+    var out = self
+    out.side_v = side
+    return out
+}
+
+pub fn popover_t.align(self, popup_align_t align):popover_t {
+    var out = self
+    out.align_v = align
+    return out
+}
+
+pub fn popover_t.w(self, f32 width):popover_t {
+    var out = self
+    out.width_v = width
+    return out
+}
+
+fn popover_build(popover_t b, fn(ptr<ui_t>):void cb):bool {
+    var ui = popover_ui(b)
+    var owner = b.trigger_v.id()
+    var open = overlay_is_open(ui, owner)
+    var inp = ui.inp_ptr()
+    if b.trigger_v.clicked() {
+        open = !open
+        if open {
+            overlay_set_open(ui, owner, true)
+        } else {
+            ov_close_panel(ui, owner)
+        }
+    }
+    if open && inp.key_pressed(core.key_t.ESCAPE) {
+        ov_close_panel(ui, owner)
+        open = false
+    }
+    if open && select_click_outside(ui, owner, b.trigger_v.rect()) {
+        ov_close_panel(ui, owner)
+        open = false
+    }
+    if open {
+        var est_h = 160.0 as f32
+        ov_queue_panel(ui, owner, owner, b.trigger_v.rect(), b.width_v, est_h, b.side_v, b.align_v, ov_panel_style(ui), 'popover-panel', false, true, true, cb)
+    }
+    return open
+}
+
+pub fn popover_t.children(self, fn(ptr<ui_t>):void cb):bool {
+    return popover_build(self, cb)
+}
+
+pub type hover_card_t = struct {
+    ptr<ui_t>? ui_p = null
+    response_t trigger_v = response_t{}
+    popup_side_t side_v = popup_side_t.BOTTOM
+    popup_align_t align_v = popup_align_t.START
+    f32 width_v = 260.0
+}
+
+fn hover_card_ui(hover_card_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+pub fn ui_t.hover_card(*self, response_t trigger):hover_card_t {
+    return hover_card_t{ui_p: self, trigger_v: trigger}
+}
+
+pub fn hover_card_t.side(self, popup_side_t side):hover_card_t {
+    var out = self
+    out.side_v = side
+    return out
+}
+
+pub fn hover_card_t.align(self, popup_align_t align):hover_card_t {
+    var out = self
+    out.align_v = align
+    return out
+}
+
+pub fn hover_card_t.w(self, f32 width):hover_card_t {
+    var out = self
+    out.width_v = width
+    return out
+}
+
+pub fn hover_card_t.children(self, fn(ptr<ui_t>):void cb):bool {
+    var ui = hover_card_ui(self)
+    var owner = self.trigger_v.id()
+    var inp = ui.inp_ptr()
+    var prev_panel = overlay_prev_panel_rect(ui, owner)
+    var panel_hover = overlay_point_in_rect(prev_panel, inp)
+    var shown = self.trigger_v.hovered() || panel_hover
+    if shown {
+        overlay_set_open(ui, owner, true)
+        ov_queue_panel(ui, owner, owner, self.trigger_v.rect(), self.width_v, 140.0, self.side_v, self.align_v, ov_panel_style(ui), 'hover-card-panel', false, false, true, cb)
+    } else {
+        ov_close_panel(ui, owner)
+    }
+    return shown
+}
+
+// --- Menu items / menus -----------------------------------------------------
+
+pub type menu_item_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+fn mi_ui(menu_item_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+pub fn ui_t.menu_item(*self, string text):menu_item_t {
+    var theme = self.theme_val
+    var nd = node_t{}
+    nd.kind = node_kind_t.MENU_ITEM
+    nd.text = text
+    nd.label = text
+    nd.interactive_v = true
+    nd.focusable_v = true
+    nd.overlay_owner_v = ov_menu_owner_from_parent(self)
+    nd.style = core.style_t.row().w_fill().h(theme.row_height).items_center().px(10.0).gap_x(8.0).rounded(theme.radius_sm)
+    var idx = ui_add_child_at(self, self.parent, nd)
+    return menu_item_t{ui_p: self, idx: idx}
+}
+
+pub fn menu_item_t.icon(self, string name):menu_item_t {
+    var u = mi_ui(self)
+    u.nodes[self.idx].icon_name = name
+    return self
+}
+
+pub fn menu_item_t.shortcut(self, string key):menu_item_t {
+    var u = mi_ui(self)
+    u.nodes[self.idx].shortcut_v = key
+    return self
+}
+
+pub fn menu_item_t.description(self, string text):menu_item_t {
+    var u = mi_ui(self)
+    var nd = u.nodes[self.idx]
+    nd.description_v = text
+    nd.style = nd.style.h(u.theme_val.row_height + 12.0)
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn menu_item_t.checked(self):menu_item_t {
+    var u = mi_ui(self)
+    u.nodes[self.idx].checked_v = true
+    return self
+}
+
+pub fn menu_item_t.danger(self):menu_item_t {
+    var u = mi_ui(self)
+    u.nodes[self.idx].danger_v = true
+    return self
+}
+
+pub fn menu_item_t.disabled(self):menu_item_t {
+    var u = mi_ui(self)
+    var nd = u.nodes[self.idx]
+    nd.disabled_v = true
+    nd.interactive_v = false
+    nd.focusable_v = false
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn menu_item_t.action(self, fn():void cb):menu_item_t {
+    var u = mi_ui(self)
+    u.nodes[self.idx].action_cb = cb as action_fn_t
+    return self
+}
+
+pub fn menu_item_t.response(self):response_t {
+    return ui_node_response(mi_ui(self), self.idx)
+}
+
+pub fn menu_item_t.hovered(self):bool {
+    return self.response().hovered()
+}
+
+pub fn menu_item_t.clicked(self):bool {
+    var u = mi_ui(self)
+    var r = ui_node_response(u, self.idx)
+    if !r.clicked() { return false }
+    var nd = u.nodes[self.idx]
+    var act = nd.action_cb
+    if !(act is null) {
+        var cb = act as action_fn_t
+        nd.action_cb = null
+        u.nodes[self.idx] = nd
+        cb()
+    }
+    if nd.overlay_owner_v >= 0 {
+        ov_close_panel(u, nd.overlay_owner_v)
+    }
+    return true
+}
+
+pub fn ui_t.menu_separator(*self) {
+    var nd = node_t{}
+    nd.kind = node_kind_t.SEPARATOR
+    nd.style = core.style_t.row().w_fill().h(1.0).my(4.0)
+    ui_add_child_at(self, self.parent, nd)
+}
+
+pub fn ui_t.menu_label(*self, string text) {
+    ov_text(self, self.parent, text, true, -2.0)
+}
+
+pub type submenu_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    int parent_owner = -1
+    f32 width_v = 200.0
+}
+
+fn submenu_ui(submenu_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+pub fn ui_t.submenu(*self, string text):submenu_t {
+    var theme = self.theme_val
+    var parent_owner = ov_menu_owner_from_parent(self)
+    var nd = node_t{}
+    nd.kind = node_kind_t.MENU_ITEM
+    nd.text = text
+    nd.label = text
+    nd.shortcut_v = '>'
+    nd.interactive_v = true
+    nd.focusable_v = true
+    nd.overlay_owner_v = parent_owner
+    nd.style = core.style_t.row().w_fill().h(theme.row_height).items_center().px(10.0).gap_x(8.0).rounded(theme.radius_sm)
+    var idx = ui_add_child_at(self, self.parent, nd)
+    return submenu_t{ui_p: self, idx: idx, parent_owner: parent_owner}
+}
+
+pub fn submenu_t.w(self, f32 width):submenu_t {
+    var out = self
+    out.width_v = width
+    return out
+}
+
+pub fn submenu_t.children(self, fn(ptr<ui_t>):void cb):bool {
+    var ui = submenu_ui(self)
+    var inp = ui.inp_ptr()
+    var item_r = ui_node_response(ui, self.idx)
+    var prev_panel = overlay_prev_panel_rect(ui, self.idx)
+    var panel_hover = overlay_point_in_rect(prev_panel, inp)
+    var shown = item_r.hovered() || item_r.clicked() || panel_hover
+    if shown {
+        var anchor_rect = item_r.rect()
+        if anchor_rect.w <= 0.0 { anchor_rect = core.rect_t.new(item_r.rect().x, item_r.rect().y, 160.0, ui.theme_val.row_height) }
+        var panel_owner = self.parent_owner
+        if panel_owner < 0 { panel_owner = self.idx }
+        ov_queue_panel(ui, self.idx, panel_owner, anchor_rect, self.width_v, 120.0, popup_side_t.RIGHT, popup_align_t.START, ov_menu_style(ui), 'submenu-panel', false, false, true, cb)
+    } else {
+        overlay_record_panel(ui, self.idx, -1)
+    }
+    return shown
+}
+
+pub type dropdown_menu_t = struct {
+    ptr<ui_t>? ui_p = null
+    response_t trigger_v = response_t{}
+    popup_side_t side_v = popup_side_t.BOTTOM
+    popup_align_t align_v = popup_align_t.START
+    f32 width_v = 220.0
+}
+
+fn dropdown_ui(dropdown_menu_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+pub fn ui_t.dropdown_menu(*self, response_t trigger):dropdown_menu_t {
+    return dropdown_menu_t{ui_p: self, trigger_v: trigger}
+}
+
+pub fn dropdown_menu_t.side(self, popup_side_t side):dropdown_menu_t {
+    var out = self
+    out.side_v = side
+    return out
+}
+
+pub fn dropdown_menu_t.align(self, popup_align_t align):dropdown_menu_t {
+    var out = self
+    out.align_v = align
+    return out
+}
+
+pub fn dropdown_menu_t.w(self, f32 width):dropdown_menu_t {
+    var out = self
+    out.width_v = width
+    return out
+}
+
+pub fn dropdown_menu_t.children(self, fn(ptr<ui_t>):void cb):bool {
+    var ui = dropdown_ui(self)
+    var owner = self.trigger_v.id()
+    var inp = ui.inp_ptr()
+    var open = overlay_is_open(ui, owner)
+    if self.trigger_v.clicked() {
+        open = !open
+        if open {
+            overlay_set_open(ui, owner, true)
+        } else {
+            ov_close_panel(ui, owner)
+        }
+    }
+    if open && inp.key_pressed(core.key_t.ESCAPE) {
+        ov_close_panel(ui, owner)
+        open = false
+    }
+    if open && select_click_outside(ui, owner, self.trigger_v.rect()) {
+        ov_close_panel(ui, owner)
+        open = false
+    }
+    if open {
+        ov_queue_panel(ui, owner, owner, self.trigger_v.rect(), self.width_v, 160.0, self.side_v, self.align_v, ov_menu_style(ui), 'menu-panel', false, true, true, cb)
+    }
+    return open
+}
+
+// --- Menu bar / Menu --------------------------------------------------------
+
+pub fn ui_t.menu_bar(*self):container_t {
+    var theme = self.theme_val
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    var st = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit()).items_center().gap_x(4.0).px(2.0)
+    st = st.bg(theme.surface).border(1.0, theme.border).rounded(theme.radius)
+    self.nodes[idx].style = st
+    return container_t.new(self, idx)
+}
+
+pub type menu_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    f32 width_v = 220.0
+}
+
+fn menu_ui(menu_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+pub fn ui_t.menu(*self, string title):menu_t {
+    var theme = self.theme_val
+    var nd = node_t{}
+    nd.kind = node_kind_t.MENU_BAR_ITEM
+    nd.text = title
+    nd.label = title
+    nd.interactive_v = true
+    nd.focusable_v = true
+    nd.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h(theme.control_height_sm + 4.0).px(10.0).items_center().gap_x(6.0).rounded(theme.radius_sm)
+    var idx = ui_add_child_at(self, self.parent, nd)
+    return menu_t{ui_p: self, idx: idx}
+}
+
+pub fn menu_t.w(self, f32 width):menu_t {
+    var out = self
+    out.width_v = width
+    return out
+}
+
+pub fn menu_t.children(self, fn(ptr<ui_t>):void cb):bool {
+    var ui = menu_ui(self)
+    var idx = self.idx
+    var inp = ui.inp_ptr()
+    var r = ui_node_response(ui, idx)
+    var open = overlay_is_open(ui, idx)
+    if r.clicked() {
+        open = !open
+        if open {
+            overlay_set_open(ui, idx, true)
+        } else {
+            ov_close_panel(ui, idx)
+        }
+    }
+    if open && inp.key_pressed(core.key_t.ESCAPE) {
+        ov_close_panel(ui, idx)
+        open = false
+    }
+    if open && select_click_outside(ui, idx, r.rect()) {
+        ov_close_panel(ui, idx)
+        open = false
+    }
+    if open {
+        ov_queue_panel(ui, idx, idx, r.rect(), self.width_v, 160.0, popup_side_t.BOTTOM, popup_align_t.START, ov_menu_style(ui), 'menu-panel', false, true, true, cb)
+    }
+    return open
+}
+
+// --- Context menu -----------------------------------------------------------
+
+pub type context_menu_t = struct {
+    ptr<ui_t>? ui_p = null
+    response_t target_v = response_t{}
+    f32 width_v = 200.0
+}
+
+fn ctx_menu_ui(context_menu_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+pub fn ui_t.context_menu(*self, response_t target):context_menu_t {
+    return context_menu_t{ui_p: self, target_v: target}
+}
+
+pub fn context_menu_t.w(self, f32 width):context_menu_t {
+    var out = self
+    out.width_v = width
+    return out
+}
+
+pub fn context_menu_t.children(self, fn(ptr<ui_t>):void cb):bool {
+    var ui = ctx_menu_ui(self)
+    var owner = self.target_v.id()
+    var inp = ui.inp_ptr()
+    var open = overlay_is_open(ui, owner)
+    if self.target_v.secondary_clicked() {
+        open = true
+        overlay_set_open(ui, owner, true)
+    }
+    if open && inp.key_pressed(core.key_t.ESCAPE) {
+        ov_close_panel(ui, owner)
+        open = false
+    }
+    if open && inp.has_pointer && inp.pressed {
+        var prev_panel = overlay_prev_panel_rect(ui, owner)
+        var in_panel = prev_panel.w > 0.0 && prev_panel.contains(inp.pointer.x, inp.pointer.y)
+        var in_target = self.target_v.rect().contains(inp.pointer.x, inp.pointer.y)
+        if !in_panel && !in_target {
+            ov_close_panel(ui, owner)
+            open = false
+        }
+    }
+    if open {
+        var anchor = self.target_v.rect()
+        var px = anchor.x
+        var py = anchor.y
+        if inp.has_pointer { px = inp.pointer.x; py = inp.pointer.y }
+        var max_x = ui.width_logical - self.width_v - 4.0
+        if px > max_x { px = max_x }
+        if px < 4.0 { px = 4.0 }
+        var max_y = ui.height_logical - 120.0 - 4.0
+        if py > max_y { py = max_y }
+        if py < 4.0 { py = 4.0 }
+        var exact_anchor = core.rect_t.new(px, py, 0.0, 0.0)
+        ov_queue_panel(ui, owner, owner, exact_anchor, self.width_v, 120.0, popup_side_t.BOTTOM, popup_align_t.START, ov_menu_style(ui), 'context-menu-panel', true, true, true, cb)
+    }
+    return open
+}
+
+// --- Dialogs ----------------------------------------------------------------
+
+fn dialog_lookup(ptr<ui_t> ui, string key):int {
+    var st = ui.state_p as ptr<context_state_t>
+    for int i = 0; i < st.dialog_keys.len(); i += 1 {
+        if st.dialog_keys[i] == key { return i }
+    }
+    return -1
+}
+
+fn dialog_index(ptr<ui_t> ui, string key):int {
+    var found = dialog_lookup(ui, key)
+    if found >= 0 { return found }
+    var st = ui.state_p as ptr<context_state_t>
+    var idx = st.dialog_keys.len()
+    st.dialog_keys.push(key)
+    st.dialog_states.push(0)
+    st.dialog_panel_ids.push(-1)
+    return idx
+}
+
+fn dialog_state_get(ptr<ui_t> ui, string key):int {
+    var i = dialog_lookup(ui, key)
+    if i < 0 { return 0 }
+    var st = ui.state_p as ptr<context_state_t>
+    return st.dialog_states[i]
+}
+
+fn dialog_state_set(ptr<ui_t> ui, string key, int state) {
+    var i = dialog_index(ui, key)
+    var st = ui.state_p as ptr<context_state_t>
+    st.dialog_states[i] = state
+}
+
+pub fn ui_t.open_dialog(*self, string key) {
+    dialog_state_set(self, key, 1)
+}
+
+pub fn ui_t.close_dialog(*self, string key) {
+    dialog_state_set(self, key, 0)
+}
+
+pub fn ui_t.is_dialog_open(*self, string key):bool {
+    return dialog_state_get(self, key) == 1
+}
+
+pub fn ui_t.dialog_dismissed(*self, string key):bool {
+    return dialog_state_get(self, key) == 2
+}
+
+fn ov_dialog_panel_style(ptr<ui_t> ui):core.style_t {
+    var theme = ui.theme_val
+    var st = core.style_t.column().p(16.0).gap_y(10.0).rounded(theme.radius_lg).bg(theme.surface).border(1.0, theme.border)
+    st.overflow_hidden_v = true
+    return st
+}
+
+pub type dialog_t = struct {
+    ptr<ui_t>? ui_p = null
+    string key = ''
+    string title_v = ''
+    string description_v = ''
+    popup_side_t side_v = popup_side_t.BOTTOM
+    f32 width_v = 420.0
+    f32 height_v = 280.0
+    bool sheet_v = false
+    bool drawer_v = false
+}
+
+fn dialog_ui(dialog_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+pub fn ui_t.dialog(*self, string key):dialog_t {
+    return dialog_t{ui_p: self, key: key}
+}
+
+pub fn ui_t.sheet(*self, string key):dialog_t {
+    return dialog_t{ui_p: self, key: key, side_v: popup_side_t.BOTTOM, sheet_v: true, height_v: 280.0}
+}
+
+pub fn ui_t.drawer(*self, string key):dialog_t {
+    return dialog_t{ui_p: self, key: key, side_v: popup_side_t.RIGHT, drawer_v: true, width_v: 360.0}
+}
+
+pub fn dialog_t.title(self, string title):dialog_t {
+    var out = self
+    out.title_v = title
+    return out
+}
+
+pub fn dialog_t.description(self, string text):dialog_t {
+    var out = self
+    out.description_v = text
+    return out
+}
+
+pub fn dialog_t.side(self, popup_side_t side):dialog_t {
+    var out = self
+    out.side_v = side
+    return out
+}
+
+pub fn dialog_t.size(self, f32 width, f32 height):dialog_t {
+    var out = self
+    out.width_v = width
+    out.height_v = height
+    return out
+}
+
+pub fn dialog_t.w(self, f32 width):dialog_t {
+    var out = self
+    out.width_v = width
+    return out
+}
+
+pub fn dialog_t.dismissed(self):bool {
+    var u = dialog_ui(self)
+    return dialog_state_get(u, self.key) == 2
+}
+
+fn dialog_geometry(dialog_t d, ptr<ui_t> ui):core.rect_t {
+    var pw = d.width_v
+    var ph = d.height_v
+    var x = 0.0 as f32
+    var y = 0.0 as f32
+    var sw = ui.width_logical
+    var sh = ui.height_logical
+    if d.sheet_v {
+        if d.side_v == popup_side_t.TOP {
+            x = 0.0
+            y = 0.0
+            pw = sw
+        } else if d.side_v == popup_side_t.BOTTOM {
+            x = 0.0
+            pw = sw
+            y = sh - ph
+        } else if d.side_v == popup_side_t.LEFT {
+            x = 0.0
+            y = 0.0
+            ph = sh
+        } else {
+            x = sw - pw
+            y = 0.0
+            ph = sh
+        }
+    } else if d.drawer_v {
+        if d.side_v == popup_side_t.LEFT {
+            x = 0.0
+            y = 0.0
+            ph = sh
+        } else if d.side_v == popup_side_t.TOP {
+            x = 0.0
+            y = 0.0
+            pw = sw
+        } else if d.side_v == popup_side_t.BOTTOM {
+            x = 0.0
+            pw = sw
+            y = sh - ph
+        } else {
+            x = sw - pw
+            y = 0.0
+            ph = sh
+        }
+    } else {
+        x = (sw - pw) * 0.5
+        y = (sh - ph) * 0.5
+    }
+    if x < 0.0 { x = 0.0 }
+    if y < 0.0 { y = 0.0 }
+    if pw > sw { pw = sw }
+    if ph > sh { ph = sh }
+    return core.rect_t.new(x, y, pw, ph)
+}
+
+fn ov_add_scrim(ptr<ui_t> ui):int {
+    var theme = ui.theme_val
+    var sn = node_t{}
+    sn.kind = node_kind_t.BOX
+    sn.interactive_v = false
+    sn.focusable_v = false
+    sn.style = core.style_t.column().absolute().left(0.0).top(0.0).w(ui.width_logical).h(ui.height_logical).bg(theme.scrim)
+    sn.label = 'dialog-scrim'
+    return ui_add_child_at(ui, 0, sn)
+}
+
+fn ov_add_dialog_panel(ptr<ui_t> ui, core.rect_t box):int {
+    var pn = node_t{}
+    pn.kind = node_kind_t.BOX
+    pn.interactive_v = false
+    pn.focusable_v = false
+    var st = ov_dialog_panel_style(ui).absolute().left(box.x).top(box.y).w(box.w).h(box.h)
+    pn.style = st
+    pn.label = 'dialog-panel'
+    return ui_add_child_at(ui, 0, pn)
+}
+
+fn ov_hide_pair(ptr<ui_t> ui, int scrim_idx, int panel_idx) {
+    if scrim_idx >= 0 && scrim_idx < ui.nodes.len() {
+        var sn = ui.nodes[scrim_idx]
+        sn.hidden_v = true
+        ui.nodes[scrim_idx] = sn
+    }
+    if panel_idx >= 0 && panel_idx < ui.nodes.len() {
+        var pn = ui.nodes[panel_idx]
+        pn.hidden_v = true
+        ui.nodes[panel_idx] = pn
+    }
+}
+
+fn dialog_build(dialog_t d, fn(ptr<ui_t>):void cb):bool {
+    var ui = dialog_ui(d)
+    var inp = ui.inp_ptr()
+    var dst = ui.state_p as ptr<context_state_t>
+    var state = dialog_state_get(ui, d.key)
+    if state == 2 {
+        dialog_state_set(ui, d.key, 0)
+        return false
+    }
+    if state != 1 { return false }
+    if inp.key_pressed(core.key_t.ESCAPE) {
+        dialog_state_set(ui, d.key, 2)
+        return false
+    }
+    var box = dialog_geometry(d, ui)
+    var scrim_idx = ov_add_scrim(ui)
+    var panel_idx = ov_add_dialog_panel(ui, box)
+    if d.title_v != '' {
+        ov_text(ui, panel_idx, d.title_v, false, -3.0)
+    }
+    if d.description_v != '' {
+        ov_text(ui, panel_idx, d.description_v, true, -2.0)
+    }
+    var prev = ui.parent
+    ui.parent = panel_idx
+    cb(ui)
+    ui.parent = prev
+    if dialog_state_get(ui, d.key) != 1 {
+        ov_hide_pair(ui, scrim_idx, panel_idx)
+        return false
+    }
+    ui_node_response(ui, scrim_idx)
+    var outside_click = false
+    if inp.has_pointer && inp.pressed && !box.contains(inp.pointer.x, inp.pointer.y) {
+        outside_click = true
+    }
+    if outside_click {
+        dialog_state_set(ui, d.key, 2)
+        ov_hide_pair(ui, scrim_idx, panel_idx)
+        return false
+    }
+    var pr = ui_node_response(ui, panel_idx)
+    pr.rect_v = box
+    ui.nodes[panel_idx].resp_v = pr
+    return true
+}
+
+pub fn dialog_t.children(self, fn(ptr<ui_t>):void cb):bool {
+    return dialog_build(self, cb)
+}
+
+// --- Alert dialog -----------------------------------------------------------
+
+pub type alert_dialog_t = struct {
+    ptr<ui_t>? ui_p = null
+    string key = ''
+    string title_v = ''
+    string description_v = ''
+    string cancel_label_v = 'Cancel'
+    string confirm_label_v = 'Confirm'
+    bool danger_v = false
+}
+
+fn alert_ui(alert_dialog_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+pub fn ui_t.alert_dialog(*self, string key, string title):alert_dialog_t {
+    return alert_dialog_t{ui_p: self, key: key, title_v: title}
+}
+
+pub fn alert_dialog_t.description(self, string text):alert_dialog_t {
+    var out = self
+    out.description_v = text
+    return out
+}
+
+pub fn alert_dialog_t.cancel(self, string label):alert_dialog_t {
+    var out = self
+    out.cancel_label_v = label
+    return out
+}
+
+pub fn alert_dialog_t.confirm(self, string label):alert_dialog_t {
+    var out = self
+    out.confirm_label_v = label
+    return out
+}
+
+pub fn alert_dialog_t.danger(self):alert_dialog_t {
+    var out = self
+    out.danger_v = true
+    return out
+}
+
+pub fn alert_dialog_t.confirmed(self):bool {
+    var ui = alert_ui(self)
+    var inp = ui.inp_ptr()
+    var state = dialog_state_get(ui, self.key)
+    if state == 2 {
+        dialog_state_set(ui, self.key, 0)
+        return false
+    }
+    if state != 1 { return false }
+    if inp.key_pressed(core.key_t.ESCAPE) {
+        dialog_state_set(ui, self.key, 2)
+        return false
+    }
+    var sw = ui.width_logical
+    var sh = ui.height_logical
+    var pw = 420.0 as f32
+    var ph = 190.0 as f32
+    if self.description_v == '' {
+        ph = 150.0
+    }
+    if pw > sw { pw = sw }
+    if ph > sh { ph = sh }
+    var box = core.rect_t.new((sw - pw) * 0.5, (sh - ph) * 0.5, pw, ph)
+    var scrim_idx = ov_add_scrim(ui)
+    var panel_idx = ov_add_dialog_panel(ui, box)
+    if self.title_v != '' {
+        ov_text(ui, panel_idx, self.title_v, false, -3.0)
+    }
+    if self.description_v != '' {
+        ov_text(ui, panel_idx, self.description_v, true, -2.0)
+    }
+    var row = node_t{}
+    row.kind = node_kind_t.BOX
+    row.style = core.style_t.row().w_fill().justify_end().gap_x(8.0).items_center()
+    var row_idx = ui_add_child_at(ui, panel_idx, row)
+    var cancel_idx = ov_button(ui, row_idx, self.cancel_label_v, 2, false, false, '')
+    var confirm_variant = 1
+    if self.danger_v { confirm_variant = 4 }
+    var confirm_idx = ov_button(ui, row_idx, self.confirm_label_v, confirm_variant, false, false, '')
+    var cr = ui_node_response(ui, cancel_idx)
+    var fr = ui_node_response(ui, confirm_idx)
+    var confirmed = false
+    if fr.clicked() || (ui.inp_ptr().key_pressed(core.key_t.ENTER)) {
+        confirmed = true
+        dialog_state_set(ui, self.key, 0)
+        ov_hide_pair(ui, scrim_idx, panel_idx)
+        return true
+    }
+    if cr.clicked() {
+        dialog_state_set(ui, self.key, 0)
+        ov_hide_pair(ui, scrim_idx, panel_idx)
+        return false
+    }
+    ui_node_response(ui, scrim_idx)
+    var inp2 = ui.inp_ptr()
+    var outside_click = false
+    if inp2.has_pointer && inp2.pressed && !box.contains(inp2.pointer.x, inp2.pointer.y) {
+        outside_click = true
+    }
+    if outside_click {
+        dialog_state_set(ui, self.key, 2)
+        ov_hide_pair(ui, scrim_idx, panel_idx)
+        return false
+    }
+    return confirmed
+}
+
+// --- Floating panel ---------------------------------------------------------
+
+pub type floating_panel_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    ptr<core.point_t>? point_bound = null
+    string title_v = ''
+    bool closable_v = false
+    f32 width_v = 280.0
+    ptr<core.size_t>? size_bound = null
+    f32 min_w_v = 120.0
+    f32 min_h_v = 80.0
+}
+
+fn fp_ui(floating_panel_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+pub fn ui_t.floating_panel(*self, ptr<core.point_t> at):floating_panel_t {
+    var theme = self.theme_val
+    var pos = *at
+    var nd = node_t{}
+    nd.kind = node_kind_t.BOX
+    nd.interactive_v = false
+    nd.focusable_v = false
+    var st = core.style_t.column().gap_y(0.0).rounded(theme.radius_lg).bg(theme.surface).border(1.0, theme.border)
+    st = st.absolute().left(pos.x).top(pos.y).w(280.0)
+    st.overflow_hidden_v = true
+    nd.style = st
+    nd.label = 'floating-panel'
+    var idx = ui_add_child_at(self, 0, nd)
+    return floating_panel_t{ui_p: self, idx: idx, point_bound: at}
+}
+
+pub fn floating_panel_t.title(self, string title):floating_panel_t {
+    var out = self
+    out.title_v = title
+    return out
+}
+
+pub fn floating_panel_t.closable(self):floating_panel_t {
+    var out = self
+    out.closable_v = true
+    return out
+}
+
+pub fn floating_panel_t.w(self, f32 width):floating_panel_t {
+    var out = self
+    out.width_v = width
+    return out
+}
+
+pub fn floating_panel_t.resizable(self, ptr<core.size_t> size):floating_panel_t {
+    var out = self
+    out.size_bound = size
+    return out
+}
+
+pub fn floating_panel_t.min_size(self, f32 width, f32 height):floating_panel_t {
+    var out = self
+    out.min_w_v = width
+    out.min_h_v = height
+    return out
+}
+
+fn floating_build(floating_panel_t b, fn(ptr<ui_t>):void cb):response_t {
+    var ui = fp_ui(b)
+    var idx = b.idx
+    var theme = ui.theme_val
+    var pp = b.point_bound as ptr<core.point_t>
+    var at = *pp
+    var width = b.width_v
+    var height = 0.0 as f32
+    var fixed_h = false
+    if !(b.size_bound is null) {
+        var sp = b.size_bound as ptr<core.size_t>
+        var sz = *sp
+        width = sz.w
+        height = sz.h
+        fixed_h = true
+        if width < b.min_w_v { width = b.min_w_v }
+        if height < b.min_h_v { height = b.min_h_v }
+    }
+    var closed = false
+    var title_idx = -1
+    if b.title_v != '' {
+        var tnd = node_t{}
+        tnd.kind = node_kind_t.FLOATING_TITLE
+        tnd.text = b.title_v
+        tnd.point_bound = b.point_bound
+        tnd.interactive_v = true
+        tnd.focusable_v = true
+        var tst = core.style_t.row().w_fill().h(theme.control_height_sm + 4.0).px(8.0).gap_x(6.0).items_center().justify_end().bg(theme.muted)
+        tst = tst.rounded_t(theme.radius_lg)
+        tnd.style = tst
+        title_idx = ui_add_child_at(ui, idx, tnd)
+        var tr = ui_node_response(ui, title_idx)
+        var pt_now = *pp
+        at = pt_now
+        if b.closable_v {
+            var close_idx = ov_close_button(ui, title_idx)
+            var cr = ui_node_response(ui, close_idx)
+            if cr.clicked() {
+                closed = true
+            }
+        }
+    }
+    // Reposition/resize the container from the live bound values.
+    var cst = ui.nodes[idx].style
+    cst = cst.absolute().left(at.x).top(at.y).w(width)
+    if fixed_h {
+        cst = cst.h(height)
+    }
+    ui.nodes[idx].style = cst
+    var prev = ui.parent
+    ui.parent = idx
+    cb(ui)
+    ui.parent = prev
+    if !(b.size_bound is null) {
+        var hnd = node_t{}
+        hnd.kind = node_kind_t.RESIZE_HANDLE
+        hnd.interactive_v = true
+        hnd.focusable_v = true
+        hnd.resize_vertical_v = true
+        hnd.size_bound = b.size_bound
+        hnd.resize_min_v = b.min_w_v
+        hnd.resize_min_h_v = b.min_h_v
+        hnd.resize_max_v = 100000.0
+        var hst = core.style_t.row().absolute().left(0.0).right(0.0).bottom(0.0).h(8.0)
+        hnd.style = hst
+        var h_idx = ui_add_child_at(ui, idx, hnd)
+        ui_node_response(ui, h_idx)
+        var sp2 = b.size_bound as ptr<core.size_t>
+        var sz2 = *sp2
+        var cst2 = ui.nodes[idx].style
+        cst2 = cst2.w(sz2.w).h(sz2.h)
+        ui.nodes[idx].style = cst2
+    }
+    var r = ui_node_response(ui, idx)
+    if closed {
+        r.closed_v = true
+        var nd = ui.nodes[idx]
+        nd.hidden_v = true
+        nd.resp_v = r
+        ui.nodes[idx] = nd
+    }
+    return r
+}
+
+pub fn floating_panel_t.children(self, fn(ptr<ui_t>):void cb):response_t {
+    return floating_build(self, cb)
+}
+
+pub fn floating_panel_t.children_with_response(self, fn(ptr<ui_t>):void cb):response_t {
+    return floating_build(self, cb)
+}
+
+pub fn floating_panel_t.children_with_viewport(self, fn(ptr<ui_t>):void cb):response_t {
+    return floating_build(self, cb)
+}
+
+// --- Toast ------------------------------------------------------------------
+
+fn toast_closed_lookup(ptr<ui_t> ui, string key):int {
+    var st = ui.state_p as ptr<context_state_t>
+    for int i = 0; i < st.closed_toasts.len(); i += 1 {
+        if st.closed_toasts[i] == key { return i }
+    }
+    return -1
+}
+
+fn toast_is_closed(ptr<ui_t> ui, string key):bool {
+    var i = toast_closed_lookup(ui, key)
+    if i < 0 { return false }
+    var st = ui.state_p as ptr<context_state_t>
+    return st.closed_toast_state[i]
+}
+
+fn toast_mark_closed(ptr<ui_t> ui, string key) {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = toast_closed_lookup(ui, key)
+    if i < 0 {
+        st.closed_toasts.push(key)
+        st.closed_toast_state.push(true)
+        return
+    }
+    st.closed_toast_state[i] = true
+}
+
+pub fn ui_t.close_toast(*self, string key) {
+    toast_mark_closed(self, key)
+}
+
+pub fn ui_t.set_toast_position(*self, toast_position_t pos) {
+    var st = self.state_p as ptr<context_state_t>
+    st.toast_pos = toast_pos_code(pos)
+}
+
+pub fn ui_t.set_toast_insets(*self, core.edges_t insets) {
+    var st = self.state_p as ptr<context_state_t>
+    st.toast_insets = insets
+}
+
+fn toast_seen_lookup(ptr<ui_t> ui, string key):int {
+    var st = ui.state_p as ptr<context_state_t>
+    for int i = 0; i < st.toast_seen_keys.len(); i += 1 {
+        if st.toast_seen_keys[i] == key { return i }
+    }
+    return -1
+}
+
+fn toast_seen_ensure(ptr<ui_t> ui, string key):int {
+    var st = ui.state_p as ptr<context_state_t>
+    var found = toast_seen_lookup(ui, key)
+    if found >= 0 { return found }
+    var idx = st.toast_seen_keys.len()
+    st.toast_seen_keys.push(key)
+    st.toast_seen_times.push(st.time_seconds as f32)
+    return idx
+}
+
+pub type toast_t = struct {
+    ptr<ui_t>? ui_p = null
+    string text_v = ''
+    string description_v = ''
+    toast_tone_t tone_v = toast_tone_t.DEFAULT
+    string icon_name = ''
+    string key_v = ''
+    f32 duration_v = 4.0
+    bool persistent_v = false
+    string action_label_v = ''
+    action_fn_t? action_cb = null
+    f32 width_v = 320.0
+}
+
+fn toast_ui(toast_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+pub fn ui_t.toast(*self, string text):toast_t {
+    return toast_t{ui_p: self, text_v: text}
+}
+
+pub fn toast_t.description(self, string text):toast_t {
+    var out = self
+    out.description_v = text
+    return out
+}
+
+pub fn toast_t.tone(self, toast_tone_t tone):toast_t {
+    var out = self
+    out.tone_v = tone
+    return out
+}
+
+pub fn toast_t.primary(self):toast_t {
+    var out = self
+    out.tone_v = toast_tone_t.INFO
+    return out
+}
+
+pub fn toast_t.success(self):toast_t {
+    var out = self
+    out.tone_v = toast_tone_t.SUCCESS
+    return out
+}
+
+pub fn toast_t.warning(self):toast_t {
+    var out = self
+    out.tone_v = toast_tone_t.WARNING
+    return out
+}
+
+pub fn toast_t.danger(self):toast_t {
+    var out = self
+    out.tone_v = toast_tone_t.DANGER
+    return out
+}
+
+pub fn toast_t.icon(self, string name):toast_t {
+    var out = self
+    out.icon_name = name
+    return out
+}
+
+pub fn toast_t.action(self, string label, fn():void cb):toast_t {
+    var out = self
+    out.action_label_v = label
+    out.action_cb = cb as action_fn_t
+    return out
+}
+
+pub fn toast_t.key(self, string key):toast_t {
+    var out = self
+    out.key_v = key
+    return out
+}
+
+pub fn toast_t.duration(self, f32 seconds):toast_t {
+    var out = self
+    out.duration_v = seconds
+    return out
+}
+
+pub fn toast_t.persistent(self):toast_t {
+    var out = self
+    out.persistent_v = true
+    return out
+}
+
+pub fn toast_t.w(self, f32 width):toast_t {
+    var out = self
+    out.width_v = width
+    return out
+}
+
+fn toast_color(toast_tone_t tone, core.theme_t theme):core.color_t {
+    if tone == toast_tone_t.INFO { return theme.accent }
+    if tone == toast_tone_t.SUCCESS { return theme.success }
+    if tone == toast_tone_t.WARNING { return theme.warning }
+    if tone == toast_tone_t.DANGER { return theme.danger }
+    return theme.border
+}
+
+pub fn toast_t.show(self):response_t {
+    var ui = toast_ui(self)
+    var theme = ui.theme_val
+    var st = ui.state_p as ptr<context_state_t>
+    var key = self.key_v
+    if key == '' { key = self.text_v + '|' + self.description_v }
+    var closed = toast_is_closed(ui, key)
+    var now = st.time_seconds as f32
+    var seen = toast_seen_ensure(ui, key)
+    if !self.persistent_v && self.duration_v > 0.0 && seen >= 0 {
+        var elapsed = now - st.toast_seen_times[seen]
+        if elapsed >= self.duration_v {
+            closed = true
+            toast_mark_closed(ui, key)
+        }
+    }
+    var w = self.width_v
+    var est_h = 48.0 as f32
+    if self.description_v != '' { est_h = 72.0 }
+    if self.action_label_v != '' { est_h = est_h + 26.0 }
+    var count = st.toast_frame_count
+    if !closed { st.toast_frame_count = count + 1 }
+    var pos = st.toast_pos
+    var ins = st.toast_insets
+    var gap = est_h + 8.0
+    var x = ins.left
+    var y = ins.top + count as f32 * gap
+    if pos == 0 {
+        x = ins.left
+        y = ins.top + count as f32 * gap
+    } else if pos == 1 {
+        x = (ui.width_logical - w) * 0.5
+        y = ins.top + count as f32 * gap
+    } else if pos == 2 {
+        x = ui.width_logical - w - ins.right
+        y = ins.top + count as f32 * gap
+    } else if pos == 3 {
+        x = ins.left
+        y = ui.height_logical - est_h - ins.bottom - count as f32 * gap
+    } else if pos == 4 {
+        x = (ui.width_logical - w) * 0.5
+        y = ui.height_logical - est_h - ins.bottom - count as f32 * gap
+    } else {
+        x = ui.width_logical - w - ins.right
+        y = ui.height_logical - est_h - ins.bottom - count as f32 * gap
+    }
+    if x < 4.0 { x = 4.0 }
+    if y < 4.0 { y = 4.0 }
+    if x > ui.width_logical - w - 4.0 { x = ui.width_logical - w - 4.0 }
+    if x < 4.0 { x = 4.0 }
+    var tone_col = toast_color(self.tone_v, theme)
+    var nd = node_t{}
+    nd.kind = node_kind_t.BOX
+    nd.interactive_v = false
+    nd.focusable_v = false
+    nd.hidden_v = closed
+    nd.label = 'toast'
+    var nst = core.style_t.column().p(12.0).gap_y(6.0).rounded(theme.radius_lg).bg(theme.surface).border(1.0, tone_col)
+    nst = nst.absolute().left(x).top(y).w(w)
+    nst.overflow_hidden_v = true
+    nd.style = nst
+    var idx = ui_add_child_at(ui, 0, nd)
+    if closed {
+        var cr0 = response_t{}
+        cr0.id_v = idx
+        cr0.closed_v = true
+        ui.nodes[idx].resp_v = cr0
+        return cr0
+    }
+    var row = node_t{}
+    row.kind = node_kind_t.BOX
+    row.style = core.style_t.row().w_fill().items_center().justify_between().gap_x(8.0)
+    var row_idx = ui_add_child_at(ui, idx, row)
+    var left = node_t{}
+    left.kind = node_kind_t.BOX
+    left.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit()).items_center().gap_x(6.0)
+    var left_idx = ui_add_child_at(ui, row_idx, left)
+    if self.icon_name != '' {
+        var ic = node_t{}
+        ic.kind = node_kind_t.ICON
+        ic.icon_name = self.icon_name
+        ic.icon_size_v = 16.0
+        ic.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit())
+        ui_add_child_at(ui, left_idx, ic)
+    }
+    var t_idx = ov_text(ui, left_idx, self.text_v, false, -1.0)
+    ui.nodes[t_idx].weight_v = core.font_weight_t.MEDIUM
+    var close_idx = ov_close_button(ui, row_idx)
+    if self.description_v != '' {
+        ov_text(ui, idx, self.description_v, true, -2.0)
+    }
+    var action_idx = -1
+    if self.action_label_v != '' {
+        action_idx = ov_button(ui, idx, self.action_label_v, 3, true, false, '')
+    }
+    var closed_now = false
+    var cr = ui_node_response(ui, close_idx)
+    if cr.clicked() {
+        closed_now = true
+    }
+    if action_idx >= 0 {
+        var ar = ui_node_response(ui, action_idx)
+        if ar.clicked() {
+            var act = self.action_cb
+            if !(act is null) {
+                var cb = act as action_fn_t
+                cb()
+            }
+            closed_now = true
+        }
+    }
+    if closed_now {
+        toast_mark_closed(ui, key)
+        var tn = ui.nodes[idx]
+        tn.hidden_v = true
+        ui.nodes[idx] = tn
+    }
+    var r = ui_node_response(ui, idx)
+    if closed_now {
+        r.closed_v = true
+        var tn2 = ui.nodes[idx]
+        tn2.resp_v = r
+        ui.nodes[idx] = tn2
+    }
+    return r
+}
+
+pub fn toast_t.response(self):response_t {
+    return self.show()
+}
+
+pub fn toast_t.closed(self):bool {
+    return self.show().closed()
+}

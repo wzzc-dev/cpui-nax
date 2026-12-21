@@ -1,0 +1,456 @@
+mod overlay
+
+import fmt
+import os
+import cpui.core as core
+import cpui.ui as ui
+
+// ---------------------------------------------------------------------------
+// overlay: tooltips, popover, hover card, dropdown, menu bar, context menu,
+// dialogs (dialog/sheet/drawer/alert), floating panel and toasts.
+// ---------------------------------------------------------------------------
+
+type overlay_app_t:ui.app_t = struct {
+    int actions = 0
+    int toasts_closed = 0
+    bool dialog_open_btn = false
+    bool sheet_open = false
+    bool drawer_open = false
+    bool alert_open = false
+    bool toast_closed_seen = false
+    core.point_t panel_pos = core.point_t.new(560.0, 380.0)
+    core.size_t panel_size = core.size_t.new(260.0, 180.0)
+    bool panel_hidden = false
+    string pop_btn_hover = ''
+}
+
+fn overlay_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    ui_p.column().w_fill().p(20.0).gap(12.0).children(fn(ptr<ui.ui_t> body) {
+        body.heading('CPUI overlays on Nax')
+        body.text('Tooltips, popovers, menus, dialogs, floating panel and toasts.').muted()
+
+        body.row().gap(8.0).items_center().children(fn(ptr<ui.ui_t> r1) {
+            var tip_btn = r1.button('Hover me for tooltip')
+            var tip_r = tip_btn.response()
+            var tip_shown = r1.tooltip(tip_r, 'Tooltip anchored to the button')
+            var pop = r1.button('Popover')
+            var pop_r = pop.response()
+            var dd = r1.button('Dropdown menu')
+            var dd_r = dd.response()
+            var ctx_btn = r1.button('Right-click target')
+            var ctx_r = ctx_btn.response()
+            var hov = r1.button('Hover card')
+            var hov_r = hov.response()
+            var open1 = r1.button('Open dialog').primary()
+            if open1.clicked() { ui_p.open_dialog('settings') }
+            var open4 = r1.button('Open alert').danger()
+            if open4.clicked() { ui_p.open_dialog('alert') }
+
+            r1.popover(pop_r).side(ui.popup_side_t.BOTTOM).w(230.0).children(fn(ptr<ui.ui_t> pu) {
+                pu.text('Popover content panel').muted()
+                var act = pu.button('Confirm action').small().primary()
+                if act.clicked() {
+                    self.actions += 1
+                    ui_p.close_popover()
+                }
+            })
+
+            r1.dropdown_menu(dd_r).w(210.0).children(fn(ptr<ui.ui_t> du) {
+                du.menu_item('First item').shortcut('Ctrl+1').action(fn() {
+                    self.actions += 1
+                })
+                du.menu_item('Second item').description('with hint')
+                du.menu_separator()
+                du.menu_item('Danger item').danger()
+            })
+
+            r1.context_menu(ctx_r).w(180.0).children(fn(ptr<ui.ui_t> cu) {
+                cu.menu_item('Copy').shortcut('Ctrl+C')
+                cu.menu_item('Paste').action(fn() {
+                    self.actions += 1
+                })
+                cu.menu_separator()
+                cu.menu_item('Delete').danger()
+            })
+
+            r1.hover_card(hov_r).w(220.0).children(fn(ptr<ui.ui_t> hu) {
+                hu.text('Hover card details').muted()
+            })
+        })
+
+        body.row().gap(8.0).items_center().children(fn(ptr<ui.ui_t> r1b) {
+            var open2 = r1b.button('Open sheet')
+            if open2.clicked() { ui_p.open_dialog('sheet') }
+            var open3 = r1b.button('Open drawer')
+            if open3.clicked() { ui_p.open_dialog('drawer') }
+            r1b.text('Dialogs open through ui.open_dialog(key).').muted()
+        })
+
+        ui_p.menu_bar().children(fn(ptr<ui.ui_t> mb) {
+            var file = mb.menu('File')
+            file.children(fn(ptr<ui.ui_t> fm) {
+                fm.menu_item('New').shortcut('Ctrl+N').action(fn() {
+                    self.actions += 1
+                })
+                fm.menu_item('Open').shortcut('Ctrl+O')
+                var sub = fm.submenu('Export').w(160.0)
+                sub.children(fn(ptr<ui.ui_t> sm) {
+                    sm.menu_item('PNG')
+                    sm.menu_item('JSON')
+                })
+            })
+            var edit = mb.menu('Edit')
+            edit.children(fn(ptr<ui.ui_t> em) {
+                em.menu_item('Undo')
+                em.menu_item('Redo')
+            })
+            var view = mb.menu('View')
+            view.children(fn(ptr<ui.ui_t> vm) {
+                vm.menu_item('Zoom in')
+                vm.menu_item('Zoom out')
+            })
+        })
+
+        body.text(fmt.sprintf('actions=%d', self.actions)).muted()
+
+        // Dialog panels built conditionally from state (open_dialog).
+        ui_p.dialog('settings').title('Settings dialog').description('Adjust preferences in this modal dialog.').size(420.0, 240.0).children(fn(ptr<ui.ui_t> d) {
+            var name = ''
+            d.text('Dialog content').muted()
+            d.text_input(&name).placeholder('Inside dialog input').w_fill()
+            d.row().gap(8.0).justify_end().children(fn(ptr<ui.ui_t> dr) {
+                var cancel = dr.button('Done')
+                var dclick = cancel.clicked()
+                if dclick { ui_p.close_dialog('settings') }
+            })
+        })
+        ui_p.sheet('sheet').title('Sheet').description('Bottom sheet panel.').size(900.0, 220.0).children(fn(ptr<ui.ui_t> sh) {
+            sh.text('Sheet body').muted()
+        })
+        ui_p.drawer('drawer').title('Drawer').description('Right drawer panel.').size(320.0, 760.0).children(fn(ptr<ui.ui_t> drw) {
+            drw.text('Drawer body').muted()
+        })
+        var alert_confirmed = ui_p.alert_dialog('alert', 'Delete this item?').description('This action cannot be undone.').confirm('Delete').cancel('Keep').danger().confirmed()
+        if alert_confirmed {
+            self.actions += 1
+        }
+
+        if !self.panel_hidden {
+            var fp = ui_p.floating_panel(&self.panel_pos).title('Floating panel').closable().resizable(&self.panel_size).min_size(140.0, 90.0).w(260.0)
+            var fr = fp.children(fn(ptr<ui.ui_t> fu) {
+                fu.text('Drag the title bar or resize the bottom handle.').muted()
+                var fb = fu.button('Close via button')
+                if fb.clicked() {
+                    self.panel_hidden = true
+                }
+            })
+            if fr.closed() { self.panel_hidden = true }
+            if self.panel_hidden { ui_p.close_dialog('') }
+        }
+
+        // A stack of toasts.
+        ui_p.set_toast_position(ui.toast_position_t.BOTTOM_RIGHT)
+        var t1 = ui_p.toast('File saved').key('save-toast').success().description('changes applied').duration(30.0).show()
+        var t2 = ui_p.toast('Connection lost').key('conn-toast').danger().icon('info').action('Undo', fn() {
+            self.actions += 1
+        }).show()
+        var t3 = ui_p.toast('Heads up').key('note-toast').primary().persistent().show()
+        if !self.toast_closed_seen {
+            if t1.closed() || t2.closed() || t3.closed() {
+                self.toast_closed_seen = true
+                self.toasts_closed = 1
+            }
+        }
+
+        body.text(fmt.sprintf('pos=(%.0f,%.0f) size=(%.0fx%.0f) panel_hidden=%d toasts_closed=%d', self.panel_pos.x, self.panel_pos.y, self.panel_size.w, self.panel_size.h, bi(self.panel_hidden), self.toasts_closed)).muted()
+    })
+}
+
+fn bi(bool b):int {
+    if b { return 1 }
+    return 0
+}
+
+fn overlay_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn overlay_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn overlay_app_t.update(&self, ptr<ui.app_control_t> app) {
+    if app.window_count() == 0 {
+        app.quit()
+    }
+}
+
+fn find_node_rect(ptr<ui.context_t> ctx, ui.node_kind_t kind, string label):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == kind && n.text == label { return n.rect }
+    }
+    return core.rect_t{}
+}
+
+fn find_label_rect(ptr<ui.context_t> ctx, string label):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.label == label { return n.rect }
+    }
+    return core.rect_t{}
+}
+
+fn click_rect(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.app_t app, core.rect_t r) {
+    var cx = r.x + r.w * 0.5
+    var cy = r.y + r.h * 0.5
+    click_at(ctx, target, app, cx, cy)
+}
+
+fn click_at(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.app_t app, f32 x, f32 y) {
+    ctx.input.has_pointer = true
+    ctx.input.pointer = core.point_t.new(x, y)
+    ctx.input.pressed = true
+    ctx.input.down = true
+    ctx.input.released = false
+    ctx.input.secondary = false
+    ctx.frame(target, app)
+    ctx.input.pressed = false
+    ctx.input.down = false
+    ctx.input.released = true
+    ctx.frame(target, app)
+    ctx.input.released = false
+}
+
+fn hover_at(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.app_t app, f32 x, f32 y) {
+    ctx.input.has_pointer = true
+    ctx.input.pointer = core.point_t.new(x, y)
+    ctx.input.pressed = false
+    ctx.input.down = false
+    ctx.input.released = false
+    ctx.input.secondary = false
+    ctx.frame(target, app)
+}
+
+fn secondary_at(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.app_t app, f32 x, f32 y) {
+    ctx.input.has_pointer = true
+    ctx.input.pointer = core.point_t.new(x, y)
+    ctx.input.pressed = false
+    ctx.input.down = false
+    ctx.input.released = false
+    ctx.input.secondary = true
+    ctx.frame(target, app)
+    ctx.input.secondary = false
+}
+
+fn kind_name(ui.node_kind_t k):string {
+    if k == ui.node_kind_t.ROOT { return 'ROOT' }
+    if k == ui.node_kind_t.BOX { return 'BOX' }
+    if k == ui.node_kind_t.TEXT { return 'TEXT' }
+    if k == ui.node_kind_t.BUTTON { return 'BUTTON' }
+    if k == ui.node_kind_t.SELECT { return 'SELECT' }
+    if k == ui.node_kind_t.MENU_BAR_ITEM { return 'MENU_BAR_ITEM' }
+    if k == ui.node_kind_t.MENU_ITEM { return 'MENU_ITEM' }
+    if k == ui.node_kind_t.FLOATING_TITLE { return 'FLOATING_TITLE' }
+    if k == ui.node_kind_t.RESIZE_HANDLE { return 'RESIZE_HANDLE' }
+    if k == ui.node_kind_t.ICON { return 'ICON' }
+    return 'OTHER'
+}
+
+fn json_out(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.frame_output_t out, ref<overlay_app_t> app):string {
+    var j = '{'
+    j = j + fmt.sprintf('"app":"overlay","width":%d,"height":%d,"nodes":%d,"damaged":%.1f,', target.canvas.width_v, target.canvas.height_v, ctx.last_nodes.len(), out.damaged())
+    var labels = ''
+    [string] seen = []
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.label != '' && !arr_has(seen, n.label) {
+            seen.push(n.label)
+            if seen.len() > 1 { labels = labels + ',' }
+            labels = labels + '"' + n.label + '"'
+        }
+    }
+    j = j + fmt.sprintf('"state":{"actions":%d,"toasts_closed":%d,"panel_hidden":%d,"pos_x":%.1f,"pos_y":%.1f,"size_w":%.1f,"size_h":%.1f},', app.actions, app.toasts_closed, bi(app.panel_hidden), app.panel_pos.x, app.panel_pos.y, app.panel_size.w, app.panel_size.h)
+    j = j + '"labels":[' + labels + '],"nodes":['
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if i > 0 { j = j + ',' }
+        j = j + fmt.sprintf('{"i":%d,"kind":"%s","label":"%s","text":"%s","rect":[%.1f,%.1f,%.1f,%.1f],"hidden":%d}', i, kind_name(n.kind), n.label, n.text, n.rect.x, n.rect.y, n.rect.w, n.rect.h, bi(n.hidden_v))
+    }
+    j = j + ']}'
+    return j
+}
+
+fn arr_has([string] a, string s):bool {
+    for int i = 0; i < a.len(); i += 1 {
+        if a[i] == s { return true }
+    }
+    return false
+}
+
+fn main() {
+    var png_path = 'overlay.png'
+    var json_path = ''
+    var simulate = false
+    var theme_name = 'light'
+    var args = os.args()
+    var i = 1
+    for i < args.len() {
+        var a = args[i]
+        if a == '--png' && i + 1 < args.len() {
+            png_path = args[i + 1]
+            i += 2
+        } else if a == '--json' && i + 1 < args.len() {
+            json_path = args[i + 1]
+            i += 2
+        } else if a == '--theme' && i + 1 < args.len() {
+            theme_name = args[i + 1]
+            i += 2
+        } else if a == '--simulate' {
+            simulate = true
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    var theme = core.theme_t.light()
+    if theme_name == 'dark' { theme = core.theme_t.dark() }
+    var target = ui.offscreen_t.new(900.0 as f32, 760.0 as f32, 1.0)
+    var ctx = ui.context_t.new(theme)
+    var app = new overlay_app_t()
+    ui.app_t handle = app
+    var out = ctx.frame(&target, handle)
+
+    if simulate {
+        // Tooltip hover.
+        var tip_r = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Hover me for tooltip')
+        if tip_r.w > 0.0 {
+            hover_at(&ctx, &target, handle, tip_r.x + tip_r.w * 0.5, tip_r.y + tip_r.h * 0.5)
+        }
+        // Popover open then action.
+        var pop_r = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Popover')
+        if pop_r.w > 0.0 {
+            click_rect(&ctx, &target, handle, pop_r)
+            var act_r = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Confirm action')
+            if act_r.w > 0.0 { click_rect(&ctx, &target, handle, act_r) }
+        }
+        // Dropdown open then first item.
+        var dd_r = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Dropdown menu')
+        if dd_r.w > 0.0 {
+            click_rect(&ctx, &target, handle, dd_r)
+            var mi_r = find_node_rect(&ctx, ui.node_kind_t.MENU_ITEM, 'First item')
+            if mi_r.w > 0.0 { click_rect(&ctx, &target, handle, mi_r) }
+        }
+        // Context menu secondary click.
+        var ctx_r = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Right-click target')
+        if ctx_r.w > 0.0 {
+            secondary_at(&ctx, &target, handle, ctx_r.x + ctx_r.w * 0.5, ctx_r.y + ctx_r.h * 0.5)
+        }
+        // Menu bar open and click New.
+        var file_r = find_node_rect(&ctx, ui.node_kind_t.MENU_BAR_ITEM, 'File')
+        if file_r.w > 0.0 {
+            click_rect(&ctx, &target, handle, file_r)
+            var new_r = find_node_rect(&ctx, ui.node_kind_t.MENU_ITEM, 'New')
+            if new_r.w > 0.0 { click_rect(&ctx, &target, handle, new_r) }
+        }
+        // Open dialog, then click Done.
+        var open1_r = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Open dialog')
+        if open1_r.w > 0.0 {
+            click_rect(&ctx, &target, handle, open1_r)
+            var done_r = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Done')
+            if done_r.w > 0.0 { click_rect(&ctx, &target, handle, done_r) }
+        }
+        // Open alert, then click Delete confirm.
+        var open4_r = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Open alert')
+        if open4_r.w > 0.0 {
+            click_rect(&ctx, &target, handle, open4_r)
+            for int qi = 0; qi < ctx.last_nodes.len(); qi += 1 {
+                var qn = ctx.last_nodes[qi]
+                if qn.kind == ui.node_kind_t.BUTTON && qn.text == 'Delete' {
+                }
+            }
+            var del_r = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Delete')
+            if del_r.w > 0.0 { click_rect(&ctx, &target, handle, del_r) }
+        }
+        // Drag floating title bar down-right.
+        var title_r = find_label_rect(&ctx, 'floating-title')
+        if title_r.w <= 0.0 {
+            // locate FLOATING_TITLE node by kind through last_nodes
+            for int ni = 0; ni < ctx.last_nodes.len(); ni += 1 {
+                if ctx.last_nodes[ni].kind == ui.node_kind_t.FLOATING_TITLE {
+                    title_r = ctx.last_nodes[ni].rect
+                }
+            }
+        }
+        if title_r.w > 0.0 {
+            var sx = title_r.x + 20.0
+            var sy = title_r.y + title_r.h * 0.5
+            ctx.input.has_pointer = true
+            ctx.input.pointer = core.point_t.new(sx, sy)
+            ctx.input.pressed = true
+            ctx.input.down = true
+            ctx.input.released = false
+            ctx.frame(&target, handle)
+            ctx.input.pressed = false
+            ctx.input.pointer = core.point_t.new(sx + 30.0, sy + 20.0)
+            ctx.frame(&target, handle)
+            ctx.input.pointer = core.point_t.new(sx + 60.0, sy + 40.0)
+            ctx.frame(&target, handle)
+            ctx.input.down = false
+            ctx.input.released = true
+            ctx.frame(&target, handle)
+            ctx.input.released = false
+        }
+        // Resize the floating panel via its bottom handle.
+        var rh_r = core.rect_t{}
+        for int rhi = 0; rhi < ctx.last_nodes.len(); rhi += 1 {
+            if ctx.last_nodes[rhi].kind == ui.node_kind_t.RESIZE_HANDLE {
+                rh_r = ctx.last_nodes[rhi].rect
+            }
+        }
+        if rh_r.w > 0.0 {
+            var hx = rh_r.x + rh_r.w * 0.5
+            var hy = rh_r.y + rh_r.h * 0.5
+            ctx.input.has_pointer = true
+            ctx.input.pointer = core.point_t.new(hx, hy)
+            ctx.input.pressed = true
+            ctx.input.down = true
+            ctx.input.released = false
+            ctx.frame(&target, handle)
+            ctx.input.pressed = false
+            ctx.input.pointer = core.point_t.new(hx + 40.0, hy + 30.0)
+            ctx.frame(&target, handle)
+            ctx.input.down = false
+            ctx.input.released = true
+            ctx.frame(&target, handle)
+            ctx.input.released = false
+        }
+        // Toast action click on Undo.
+        var undo_r = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Undo')
+        if undo_r.w > 0.0 {
+            click_rect(&ctx, &target, handle, undo_r)
+        }
+        // Hover the hover-card trigger, then leave the pointer on the tooltip trigger.
+        var hov_r2 = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Hover card')
+        if hov_r2.w > 0.0 {
+            hover_at(&ctx, &target, handle, hov_r2.x + hov_r2.w * 0.5, hov_r2.y + hov_r2.h * 0.5)
+        }
+        var tip_r2 = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Hover me for tooltip')
+        if tip_r2.w > 0.0 {
+            hover_at(&ctx, &target, handle, tip_r2.x + tip_r2.w * 0.5, tip_r2.y + tip_r2.h * 0.5)
+        }
+        out = ctx.frame(&target, handle)
+    }
+
+    var png_ok = core.write_png(png_path, target.canvas)
+    var ps = 'failed'
+    if png_ok { ps = 'ok' }
+    fmt.printf('overlay: frame %dx%d nodes=%d damaged=%.1f actions=%d toasts_closed=%d panel_hidden=%d pos=(%.0f,%.0f) size=(%.0fx%.0f)\n', target.canvas.width_v, target.canvas.height_v, ctx.last_nodes.len(), out.damaged(), app.actions, app.toasts_closed, bi(app.panel_hidden), app.panel_pos.x, app.panel_pos.y, app.panel_size.w, app.panel_size.h)
+    fmt.printf('overlay: png %s -> %s\n', png_path, ps)
+    if json_path != '' {
+        var j = json_out(&ctx, &target, out, app)
+        var ok = core.write_text(json_path, j)
+        var js = 'failed'
+        if ok { js = 'ok' }
+        fmt.printf('overlay: json %s -> %s\n', json_path, js)
+    }
+}

@@ -1,0 +1,302 @@
+mod interaction
+
+import fmt
+import os
+import cpui.core as core
+import cpui.ui as ui
+
+// ---------------------------------------------------------------------------
+// interaction: resizable panes, reorderable rows and drag/drop adapters.
+// ---------------------------------------------------------------------------
+
+type interaction_app_t:ui.app_t = struct {
+    f32 hm_size = 180.0
+    f32 vm_size = 90.0
+    int resize_changes = 0
+    int reorders = 0
+    int last_from = -1
+    int last_to = -1
+    int drops = 0
+    string dropped = ''
+    string outside_drop = ''
+    bool target_hovered = false
+    f32 rel_x = -1.0
+    f32 rel_y = -1.0
+    bool preview_seen = false
+}
+
+fn interaction_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    var theme = ui_p.theme()
+    ui_p.column().w_fill().p(20.0).gap(12.0).children(fn(ptr<ui.ui_t> body) {
+        body.heading('CPUI interaction widgets on Nax')
+        body.text('Resizable panes, reorderable rows and drag-and-drop adapters.').muted()
+
+        // Horizontal resizable split inside a fixed-height host.
+        body.row().w_fill().h(150.0).children(fn(ptr<ui.ui_t> host_h) {
+            var rs = host_h.resizable(&self.hm_size).min(60.0).max(400.0).min_rest(80.0)
+            var rs2 = rs.first(fn(ptr<ui.ui_t> first) {
+                first.column().w_fill().h_fill().p(8.0).gap(4.0).children(fn(ptr<ui.ui_t> fc) {
+                    fc.text('Left pane').muted()
+                    fc.button('Left action').small()
+                })
+            })
+            var r_h = rs2.second(fn(ptr<ui.ui_t> second) {
+                second.column().w_fill().h_fill().p(8.0).gap(4.0).children(fn(ptr<ui.ui_t> sc) {
+                    sc.text('Right pane').muted()
+                    sc.text(fmt.sprintf('width %.0f', self.hm_size)).text_sm()
+                })
+            })
+            if r_h.changed() { self.resize_changes += 1 }
+        })
+
+        // Vertical resizable split inside a fixed-height host.
+        body.column().w_fill().h(130.0).children(fn(ptr<ui.ui_t> host_v) {
+            var rv = host_v.resizable(&self.vm_size).vertical().min(50.0).max(220.0).min_rest(50.0)
+            var rv2 = rv.first(fn(ptr<ui.ui_t> top) {
+                top.column().w_fill().h_fill().p(8.0).gap(4.0).children(fn(ptr<ui.ui_t> tc) {
+                    tc.text('Top pane').muted()
+                })
+            })
+            var r_v = rv2.second(fn(ptr<ui.ui_t> bottom) {
+                bottom.column().w_fill().h_fill().p(8.0).gap(4.0).children(fn(ptr<ui.ui_t> bc) {
+                    bc.text('Bottom pane').muted()
+                    bc.text(fmt.sprintf('height %.0f', self.vm_size)).text_sm()
+                })
+            })
+            if r_v.changed() { self.resize_changes += 1 }
+        })
+
+        // Reorderable list (click one row, then another to move it).
+        var rr = body.reorderable(4).row(34.0).gap(6.0).w_fill().show(fn(ptr<ui.ui_t> rowui, int idx, ui.response_t wrapper_r) {
+            rowui.text(fmt.sprintf('Item %d  (click to pick, click another to move)', idx + 1)).text_sm()
+        })
+        if rr.moved() {
+            self.reorders += 1
+            self.last_from = rr.from()
+            self.last_to = rr.to()
+        }
+
+        // Drag source / drop target adapters.
+        body.row().w_fill().gap(12.0).items_center().children(fn(ptr<ui.ui_t> dr) {
+            var src = dr.button('Drag me').primary()
+            var sresp = src.response()
+            var can_drag = dr.drag_source(sresp, 'payload-item-1')
+            var tgt = dr.container(core.style_t.row().w(180.0).h(64.0).p(8.0).items_center().rounded(theme.radius).bg(theme.muted).border(1.0, theme.border))
+            var tresp = tgt.children_with_response(fn(ptr<ui.ui_t> tc) {
+                tc.text('Drop target').muted()
+            })
+            var dt = dr.drop_target(tresp)
+            var now_hover = dt.hovered()
+            self.target_hovered = now_hover
+            if now_hover {
+                var rel = dt.pointer_relative()
+                self.rel_x = rel.x
+                self.rel_y = rel.y
+            } else {
+                self.rel_x = -1.0
+                self.rel_y = -1.0
+            }
+            var payload = dt.drop()
+            if payload != '' {
+                self.dropped = payload
+                self.drops += 1
+            }
+            var out_payload = dr.take_dropped_outside()
+            if out_payload != '' {
+                self.outside_drop = out_payload
+            }
+        })
+
+        if ui_p.is_dragging() {
+            self.preview_seen = true
+            ui_p.drag_preview(fn(ptr<ui.ui_t> pvu) {
+                pvu.text('Dragging preview').text_sm()
+            })
+        }
+
+        body.text(fmt.sprintf('hm=%.0f vm=%.0f resizes=%d reorders=%d from=%d to=%d drops=%d dropped=%s outside=%s hovered=%d rel=(%.0f,%.0f) preview=%d', self.hm_size, self.vm_size, self.resize_changes, self.reorders, self.last_from, self.last_to, self.drops, self.dropped, self.outside_drop, bi(self.target_hovered), self.rel_x, self.rel_y, bi(self.preview_seen))).muted()
+    })
+}
+
+fn bi(bool b):int {
+    if b { return 1 }
+    return 0
+}
+
+fn interaction_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn interaction_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn interaction_app_t.update(&self, ptr<ui.app_control_t> app) {
+    if app.window_count() == 0 {
+        app.quit()
+    }
+}
+
+fn find_node_rect(ptr<ui.context_t> ctx, ui.node_kind_t kind, string label):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == kind && n.text == label { return n.rect }
+    }
+    return core.rect_t{}
+}
+
+fn find_reorder_rect(ptr<ui.context_t> ctx, int idx):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == ui.node_kind_t.REORDER_ROW && n.item_idx_v == idx { return n.rect }
+    }
+    return core.rect_t{}
+}
+
+fn find_handles(ptr<ui.context_t> ctx):[core.rect_t] {
+    [core.rect_t] out = []
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == ui.node_kind_t.RESIZE_HANDLE {
+            out.push(n.rect)
+        }
+    }
+    return out
+}
+
+fn click_at(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.app_t app, f32 x, f32 y) {
+    ctx.input.has_pointer = true
+    ctx.input.pointer = core.point_t.new(x, y)
+    ctx.input.pressed = true
+    ctx.input.down = true
+    ctx.input.released = false
+    ctx.frame(target, app)
+    ctx.input.pressed = false
+    ctx.input.down = false
+    ctx.input.released = true
+    ctx.frame(target, app)
+    ctx.input.released = false
+}
+
+fn click_center(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.app_t app, core.rect_t r) {
+    click_at(ctx, target, app, r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+fn drag_sequence(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.app_t app, f32 sx, f32 sy, f32 mx, f32 my, f32 ex, f32 ey) {
+    ctx.input.has_pointer = true
+    ctx.input.pointer = core.point_t.new(sx, sy)
+    ctx.input.pressed = true
+    ctx.input.down = true
+    ctx.input.released = false
+    ctx.frame(target, app)
+    ctx.input.pressed = false
+    ctx.input.pointer = core.point_t.new(mx, my)
+    ctx.frame(target, app)
+    ctx.input.pointer = core.point_t.new(ex, ey)
+    ctx.frame(target, app)
+    ctx.input.down = false
+    ctx.input.released = true
+    ctx.frame(target, app)
+    ctx.input.released = false
+}
+
+fn json_out(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.frame_output_t out, ref<interaction_app_t> app):string {
+    var j = '{'
+    j = j + fmt.sprintf('"app":"interaction","width":%d,"height":%d,"nodes":%d,"damaged":%.1f,', target.canvas.width_v, target.canvas.height_v, ctx.last_nodes.len(), out.damaged())
+    j = j + fmt.sprintf('"state":{"hm":%.1f,"vm":%.1f,"resizes":%d,"reorders":%d,"from":%d,"to":%d,"drops":%d,"dropped":"%s","outside":"%s","hovered":%d,"rel_x":%.1f,"rel_y":%.1f,"preview":%d}}', app.hm_size, app.vm_size, app.resize_changes, app.reorders, app.last_from, app.last_to, app.drops, app.dropped, app.outside_drop, bi(app.target_hovered), app.rel_x, app.rel_y, bi(app.preview_seen))
+    return j
+}
+
+fn main() {
+    var png_path = 'interaction.png'
+    var json_path = ''
+    var simulate = false
+    var theme_name = 'light'
+    var args = os.args()
+    var i = 1
+    for i < args.len() {
+        var a = args[i]
+        if a == '--png' && i + 1 < args.len() {
+            png_path = args[i + 1]
+            i += 2
+        } else if a == '--json' && i + 1 < args.len() {
+            json_path = args[i + 1]
+            i += 2
+        } else if a == '--theme' && i + 1 < args.len() {
+            theme_name = args[i + 1]
+            i += 2
+        } else if a == '--simulate' {
+            simulate = true
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    var theme = core.theme_t.light()
+    if theme_name == 'dark' { theme = core.theme_t.dark() }
+    var target = ui.offscreen_t.new(900.0 as f32, 720.0 as f32, 1.0)
+    var ctx = ui.context_t.new(theme)
+    var app = new interaction_app_t()
+    ui.app_t handle = app
+    var out = ctx.frame(&target, handle)
+
+    if simulate {
+        // Drag the horizontal split handle right by 50.
+        var handles = find_handles(&ctx)
+        if handles.len() >= 1 {
+            var h0 = handles[0]
+            var hx = h0.x + h0.w * 0.5
+            var hy = h0.y + h0.h * 0.5
+            drag_sequence(&ctx, &target, handle, hx, hy, hx + 25.0, hy, hx + 50.0, hy)
+        }
+        // Drag the vertical split handle down by 30.
+        handles = find_handles(&ctx)
+        if handles.len() >= 2 {
+            var h1 = handles[1]
+            var hx1 = h1.x + h1.w * 0.5
+            var hy1 = h1.y + h1.h * 0.5
+            drag_sequence(&ctx, &target, handle, hx1, hy1, hx1, hy1 + 15.0, hx1, hy1 + 30.0)
+        }
+        // Reorder: click row 1, then row 3.
+        var r1_r = find_reorder_rect(&ctx, 1)
+        if r1_r.w > 0.0 { click_center(&ctx, &target, handle, r1_r) }
+        var r3_r = find_reorder_rect(&ctx, 3)
+        if r3_r.w > 0.0 { click_center(&ctx, &target, handle, r3_r) }
+
+        // Drag payload from source button to drop target.
+        var src_r = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Drag me')
+        var tgt_r = core.rect_t{}
+        for int ti = 0; ti < ctx.last_nodes.len(); ti += 1 {
+            var tn = ctx.last_nodes[ti]
+            if tn.text == 'Drop target' { tgt_r = tn.rect }
+        }
+        if src_r.w > 0.0 && tgt_r.w > 0.0 {
+            var sx = src_r.x + src_r.w * 0.5
+            var sy = src_r.y + src_r.h * 0.5
+            var ex = tgt_r.x + tgt_r.w * 0.5
+            var ey = tgt_r.y + tgt_r.h * 0.5
+            drag_sequence(&ctx, &target, handle, sx, sy, sx + 20.0, sy, ex, ey)
+        }
+        // Drag source and release outside the window.
+        src_r = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Drag me')
+        if src_r.w > 0.0 {
+            var sx2 = src_r.x + src_r.w * 0.5
+            var sy2 = src_r.y + src_r.h * 0.5
+            drag_sequence(&ctx, &target, handle, sx2, sy2, 950.0, 700.0, 980.0, 720.0)
+        }
+        ctx.input.has_pointer = false
+        out = ctx.frame(&target, handle)
+    }
+
+    var png_ok = core.write_png(png_path, target.canvas)
+    var ps = 'failed'
+    if png_ok { ps = 'ok' }
+    fmt.printf('interaction: frame %dx%d nodes=%d damaged=%.1f hm=%.0f vm=%.0f resizes=%d reorders=%d from=%d to=%d drops=%d dropped=%s outside=%s preview=%d\n', target.canvas.width_v, target.canvas.height_v, ctx.last_nodes.len(), out.damaged(), app.hm_size, app.vm_size, app.resize_changes, app.reorders, app.last_from, app.last_to, app.drops, app.dropped, app.outside_drop, bi(app.preview_seen))
+    fmt.printf('interaction: png %s -> %s\n', png_path, ps)
+    if json_path != '' {
+        var j = json_out(&ctx, &target, out, app)
+        var ok = core.write_text(json_path, j)
+        var js = 'failed'
+        if ok { js = 'ok' }
+        fmt.printf('interaction: json %s -> %s\n', json_path, js)
+    }
+}

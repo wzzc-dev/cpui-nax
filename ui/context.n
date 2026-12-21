@@ -262,6 +262,7 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
     }
     st.theme_val = self.theme_v
     st.hover_id = -1
+    st.toast_frame_count = 0
 
     var u = ui_t{}
     u.theme_val = self.theme_v
@@ -294,6 +295,10 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
     }
 
     app.ui(&u)
+    // Finalize regular widgets first; deferred overlays are appended and
+    // finalized afterwards so popups are topmost for hit-testing/press capture.
+    ui_finalize_all(&u)
+    ui_flush_overlays(&u)
     ui_finalize_all(&u)
     layout_tree(&u)
 

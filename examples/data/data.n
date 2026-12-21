@@ -1,0 +1,351 @@
+mod data
+
+import fmt
+import os
+import cpui.core as core
+import cpui.ui as ui
+
+// ---------------------------------------------------------------------------
+// data: phase 3 data widgets rendered headlessly to PNG + optional JSON.
+// Selects, comboboxes, calendars, date pickers, color picker, tree, toggle
+// groups and a data table. Use --simulate to drive representative clicks.
+// ---------------------------------------------------------------------------
+
+fn bi(bool b):int {
+    if b { return 1 }
+    return 0
+}
+
+type data_app_t:ui.app_t = struct {
+    string sel = 'b'
+    string combo = 'nax'
+    [string] tags = ['nax', 'cpu']
+    core.date_t cal_date = core.date_t.new(2026, 12, 21)
+    core.date_t pick_date = core.date_t.new(2026, 12, 25)
+    core.date_range_t range = core.date_range_t.new(core.date_t.new(2026, 12, 10), core.date_t.new(2026, 12, 16))
+    core.color_t color = core.color_t.rgb(64, 128, 200)
+    string tree_sel = 'src/main.n'
+    [string] tree_expanded = ['src', 'docs']
+    string tg = 'grid'
+    [string] mtags = ['bold']
+    int sel_row = 1
+    [int] rows_sel = [0]
+    ui.sort_t sort = ui.sort_t.none()
+    [f32] col_widths = []
+    int changes = 0
+    int activated = 0
+    bool created = false
+    string created_val = ''
+}
+
+fn data_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    var opts = [ui.option_t.new('a', 'Alpha'), ui.option_t.new('b', 'Beta'), ui.option_t.new('c', 'Gamma')]
+    var combo_opts = [ui.option_t.new('nax', 'Nax'), ui.option_t.new('cpu', 'CPU'), ui.option_t.new('ui', 'UI')]
+    var cols = [ui.table_column_t.new('Name').w_fill().sortable(), ui.table_column_t.new('Type').w_fill(), ui.table_column_t.new('Size').w(70.0).align(core.text_align_t.END)]
+
+    ui_p.column().w_fill().p(20.0).gap(12.0).children(fn(ptr<ui.ui_t> body) {
+        body.heading('CPUI data widgets on Nax')
+        body.text('Select, combobox, calendar, date picker, color picker, tree, toggle group and table.').muted()
+
+        body.row().gap(10.0).items_center().children(fn(ptr<ui.ui_t> r1) {
+            var sm = r1.select_menu(&self.sel, opts)
+            if sm.changed() { self.changes += 1 }
+            var cb = r1.combobox(&self.combo, combo_opts).placeholder('Pick one').creatable(&self.created_val)
+            if cb.changed() { self.changes += 1 }
+            var mc = r1.multi_combobox(&self.tags, combo_opts).placeholder('Tags')
+            if mc.changed() { self.changes += 1 }
+        })
+
+        body.row().gap(10.0).items_start().children(fn(ptr<ui.ui_t> r2) {
+            var dp = r2.date_picker(&self.pick_date)
+            if dp.changed() { self.changes += 1 }
+            var drp = r2.date_range_picker(&self.range)
+            if drp.changed() { self.changes += 1 }
+            var cal = r2.calendar(&self.cal_date)
+            if cal.changed() { self.changes += 1 }
+        })
+
+        body.row().gap(10.0).items_center().children(fn(ptr<ui.ui_t> r3) {
+            var cp = r3.color_picker(&self.color).alpha().presets([core.color_t.rgb(64, 128, 200), core.color_t.rgb(220, 70, 80), core.color_t.rgb(60, 180, 120)])
+            if cp.changed() { self.changes += 1 }
+            var tg = r3.toggle_group(&self.tg).outline().aria_label('Layout')
+            if tg.children(fn(ptr<ui.toggle_group_ui_t> g) {
+                g.item('row', 'Row')
+                g.item('grid', 'Grid')
+                g.item('stack', 'Stack').icon('layers')
+            }) { self.changes += 1 }
+            var mtg = r3.multi_toggle_group(&self.mtags).small()
+            if mtg.children(fn(ptr<ui.toggle_group_ui_t> g2) {
+                g2.item('bold', 'Bold')
+                g2.item('italic', 'Italic')
+                g2.item('mono', 'Mono').disabled()
+            }) { self.changes += 1 }
+        })
+
+        var tr = body.tree(&self.tree_sel).expanded(&self.tree_expanded).w_fill().bordered().rounded_md()
+        tr.children(fn(ptr<ui.tree_ui_t> tree) {
+            var src = tree.item('src', 'src').icon('folder').default_open(true)
+            src.children(fn(ptr<ui.tree_ui_t> sub) {
+                sub.item('src/main.n', 'main.n')
+                sub.item('src/ui.n', 'ui.n')
+            })
+            var docs = tree.item('docs', 'docs').icon('folder')
+            docs.children(fn(ptr<ui.tree_ui_t> sub2) {
+                sub2.item('docs/readme.md', 'README.md')
+            })
+            tree.item('license', 'LICENSE')
+        })
+
+        var tbl = body.table(cols, 5).selected(&self.sel_row).sort(&self.sort).column_widths(&self.col_widths).h(170.0)
+        var tr_resp = tbl.show(fn(ptr<ui.table_row_t> row, int i) {
+            row.text(fmt.sprintf('Row %d', i + 1))
+            row.text(fmt.sprintf('Item %d', i + 1))
+            row.text(fmt.sprintf('%d KB', (i + 1) * 14))
+        })
+        if tr_resp.changed() { self.changes += 1 }
+        if tr_resp.activated() >= 0 { self.activated = tr_resp.activated() + 1 }
+        if tr_resp.sort_changed() {
+            if self.sort.is_sorted() { self.sort = self.sort }
+        }
+
+        var lst = body.list(40).w_fill().h(140.0).row_height(26.0).bordered().rounded_md()
+        lst.show(fn(ptr<ui.ui_t> rowui, int i) {
+            var t = rowui.text(fmt.sprintf('List row %d of 40', i + 1))
+        })
+
+        body.text(fmt.sprintf('changes=%d sel=%s combo=%s tags=%d tree=%s tg=%s sel_row=%d activated=%d', self.changes, self.sel, self.combo, self.tags.len(), self.tree_sel, self.tg, self.sel_row, self.activated)).muted()
+    })
+}
+
+fn data_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn data_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn data_app_t.update(&self, ptr<ui.app_control_t> app) {
+    if app.window_count() == 0 {
+        app.quit()
+    }
+}
+
+fn find_node_rect(ptr<ui.context_t> ctx, ui.node_kind_t kind, string label):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == kind && n.text == label {
+            return n.rect
+        }
+    }
+    return core.rect_t{}
+}
+
+// Deferred popup nodes are appended after regular widgets, so the last match
+// selects a day inside the date-picker popup rather than the inline calendar.
+fn find_last_node_rect(ptr<ui.context_t> ctx, ui.node_kind_t kind, string label):core.rect_t {
+    var out = core.rect_t{}
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == kind && n.text == label {
+            out = n.rect
+        }
+    }
+    return out
+}
+
+fn find_kind_rect(ptr<ui.context_t> ctx, ui.node_kind_t kind):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == kind {
+            return n.rect
+        }
+    }
+    return core.rect_t{}
+}
+
+fn find_nth_kind_rect(ptr<ui.context_t> ctx, ui.node_kind_t kind, int nth):core.rect_t {
+    var seen = 0
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == kind {
+            if seen == nth { return n.rect }
+            seen += 1
+        }
+    }
+    return core.rect_t{}
+}
+
+fn click_point(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.app_t app, f32 x, f32 y) {
+    ctx.input.has_pointer = true
+    ctx.input.pointer = core.point_t.new(x, y)
+    ctx.input.pressed = true
+    ctx.input.down = true
+    ctx.input.released = false
+    ctx.frame(target, app)
+    ctx.input.pressed = false
+    ctx.input.down = false
+    ctx.input.released = true
+    ctx.frame(target, app)
+    ctx.input.released = false
+}
+
+fn json_out(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.frame_output_t out, ref<data_app_t> app):string {
+    var j = '{'
+    j = j + fmt.sprintf('"app":"data","width":%d,"height":%d,"nodes":%d,"damaged":%.1f,', target.canvas.width_v, target.canvas.height_v, ctx.last_nodes.len(), out.damaged())
+    j = j + fmt.sprintf('"state":{"sel":"%s","combo":"%s","tags_count":%d,"tree":"%s","tg":"%s","sel_row":%d,"activated":%d,"changes":%d,"color":"%s","date":"%s","range":"%s"},', app.sel, app.combo, app.tags.len(), app.tree_sel, app.tg, app.sel_row, app.activated, app.changes, app.color.hex_string(), app.cal_date.format(), app.range.format())
+    j = j + '"kinds":['
+    [string] seen = []
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        var kn = kind_name(n.kind)
+        if !arr_has(seen, kn) {
+            seen.push(kn)
+            if seen.len() > 1 { j = j + ',' }
+            j = j + '"' + kn + '"'
+        }
+    }
+    j = j + ']}'
+    return j
+}
+
+fn arr_has([string] a, string s):bool {
+    for int i = 0; i < a.len(); i += 1 {
+        if a[i] == s { return true }
+    }
+    return false
+}
+
+fn kind_name(ui.node_kind_t k):string {
+    if k == ui.node_kind_t.ROOT { return 'ROOT' }
+    if k == ui.node_kind_t.BOX { return 'BOX' }
+    if k == ui.node_kind_t.TEXT { return 'TEXT' }
+    if k == ui.node_kind_t.BUTTON { return 'BUTTON' }
+    if k == ui.node_kind_t.SELECT { return 'SELECT' }
+    if k == ui.node_kind_t.COMBOBOX { return 'COMBOBOX' }
+    if k == ui.node_kind_t.CALENDAR_DAY { return 'CALENDAR_DAY' }
+    if k == ui.node_kind_t.COLOR_PICKER { return 'COLOR_PICKER' }
+    if k == ui.node_kind_t.COLOR_CHANNEL { return 'COLOR_CHANNEL' }
+    if k == ui.node_kind_t.COLOR_PRESET { return 'COLOR_PRESET' }
+    if k == ui.node_kind_t.TREE_ITEM { return 'TREE_ITEM' }
+    if k == ui.node_kind_t.TOGGLE_GROUP_ITEM { return 'TOGGLE_GROUP_ITEM' }
+    return 'OTHER'
+}
+
+fn main() {
+    var png_path = 'data.png'
+    var json_path = ''
+    var simulate = false
+    var theme_name = 'light'
+    var args = os.args()
+    var i = 1
+    for i < args.len() {
+        var a = args[i]
+        if a == '--png' && i + 1 < args.len() {
+            png_path = args[i + 1]
+            i += 2
+        } else if a == '--json' && i + 1 < args.len() {
+            json_path = args[i + 1]
+            i += 2
+        } else if a == '--theme' && i + 1 < args.len() {
+            theme_name = args[i + 1]
+            i += 2
+        } else if a == '--simulate' {
+            simulate = true
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    var theme = core.theme_t.light()
+    if theme_name == 'dark' { theme = core.theme_t.dark() }
+    var target = ui.offscreen_t.new(900.0 as f32, 760.0 as f32, 1.0)
+    var ctx = ui.context_t.new(theme)
+    var app = new data_app_t()
+    ui.app_t handle = app
+    var out = ctx.frame(&target, handle)
+
+    if simulate {
+        // Open the select menu, then pick Gamma from its deferred option panel.
+        var sm_rect = find_node_rect(&ctx, ui.node_kind_t.SELECT, 'Beta')
+        if sm_rect.w > 0.0 {
+            click_point(&ctx, &target, handle, sm_rect.x + sm_rect.w * 0.5, sm_rect.y + sm_rect.h * 0.5)
+        }
+        ctx.input.has_pointer = false
+        out = ctx.frame(&target, handle)
+        var gamma_rect = find_node_rect(&ctx, ui.node_kind_t.OPTION, 'Gamma')
+        if gamma_rect.w > 0.0 {
+            click_point(&ctx, &target, handle, gamma_rect.x + gamma_rect.w * 0.5, gamma_rect.y + gamma_rect.h * 0.5)
+        }
+        ctx.input.has_pointer = false
+        out = ctx.frame(&target, handle)
+        // Select tree item and toggle-group item.
+        var tree_rect = find_node_rect(&ctx, ui.node_kind_t.TREE_ITEM, 'LICENSE')
+        if tree_rect.w > 0.0 {
+            click_point(&ctx, &target, handle, tree_rect.x + tree_rect.w * 0.5, tree_rect.y + tree_rect.h * 0.5)
+        }
+        var tg_rect = find_node_rect(&ctx, ui.node_kind_t.TOGGLE_GROUP_ITEM, 'Grid')
+        if tg_rect.w > 0.0 {
+            click_point(&ctx, &target, handle, tg_rect.x + tg_rect.w * 0.5, tg_rect.y + tg_rect.h * 0.5)
+        }
+        // Table header sort click.
+        var hdr_rect = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Name')
+        if hdr_rect.w > 0.0 {
+            click_point(&ctx, &target, handle, hdr_rect.x + hdr_rect.w * 0.5, hdr_rect.y + hdr_rect.h * 0.5)
+        }
+        ctx.input.has_pointer = false
+        out = ctx.frame(&target, handle)
+        // Combobox: open trigger, pick CPU option from deferred panel.
+        var combo_rect = find_node_rect(&ctx, ui.node_kind_t.COMBOBOX, 'Nax')
+        if combo_rect.w > 0.0 {
+            click_point(&ctx, &target, handle, combo_rect.x + combo_rect.w * 0.5, combo_rect.y + combo_rect.h * 0.5)
+        }
+        ctx.input.has_pointer = false
+        out = ctx.frame(&target, handle)
+        var cpu_opt = find_node_rect(&ctx, ui.node_kind_t.OPTION, 'CPU')
+        if cpu_opt.w > 0.0 {
+            click_point(&ctx, &target, handle, cpu_opt.x + cpu_opt.w * 0.5, cpu_opt.y + cpu_opt.h * 0.5)
+        }
+        ctx.input.has_pointer = false
+        out = ctx.frame(&target, handle)
+        // Color picker: open trigger, click the second preset swatch.
+        var cp_rect = find_kind_rect(&ctx, ui.node_kind_t.COLOR_PICKER)
+        if cp_rect.w > 0.0 {
+            click_point(&ctx, &target, handle, cp_rect.x + cp_rect.w * 0.5, cp_rect.y + cp_rect.h * 0.5)
+        }
+        ctx.input.has_pointer = false
+        out = ctx.frame(&target, handle)
+        var preset_rect = find_nth_kind_rect(&ctx, ui.node_kind_t.COLOR_PRESET, 1)
+        if preset_rect.w > 0.0 {
+            click_point(&ctx, &target, handle, preset_rect.x + preset_rect.w * 0.5, preset_rect.y + preset_rect.h * 0.5)
+        }
+        ctx.input.has_pointer = false
+        out = ctx.frame(&target, handle)
+        // Date picker: open trigger, pick 2026-12-22 from the popup calendar.
+        var dp_rect = find_node_rect(&ctx, ui.node_kind_t.SELECT, '2026-12-25')
+        if dp_rect.w > 0.0 {
+            click_point(&ctx, &target, handle, dp_rect.x + dp_rect.w * 0.5, dp_rect.y + dp_rect.h * 0.5)
+        }
+        ctx.input.has_pointer = false
+        out = ctx.frame(&target, handle)
+        var day_rect = find_last_node_rect(&ctx, ui.node_kind_t.CALENDAR_DAY, '22')
+        if day_rect.w > 0.0 {
+            click_point(&ctx, &target, handle, day_rect.x + day_rect.w * 0.5, day_rect.y + day_rect.h * 0.5)
+        }
+        ctx.input.has_pointer = false
+        out = ctx.frame(&target, handle)
+    }
+
+    var png_ok = core.write_png(png_path, target.canvas)
+    var ps = 'failed'
+    if png_ok { ps = 'ok' }
+    fmt.printf('data: frame %dx%d nodes=%d damaged=%.1f changes=%d sel=%s combo=%s tree=%s tg=%s sel_row=%d activated=%d sort=%d/%d color=%s date=%s range=%s\n', target.canvas.width_v, target.canvas.height_v, ctx.last_nodes.len(), out.damaged(), app.changes, app.sel, app.combo, app.tree_sel, app.tg, app.sel_row, app.activated, app.sort.column(), bi(app.sort.is_descending()), app.color.hex_string(), app.pick_date.format(), app.range.format())
+    fmt.printf('data: png %s -> %s\n', png_path, ps)
+    if json_path != '' {
+        var j = json_out(&ctx, &target, out, app)
+        var ok = core.write_text(json_path, j)
+        var js = 'failed'
+        if ok { js = 'ok' }
+        fmt.printf('data: json %s -> %s\n', json_path, js)
+    }
+}
+
