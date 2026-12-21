@@ -177,6 +177,8 @@ pub fn draw_icon_basic(ptr<core.frame_t> frame, string name, core.rect_t rect, c
     } else if name == 'plus' {
         frame.line(cx - w * 0.3, cy, cx + w * 0.3, cy, lw, color)
         frame.line(cx, cy - h * 0.3, cx, cy + h * 0.3, lw, color)
+    } else if name == 'minus' {
+        frame.line(cx - w * 0.3, cy, cx + w * 0.3, cy, lw, color)
     } else if name == 'close' || name == 'x' {
         frame.line(cx - w * 0.28, cy - h * 0.28, cx + w * 0.28, cy + h * 0.28, lw, color)
         frame.line(cx + w * 0.28, cy - h * 0.28, cx - w * 0.28, cy + h * 0.28, lw, color)

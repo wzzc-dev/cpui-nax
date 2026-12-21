@@ -1,5 +1,6 @@
 mod ui
 
+import fmt
 import cpui.core as core
 
 // ---------------------------------------------------------------------------
@@ -144,7 +145,29 @@ fn paint_text_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t 
     var color = paint_opacity(n, eff_color(n, inherit, theme))
     var align = eff_align(n, inherit)
     var trunc = n.truncate_v || inherit.truncate_v
+    // Inline code and other runs may carry a background.
+    if n.style.has_bg {
+        var r = own.radius.tl
+        if r > 0.0 {
+            frame.rounded_corners(n.rect, own.radius, paint_opacity(n, n.style.bg_v))
+        } else {
+            frame.rect(n.rect, paint_opacity(n, n.style.bg_v))
+        }
+    }
     draw_text_in(frame, n.content, font, n.text, color, align, trunc, true)
+    if n.underline_v || n.link_v {
+        var uy = n.content.y + n.content.h - 1.5
+        frame.rect(core.rect_t.new(n.content.x, uy, n.content.w, 1.2), color)
+    }
+    if n.line_through_v {
+        var ly = n.content.y + n.content.h * 0.5
+        frame.rect(core.rect_t.new(n.content.x, ly, n.content.w, 1.2), color)
+    }
+    if n.icon_name != '' {
+        var isz = n.content.h
+        if isz > n.content.w { isz = n.content.w }
+        draw_icon_basic(frame, n.icon_name, core.rect_t.new(n.content.x, n.content.y + (n.content.h - isz) * 0.5, isz, isz), color)
+    }
 }
 
 fn paint_button_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t theme, core.style_t inherit, node_t n) {
@@ -363,6 +386,336 @@ fn paint_separator(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t 
     }
 }
 
+fn choice_value_equal(node_t n, string val):bool {
+    if n.string_bound is null { return n.selected_v }
+    var sp = n.string_bound as ptr<string>
+    return (*sp) == val
+}
+
+fn paint_toggle_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t theme, core.style_t inherit, node_t n) {
+    var pressed = n.pressed_toggle_v
+    if !(n.bool_bound is null) {
+        var bp = n.bool_bound as ptr<bool>
+        pressed = *bp
+    }
+    var bg = theme.secondary
+    var fg = theme.secondary_foreground
+    var border_col = theme.border
+    var has_border = n.outline_v
+    if pressed {
+        bg = theme.accent
+        fg = theme.accent_foreground
+        border_col = theme.accent
+    } else if n.resp_v.hovered_v {
+        bg = theme.muted
+    }
+    var r = n.style.radius.tl
+    if r <= 0.0 { r = theme.radius }
+    if n.disabled_v {
+        bg = paint_opacity(n, bg)
+        fg = paint_opacity(n, fg)
+    }
+    frame.rounded(n.rect, r, bg)
+    if has_border {
+        frame.stroke_rounded(n.rect, r, 1.0, paint_opacity(n, border_col))
+    }
+    var font = eff_font(n, inherit, theme)
+    var content = n.content
+    if n.icon_name != '' {
+        var isz = n.rect.h * 0.5
+        draw_icon_basic(frame, n.icon_name, core.rect_t.new(content.x + 8.0, content.y + (content.h - isz) * 0.5, isz, isz), fg)
+        content = core.rect_t.new(content.x + 8.0 + isz + 4.0, content.y, content.w - 16.0 - isz - 4.0, content.h)
+    }
+    draw_text_in(frame, content, font, n.text, fg, core.text_align_t.CENTER, false, true)
+    paint_focus_ring(frame, n.rect, theme, n.resp_v.focus_ring_v)
+}
+
+fn paint_radio_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t theme, core.style_t inherit, node_t n) {
+    var selected = choice_value_equal(n, n.value_v)
+    var sz = 18.0 as f32
+    var bx = n.content.x
+    var by = n.content.y + (n.content.h - sz) * 0.5
+    var r = core.rect_t.new(bx, by, sz, sz)
+    var cx = bx + sz * 0.5
+    var cy = by + sz * 0.5
+    if selected && !n.disabled_v {
+        frame.circle(cx, cy, sz * 0.5, 0.0, theme.accent)
+        frame.circle(cx, cy, sz * 0.24, 0.0, theme.accent_foreground)
+    } else {
+        var ring_col = theme.border_strong
+        if n.resp_v.hovered_v && !n.disabled_v { ring_col = theme.accent }
+        if n.disabled_v { ring_col = paint_opacity(n, ring_col) }
+        frame.circle(cx, cy, sz * 0.5 - 0.75, 1.5, ring_col)
+        if selected {
+            frame.circle(cx, cy, sz * 0.24, 0.0, paint_opacity(n, theme.accent))
+        }
+    }
+    var font = eff_font(n, inherit, theme)
+    var col = eff_color(n, inherit, theme)
+    if n.disabled_v { col = paint_opacity(n, col) }
+    var lr = core.rect_t.new(bx + sz + 8.0, n.content.y, n.content.w - sz - 8.0, n.content.h)
+    draw_text_in(frame, lr, font, n.label, col, core.text_align_t.START, true, true)
+    paint_focus_ring(frame, r, theme, n.resp_v.focus_ring_v)
+}
+
+fn paint_tab_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t theme, core.style_t inherit, node_t n) {
+    var selected = choice_value_equal(n, n.value_v)
+    var r = n.rect
+    var rr = n.style.radius.tl
+    if rr <= 0.0 { rr = theme.radius_sm }
+    if selected {
+        if n.line_v {
+            var uy = r.bottom() - 2.0
+            frame.rect(core.rect_t.new(r.x, uy, r.w, 2.0), theme.accent)
+        } else {
+            frame.rounded(r.inset(2.0, 3.0), rr, theme.surface)
+            frame.stroke_rounded(r.inset(2.0, 3.0), rr, 1.0, theme.border)
+        }
+    } else if n.resp_v.hovered_v && !n.line_v {
+        frame.rounded(r.inset(2.0, 3.0), rr, theme.muted)
+    }
+    var font = eff_font(n, inherit, theme)
+    var col = theme.muted_foreground
+    if selected { col = theme.foreground }
+    if n.disabled_v { col = paint_opacity(n, col) }
+    var content = n.content
+    if n.icon_name != '' {
+        var isz = r.h * 0.45
+        draw_icon_basic(frame, n.icon_name, core.rect_t.new(content.x, content.y + (content.h - isz) * 0.5, isz, isz), col)
+        content = core.rect_t.new(content.x + isz + 4.0, content.y, content.w - isz - 4.0, content.h)
+    }
+    draw_text_in(frame, content, font, n.text, col, core.text_align_t.CENTER, false, true)
+    paint_focus_ring(frame, r, theme, n.resp_v.focus_ring_v)
+}
+
+fn paint_segment_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t theme, core.style_t inherit, node_t n) {
+    var selected = choice_value_equal(n, n.value_v)
+    var r = n.rect
+    var rr = theme.radius_sm
+    if selected {
+        frame.rounded(r, rr, theme.surface)
+        frame.stroke_rounded(r, rr, 1.0, theme.border)
+    } else if n.resp_v.hovered_v {
+        frame.rounded(r, rr, theme.muted)
+    }
+    var font = eff_font(n, inherit, theme)
+    var col = theme.muted_foreground
+    if selected { col = theme.foreground }
+    if n.disabled_v { col = paint_opacity(n, col) }
+    var content = n.content
+    if n.icon_name != '' {
+        var isz = r.h * 0.42
+        draw_icon_basic(frame, n.icon_name, core.rect_t.new(content.x, content.y + (content.h - isz) * 0.5, isz, isz), col)
+        content = core.rect_t.new(content.x + isz + 4.0, content.y, content.w - isz - 4.0, content.h)
+    }
+    draw_text_in(frame, content, font, n.text, col, core.text_align_t.CENTER, false, true)
+    paint_focus_ring(frame, r, theme, n.resp_v.focus_ring_v)
+}
+
+fn paint_disclosure_header(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t theme, core.style_t inherit, node_t n) {
+    var r = n.rect
+    var rr = n.style.radius.tl
+    if rr <= 0.0 { rr = theme.radius }
+    if n.resp_v.hovered_v {
+        frame.rounded(r, rr, theme.muted)
+    }
+    var open = false
+    if n.kind == node_kind_t.COLLAPSIBLE_HEADER {
+        if !(n.bool_bound is null) {
+            var bp = n.bool_bound as ptr<bool>
+            open = *bp
+        } else {
+            open = n.pressed_toggle_v
+        }
+    } else {
+        if !(n.int_bound is null) {
+            var ip = n.int_bound as ptr<int>
+            if n.multi_v {
+                var bit = 1
+                var bi = 0
+                for bi < n.item_idx_v {
+                    bit = bit * 2
+                    bi += 1
+                }
+                open = ((*ip) & bit) != 0
+            } else {
+                open = (*ip) == n.item_idx_v
+            }
+        }
+    }
+    var chev = 'chevron-right'
+    if open { chev = 'chevron-down' }
+    var isz = 14.0 as f32
+    draw_icon_basic(frame, chev, core.rect_t.new(r.x + 10.0, r.y + (r.h - isz) * 0.5, isz, isz), theme.muted_foreground)
+    var font = eff_font(n, inherit, theme)
+    var col = eff_color(n, inherit, theme)
+    if n.disabled_v { col = paint_opacity(n, col) }
+    var tr = core.rect_t.new(r.x + 30.0, r.y, r.w - 40.0, r.h)
+    draw_text_in(frame, tr, font, n.text, col, core.text_align_t.START, true, true)
+    paint_focus_ring(frame, r, theme, n.resp_v.focus_ring_v)
+}
+
+fn paint_step_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t theme, core.style_t inherit, node_t n) {
+    var r = n.rect
+    var content = n.content
+    var sz = 24.0 as f32
+    var cx = content.x + sz * 0.5
+    var cy = content.y + sz * 0.5
+    if content.h < sz { cy = content.y + content.h * 0.5 }
+    var state = n.tone_v
+    var circle_col = theme.muted
+    var fg_col = theme.muted_foreground
+    if state == 2 {
+        circle_col = theme.accent
+        fg_col = theme.accent_foreground
+    } else if state == 1 {
+        circle_col = theme.accent
+        fg_col = theme.accent_foreground
+    } else if state == 4 {
+        circle_col = theme.danger
+        fg_col = theme.danger_foreground
+    }
+    if state == 2 && n.icon_name == '' {
+        frame.circle(cx, cy, sz * 0.5, 0.0, circle_col)
+        draw_icon_basic(frame, 'check', core.rect_t.new(cx - sz * 0.28, cy - sz * 0.28, sz * 0.56, sz * 0.56), fg_col)
+    } else if state == 4 && n.icon_name == '' {
+        frame.circle(cx, cy, sz * 0.5, 0.0, circle_col)
+        draw_icon_basic(frame, 'close', core.rect_t.new(cx - sz * 0.26, cy - sz * 0.26, sz * 0.52, sz * 0.52), fg_col)
+    } else {
+        frame.circle(cx, cy, sz * 0.5, 0.0, circle_col)
+        if n.icon_name != '' {
+            draw_icon_basic(frame, n.icon_name, core.rect_t.new(cx - sz * 0.28, cy - sz * 0.28, sz * 0.56, sz * 0.56), fg_col)
+        } else {
+            var nf = core.font_t.ui(theme.font_size_sm)
+            var label = fmt.sprintf('%d', n.item_idx_v + 1)
+            var tw = core.text_measure_width(nf, label)
+            frame.text(nf, core.point_t.new(cx - tw * 0.5, cy - core.font_line_height(nf) * 0.5), label, fg_col)
+        }
+    }
+    var title_font = core.font_t.ui(theme.font_size)
+    title_font.weight_v = core.font_weight_t.MEDIUM
+    var title_col = theme.foreground
+    if state == 0 { title_col = theme.muted_foreground }
+    if n.disabled_v { title_col = paint_opacity(n, title_col) }
+    var tx = content.x + sz + 8.0
+    var desc_h = 0.0 as f32
+    if n.description_v != '' {
+        desc_h = core.font_line_height(core.font_t.ui(theme.font_size_sm))
+    }
+    var title_rect = core.rect_t.new(tx, content.y, content.w - sz - 8.0, content.h - desc_h)
+    draw_text_in(frame, title_rect, title_font, n.text, title_col, core.text_align_t.START, false, true)
+    if n.description_v != '' {
+        var df = core.font_t.ui(theme.font_size_sm)
+        var dr = core.rect_t.new(tx, content.y + content.h - desc_h, content.w - sz - 8.0, desc_h)
+        draw_text_in(frame, dr, df, n.description_v, theme.muted_foreground, core.text_align_t.START, true, true)
+    }
+}
+
+fn paint_number_input(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t theme, core.style_t inherit, node_t n) {
+    var r = n.rect
+    var rr = theme.radius
+    var border = theme.border
+    if n.resp_v.hovered_v { border = theme.border_strong }
+    if n.resp_v.focused_v { border = theme.accent }
+    var bg = theme.surface
+    var fg = theme.foreground
+    if n.disabled_v {
+        bg = paint_opacity(n, bg)
+        fg = paint_opacity(n, fg)
+        border = paint_opacity(n, border)
+    }
+    frame.rounded(r, rr, bg)
+    frame.stroke_rounded(r, rr, 1.0, border)
+    var fret = number_field_rect(n, r)
+    var font = eff_font(n, inherit, theme)
+    var text_r = core.rect_t.new(fret.x + 10.0, fret.y, fret.w - 18.0, fret.h)
+    draw_text_in(frame, text_r, font, n.input_value_v, fg, core.text_align_t.START, true, true)
+    if n.steppers_v != 0 {
+        var bw = number_button_width(n, r)
+        var mr = number_minus_rect(n, r)
+        var pr = number_plus_rect(n, r)
+        if mr.w > 0.0 {
+            frame.rect(core.rect_t.new(mr.x + 3.0, mr.y + 4.0, 1.0, mr.h - 8.0), theme.border)
+            draw_icon_basic(frame, 'minus', core.rect_t.new(mr.x + bw * 0.24, mr.y + mr.h * 0.3, bw * 0.52, mr.h * 0.4), theme.muted_foreground)
+        }
+        if pr.w > 0.0 {
+            frame.rect(core.rect_t.new(pr.x, pr.y + 4.0, 1.0, pr.h - 8.0), theme.border)
+            draw_icon_basic(frame, 'plus', core.rect_t.new(pr.x + bw * 0.24, pr.y + pr.h * 0.3, bw * 0.52, pr.h * 0.4), theme.muted_foreground)
+        }
+    }
+    paint_focus_ring(frame, r, theme, n.resp_v.focus_ring_v)
+}
+
+fn paint_time_input(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t theme, core.style_t inherit, node_t n) {
+    var r = n.rect
+    var rr = theme.radius
+    var border = theme.border
+    if n.resp_v.hovered_v { border = theme.border_strong }
+    if n.resp_v.focused_v { border = theme.accent }
+    frame.rounded(r, rr, theme.surface)
+    frame.stroke_rounded(r, rr, 1.0, border)
+    var minutes = -1
+    if !(n.int_bound is null) {
+        var ip = n.int_bound as ptr<int>
+        minutes = *ip
+    }
+    var shown = n.placeholder
+    if shown == '' { shown = '--:--' }
+    var col = theme.muted_foreground
+    if minutes >= 0 {
+        var hh = minutes / 60
+        var mm = minutes % 60
+        shown = fmt.sprintf('%02d:%02d', hh, mm)
+        col = theme.foreground
+    }
+    if n.disabled_v { col = paint_opacity(n, col) }
+    var font = eff_font(n, inherit, theme)
+    var tr = core.rect_t.new(r.x + 10.0, r.y, r.w - 12.0, r.h)
+    draw_text_in(frame, tr, font, shown, col, core.text_align_t.START, false, true)
+    paint_focus_ring(frame, r, theme, n.resp_v.focus_ring_v)
+}
+
+fn paint_sidebar_item(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t theme, core.style_t inherit, node_t n) {
+    var r = n.rect
+    var selected = choice_value_equal(n, n.value_v)
+    if selected {
+        frame.rounded(r, theme.radius, theme.muted)
+    } else if n.resp_v.hovered_v {
+        frame.rounded(r, theme.radius, theme.muted)
+    }
+    var col = theme.muted_foreground
+    if selected { col = theme.foreground }
+    if n.disabled_v { col = paint_opacity(n, col) }
+    var x = r.x + 8.0
+    if n.icon_name != '' {
+        var isz = 16.0 as f32
+        draw_icon_basic(frame, n.icon_name, core.rect_t.new(x, r.y + (r.h - isz) * 0.5, isz, isz), col)
+        x += isz + 8.0
+    }
+    var badge_w = 0.0 as f32
+    if n.badge_text_v != '' {
+        var bf = core.font_t.ui(theme.font_size_sm)
+        badge_w = core.text_measure_width(bf, n.badge_text_v) + 12.0
+        var br = core.rect_t.new(r.right() - badge_w - 8.0, r.y + (r.h - 18.0) * 0.5, badge_w, 18.0)
+        frame.rounded(br, 9.0, theme.secondary)
+        var bt = core.text_measure_width(bf, n.badge_text_v)
+        frame.text(bf, core.point_t.new(br.x + (badge_w - bt) * 0.5, br.y + (18.0 - core.font_line_height(bf)) * 0.5), n.badge_text_v, theme.muted_foreground)
+    }
+    var tf = eff_font(n, inherit, theme)
+    var tr = core.rect_t.new(x, r.y, r.w - x - badge_w - 8.0, r.h)
+    draw_text_in(frame, tr, tf, n.label, col, core.text_align_t.START, true, true)
+    paint_focus_ring(frame, r, theme, n.resp_v.focus_ring_v)
+}
+
+fn paint_icon_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t theme, core.style_t inherit, node_t n) {
+    var r = n.rect
+    var col = eff_color(n, inherit, theme)
+    if n.disabled_v { col = paint_opacity(n, col) }
+    var sz = r.w
+    if r.h < sz { sz = r.h }
+    draw_icon_basic(frame, n.icon_name, core.rect_t.new(r.x + (r.w - sz) * 0.5, r.y + (r.h - sz) * 0.5, sz, sz), col)
+}
+
 pub fn paint_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t theme, core.style_t inherit) {
     var n = ui.nodes[idx]
     var own = n.style
@@ -385,6 +738,26 @@ pub fn paint_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t t
         paint_spinner(ui, frame, idx, theme, next_inherit, n)
     } else if n.kind == node_kind_t.SEPARATOR {
         paint_separator(ui, frame, idx, theme, n)
+    } else if n.kind == node_kind_t.TOGGLE {
+        paint_toggle_node(ui, frame, idx, theme, next_inherit, n)
+    } else if n.kind == node_kind_t.RADIO {
+        paint_radio_node(ui, frame, idx, theme, next_inherit, n)
+    } else if n.kind == node_kind_t.TAB {
+        paint_tab_node(ui, frame, idx, theme, next_inherit, n)
+    } else if n.kind == node_kind_t.SEGMENT {
+        paint_segment_node(ui, frame, idx, theme, next_inherit, n)
+    } else if n.kind == node_kind_t.ACCORDION_HEADER || n.kind == node_kind_t.COLLAPSIBLE_HEADER {
+        paint_disclosure_header(ui, frame, idx, theme, next_inherit, n)
+    } else if n.kind == node_kind_t.STEP {
+        paint_step_node(ui, frame, idx, theme, next_inherit, n)
+    } else if n.kind == node_kind_t.NUMBER_INPUT {
+        paint_number_input(ui, frame, idx, theme, next_inherit, n)
+    } else if n.kind == node_kind_t.TIME_INPUT {
+        paint_time_input(ui, frame, idx, theme, next_inherit, n)
+    } else if n.kind == node_kind_t.SIDEBAR_ITEM {
+        paint_sidebar_item(ui, frame, idx, theme, next_inherit, n)
+    } else if n.kind == node_kind_t.ICON {
+        paint_icon_node(ui, frame, idx, theme, next_inherit, n)
     } else if n.kind == node_kind_t.BOX || n.kind == node_kind_t.SPACER || n.kind == node_kind_t.ROOT {
         paint_box_layers(frame, n.rect, own, theme, n)
         var clip = own.overflow_hidden_v || own.dir == core.direction_t.SCROLL || own.dir == core.direction_t.SCROLL_ROW || own.dir == core.direction_t.SCROLL_BOTH
