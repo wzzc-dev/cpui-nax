@@ -1,0 +1,552 @@
+mod ui
+
+import fmt
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// cpui.ui — immediate-mode UI layer (Ui, nodes, Response, Widget interface).
+// ---------------------------------------------------------------------------
+
+pub type node_kind_t = enum {
+    ROOT,
+    BOX,
+    TEXT,
+    BUTTON,
+    TEXT_INPUT,
+    CHECKBOX,
+    SWITCH,
+    SLIDER,
+    PROGRESS,
+    SPINNER,
+    SEPARATOR,
+    SPACER,
+    CANVAS,
+    CUSTOM,
+    ICON,
+    IMAGE,
+}
+
+pub type response_t = struct {
+    int id_v = 0
+    core.rect_t rect_v = core.rect_t{}
+    bool focused_v = false
+    bool focus_ring_v = false
+    bool hovered_v = false
+    bool lost_focus_v = false
+    bool released_v = false
+    bool pressed_v = false
+    bool clicked_v = false
+    int clicks_v = 0
+    bool double_clicked_v = false
+    bool secondary_clicked_v = false
+    bool middle_clicked_v = false
+    bool changed_v = false
+    bool submitted_v = false
+    bool pasted_v = false
+    bool closed_v = false
+}
+
+pub fn response_t.id(self):int { return self.id_v }
+pub fn response_t.rect(self):core.rect_t { return self.rect_v }
+pub fn response_t.focused(self):bool { return self.focused_v }
+pub fn response_t.focus_ring(self):bool { return self.focus_ring_v }
+pub fn response_t.hovered(self):bool { return self.hovered_v }
+pub fn response_t.lost_focus(self):bool { return self.lost_focus_v }
+pub fn response_t.released(self):bool { return self.released_v }
+pub fn response_t.pressed(self):bool { return self.pressed_v }
+pub fn response_t.clicked(self):bool { return self.clicked_v }
+pub fn response_t.clicks(self):int { return self.clicks_v }
+pub fn response_t.double_clicked(self):bool { return self.double_clicked_v }
+pub fn response_t.secondary_clicked(self):bool { return self.secondary_clicked_v }
+pub fn response_t.middle_clicked(self):bool { return self.middle_clicked_v }
+pub fn response_t.changed(self):bool { return self.changed_v }
+pub fn response_t.submitted(self):bool { return self.submitted_v }
+pub fn response_t.pasted(self):bool { return self.pasted_v }
+pub fn response_t.closed(self):bool { return self.closed_v }
+
+pub fn response_t.mark_changed(*self) {
+    self.changed_v = true
+}
+
+// A UI node: created each frame while app.ui runs, laid out, then painted.
+pub type node_t = struct {
+    int id_v = 0
+    node_kind_t kind = node_kind_t.BOX
+    [int] children = []
+    int parent_idx = -1
+    core.rect_t rect = core.rect_t{}
+    core.rect_t content = core.rect_t{}
+    core.style_t style = core.style_t{}
+    bool disabled_v = false
+    bool interactive_v = false
+    bool focusable_v = false
+    bool finalized_v = false
+    response_t resp_v = response_t{}
+
+    // Text-ish payload
+    string text = ''
+    string label = ''
+    string placeholder = ''
+    string icon_name = ''
+    string input_value_v = ''
+    f32 text_size_v = -1.0
+    core.font_weight_t weight_v = core.font_weight_t.NORMAL
+    bool muted_v = false
+    core.text_align_t align_v = core.text_align_t.START
+    bool selectable_v = false
+    bool truncate_v = false
+    int line_clamp_v = 0
+    f32 line_height_v = -1.0
+    f32 letter_spacing_v = 0.0
+
+    // Button-specific
+    int button_variant_v = 0
+    bool small_v = false
+    bool large_v = false
+    bool loading_v = false
+    bool icon_only_v = false
+
+    // Bound state
+    ptr<bool>? bool_bound = null
+    ptr<string>? string_bound = null
+    ptr<f32>? float_bound = null
+    bool checked_v = false
+    f32 slider_value_v = 0.0
+    f32 slider_min_v = 0.0
+    f32 slider_max_v = 1.0
+    f32 progress_value_v = 0.0
+    f32 progress_max_v = 1.0
+    string progress_label_v = ''
+    f32 spinner_size_v = 16.0
+    bool separator_vertical_v = false
+
+    // Canvas / custom drawing
+    f32 canvas_w_v = 0.0
+    f32 canvas_h_v = 0.0
+    bool opaque_v = false
+}
+
+pub type context_state_t = struct {
+    [core.rect_t] prev_rects = []
+    [core.rect_t] prev_contents = []
+    int focused_id = -1
+    int pressed_id = -1
+    int hover_id = -1
+    int last_click_id = -1
+    f64 last_click_time = 0.0
+    int frame_index = 0
+    f32 time_seconds = 0.0
+    bool focus_visible = false
+    int prev_focused_id = -1
+    [open_req_t] pending_open = []
+    [string] prev_keys = []
+    bool repaint_requested = false
+    bool wake_requested = false
+    f64 wake_at = -1.0
+    string clipboard_text = ''
+    string clipboard_image = ''
+    core.cursor_icon_t cursor = core.cursor_icon_t.ARROW
+    string title = ''
+    bool quit_requested = false
+    bool fullscreen_set = false
+    bool fullscreen_val = false
+    bool always_on_top_set = false
+    bool always_on_top_val = false
+    bool decorations_set = false
+    bool decorations_val = true
+    bool click_through_set = false
+    bool click_through_val = false
+    bool minimize_requested = false
+    bool maximize_set = false
+    bool maximize_val = false
+    bool focus_window_requested = false
+    bool drag_window = false
+    bool request_repaint = false
+    int focus_on_open = -1
+    string locale = 'en-US'
+    core.text_scale_t text_scale = core.text_scale_t{}
+    core.theme_t theme_val = core.theme_t.light()
+    core.appearance_t appearance = core.appearance_t.SYSTEM
+    f32 zoom_val = 1.0
+}
+
+pub type ui_t = struct {
+    ptr<core.input_t>? inp = null
+    ptr<context_state_t>? state_p = null
+    core.theme_t theme_val = core.theme_t.light()
+    [node_t] nodes = []
+    int parent = 0
+    f32 width_logical = 800.0
+    f32 height_logical = 600.0
+    f32 scale_v = 1.0
+    f64 elapsed_v = 0.0
+    ptr<core.locale_t>? locale_p = null
+    bool quit_requested_v = false
+    int focus_on_open_v = -1
+}
+
+pub fn ui_t.theme(self):core.theme_t {
+    return self.theme_val
+}
+
+pub fn ui_t.set_theme(*self, core.theme_t t) {
+    self.theme_val = t
+}
+
+pub fn ui_t.with_theme(*self, core.theme_t t):core.theme_t {
+    var prev = self.theme_val
+    self.theme_val = t
+    return prev
+}
+
+pub fn ui_t.elapsed(self):f64 {
+    return self.elapsed_v
+}
+
+pub fn ui_t.available_width(self):f32 {
+    if self.parent >= 0 && self.parent < self.nodes.len() {
+        var p = self.nodes[self.parent]
+        return p.content.w
+    }
+    return self.width_logical
+}
+
+pub fn ui_t.available_height(self):f32 {
+    if self.parent >= 0 && self.parent < self.nodes.len() {
+        var p = self.nodes[self.parent]
+        return p.content.h
+    }
+    return self.height_logical
+}
+
+pub fn ui_t.inp_ptr(self):ptr<core.input_t> {
+    return self.inp as ptr<core.input_t>
+}
+
+pub fn ui_t.state_ptr(self):ptr<context_state_t> {
+    return self.state_p as ptr<context_state_t>
+}
+
+pub fn ui_t.set_title(*self, string title) {
+    var st = self.state_p as ptr<context_state_t>
+    st.title = title
+}
+
+pub fn ui_t.set_fullscreen(*self, bool on) {
+    var st = self.state_p as ptr<context_state_t>
+    st.fullscreen_set = true
+    st.fullscreen_val = on
+}
+
+pub fn ui_t.set_always_on_top(*self, bool on) {
+    var st = self.state_p as ptr<context_state_t>
+    st.always_on_top_set = true
+    st.always_on_top_val = on
+}
+
+pub fn ui_t.set_cursor(*self, core.cursor_icon_t cursor) {
+    var st = self.state_p as ptr<context_state_t>
+    st.cursor = cursor
+}
+
+pub fn ui_t.copy(*self, string text) {
+    var st = self.state_p as ptr<context_state_t>
+    st.clipboard_text = text
+}
+
+pub fn ui_t.quit(*self) {
+    self.quit_requested_v = true
+    var st = self.state_p as ptr<context_state_t>
+    st.quit_requested = true
+}
+
+pub fn ui_t.request_repaint(*self) {
+    var st = self.state_p as ptr<context_state_t>
+    st.repaint_requested = true
+}
+
+pub fn ui_t.request_repaint_in(*self, f64 seconds) {
+    var st = self.state_p as ptr<context_state_t>
+    st.wake_requested = true
+    st.wake_at = seconds
+}
+
+pub fn ui_t.focus_on_open(*self, int id) {
+    self.focus_on_open_v = id
+    var st = self.state_p as ptr<context_state_t>
+    st.focus_on_open = id
+}
+
+pub fn ui_t.clear_focus(*self) {
+    var st = self.state_p as ptr<context_state_t>
+    st.focused_id = -1
+}
+
+// --- node construction helpers ---------------------------------------------
+
+fn ui_add_node(ptr<ui_t> self, node_t nd):int {
+    var n = nd
+    var idx = self.nodes.len()
+    n.id_v = idx
+    n.parent_idx = self.parent
+    self.nodes.push(n)
+    if self.parent >= 0 && self.parent < self.nodes.len() {
+        self.nodes[self.parent].children.push(idx)
+    }
+    return idx
+}
+
+fn ui_node(ptr<ui_t> self, int idx):ptr<node_t> {
+    return &self.nodes[idx]
+}
+
+fn node_kind(ptr<ui_t> self, int idx):node_kind_t {
+    return self.nodes[idx].kind
+}
+
+// --- interaction processing -------------------------------------------------
+
+pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
+    if idx < 0 || idx >= self.nodes.len() { return }
+    var n = self.nodes[idx]
+    if n.finalized_v { return }
+    n.finalized_v = true
+    var r = response_t{}
+    r.id_v = n.id_v
+    var inp = self.inp as ptr<core.input_t>
+    var st = self.state_p as ptr<context_state_t>
+    var have_prev = idx < st.prev_rects.len()
+    var prev = core.rect_t{}
+    if have_prev { prev = st.prev_rects[idx] }
+    r.rect_v = prev
+    var hover = false
+    if have_prev && inp.has_pointer && !n.disabled_v {
+        hover = prev.contains(inp.pointer.x, inp.pointer.y)
+    }
+    r.hovered_v = hover
+    if hover {
+        st.hover_id = n.id_v
+    }
+    var active = n.interactive_v && !n.disabled_v
+    if active {
+        if hover && inp.pressed {
+            st.pressed_id = n.id_v
+            r.pressed_v = true
+        }
+        if st.pressed_id == n.id_v && hover && inp.released {
+            r.clicked_v = true
+            r.released_v = true
+            r.clicks_v = 1
+            if n.kind == node_kind_t.CHECKBOX || n.kind == node_kind_t.SWITCH {
+                if !(n.bool_bound is null) {
+                    var bptr = n.bool_bound as ptr<bool>
+                    var bnv = !(*bptr)
+                    *bptr = bnv
+                    n.checked_v = bnv
+                }
+                r.changed_v = true
+            }
+            st.pressed_id = -1
+            if st.last_click_id == n.id_v && st.last_click_time >= 0.0 {
+                var dt = (inp.time as f32) - (st.last_click_time as f32)
+                if dt >= 0.0 && dt < 0.35 && st.last_click_id == n.id_v {
+                    r.double_clicked_v = true
+                    r.clicks_v = 2
+                }
+            }
+            st.last_click_id = n.id_v
+            st.last_click_time = st.time_seconds as f64
+        } else if inp.released && st.pressed_id == n.id_v {
+            st.pressed_id = -1
+            r.released_v = true
+        }
+        if hover && inp.secondary {
+            r.secondary_clicked_v = true
+        }
+        if hover && inp.middle_pressed {
+            r.middle_clicked_v = true
+        }
+        // Slider press/drag updates the value.
+        if n.kind == node_kind_t.SLIDER && st.pressed_id == n.id_v && inp.down {
+            var v = slider_value_from_pointer(n, prev, inp.pointer.x)
+            n.slider_value_v = v
+            if !(n.float_bound is null) {
+                var fp = n.float_bound as ptr<f32>
+                *fp = v
+            }
+            r.changed_v = true
+        }
+    }
+    if st.prev_focused_id == n.id_v && st.focused_id != n.id_v {
+        r.lost_focus_v = true
+    }
+    if n.focusable_v && !n.disabled_v {
+        if st.focused_id == n.id_v {
+            r.focused_v = true
+            r.focus_ring_v = st.focus_visible
+        } else if hover && inp.pressed {
+            var prev_focus = st.focused_id
+            st.focused_id = n.id_v
+            st.focus_visible = true
+            r.focused_v = true
+            r.focus_ring_v = true
+            if prev_focus >= 0 && prev_focus != n.id_v {
+                // mark lost focus on previous widget during its finalize impossible;
+                // recorded through state on next frame.
+            }
+        } else if hover && inp.middle_pressed {
+            // no focus change
+        }
+    }
+    // Keyboard activation / editing.
+    if !n.disabled_v && n.focusable_v && st.focused_id == n.id_v {
+        var enter = inp.key_pressed(core.key_t.ENTER)
+        var space = inp.key_pressed(core.key_t.SPACE)
+        if n.kind == node_kind_t.BUTTON && (enter || space) {
+            r.clicked_v = true
+            r.clicks_v = 1
+        }
+        if (n.kind == node_kind_t.CHECKBOX || n.kind == node_kind_t.SWITCH) && space {
+            if !(n.bool_bound is null) {
+                var bp = n.bool_bound as ptr<bool>
+                var nv = !(*bp)
+                *bp = nv
+                n.checked_v = nv
+            }
+            r.changed_v = true
+            r.clicked_v = true
+        }
+        if n.kind == node_kind_t.SLIDER {
+            var delta = 0.0 as f32
+            if inp.key_pressed(core.key_t.ARROW_LEFT) || inp.key_pressed(core.key_t.ARROW_DOWN) {
+                delta -= (n.slider_max_v - n.slider_min_v) * 0.05
+            }
+            if inp.key_pressed(core.key_t.ARROW_RIGHT) || inp.key_pressed(core.key_t.ARROW_UP) {
+                delta += (n.slider_max_v - n.slider_min_v) * 0.05
+            }
+            if delta != 0.0 {
+                var nv = core.clamp_f32(n.slider_value_v + delta, n.slider_min_v, n.slider_max_v)
+                n.slider_value_v = nv
+                if !(n.float_bound is null) {
+                    var fp = n.float_bound as ptr<f32>
+                    *fp = nv
+                }
+                r.changed_v = true
+            }
+        }
+        if n.kind == node_kind_t.TEXT_INPUT {
+            var changed = false
+            if !(n.string_bound is null) {
+                var sp = n.string_bound as ptr<string>
+                var val = *sp
+                if inp.text != '' {
+                    var at = val.len()
+                    // append typed text at end (simple caret model; phase 2 adds caret)
+                    val = val + inp.text
+                    *sp = val
+                    n.input_value_v = val
+                    changed = true
+                }
+                if inp.key_pressed(core.key_t.BACKSPACE) {
+                    var len = val.len()
+                    if len > 0 {
+                        var cut = len - 1
+                        var b = val[cut] as int
+                        if cut > 0 && b >= 0x80 && b < 0xC0 {
+                            cut -= 1
+                        }
+                        val = core.s_sub(val, 0, cut)
+                        *sp = val
+                        n.input_value_v = val
+                        changed = true
+                    }
+                }
+            }
+            if enter {
+                r.submitted_v = true
+            }
+            if inp.key_pressed(core.key_t.PASTE) || inp.shortcut_pressed(core.shortcut_t.ctrl(86)) {
+                r.pasted_v = true
+            }
+            r.changed_v = changed
+        }
+    }
+    if n.kind == node_kind_t.TEXT_INPUT && st.focused_id == n.id_v && hover && inp.pressed {
+        // focus already set above
+    }
+    n.resp_v = r
+    self.nodes[idx] = n
+}
+
+fn slider_value_from_pointer(node_t n, core.rect_t prev, f32 px):f32 {
+    var inner = prev.inset(8.0, 0.0)
+    var t = (px - inner.x) / inner.w
+    t = core.clamp_f32(t, 0.0, 1.0)
+    return n.slider_min_v + (n.slider_max_v - n.slider_min_v) * t
+}
+
+pub fn ui_finalize_all(ptr<ui_t> self) {
+    for int i = 1; i < self.nodes.len(); i += 1 {
+        ui_finalize_node(self, i)
+    }
+}
+
+pub fn ui_node_response(ptr<ui_t> self, int idx):response_t {
+    ui_finalize_node(self, idx)
+    return self.nodes[idx].resp_v
+}
+
+pub fn ui_add_common_node(ptr<ui_t> self, node_kind_t kind):int {
+    var n = node_t{}
+    n.kind = kind
+    return ui_add_node(self, n)
+}
+
+pub fn ui_font_for_node(node_t n, core.theme_t theme):core.font_t {
+    var size = theme.font_size
+    if n.text_size_v == -2.0 {
+        size = theme.font_size_sm
+    } else if n.text_size_v == -3.0 {
+        size = theme.font_size_heading
+    } else if n.text_size_v == -4.0 {
+        size = theme.font_size_title
+    } else if n.text_size_v > 0.0 {
+        size = n.text_size_v
+    }
+    var kind = core.font_kind_t.UI
+    if n.style.mono_v {
+        kind = core.font_kind_t.MONO
+    }
+    var f = core.font_t.ui(size)
+    f.kind = kind
+    f.weight_v = n.weight_v
+    f.italic_v = n.style.italic_v
+    return f
+}
+
+// Widget interface for custom widgets: Widget::show(&mut ui) -> Response.
+pub type widget_t = interface {
+    fn show(ptr<ui_t> ui):response_t
+}
+
+pub fn ui_t.add(*self, widget_t widget):response_t {
+    return widget.show(self)
+}
+
+// Text color resolution used by paint and layout.
+pub fn ui_text_color(node_t n, core.theme_t theme):core.color_t {
+    if n.style.has_text_color {
+        return n.style.text_color_v
+    }
+    if n.muted_v || n.style.text_muted {
+        return theme.muted_foreground
+    }
+    return theme.foreground
+}
+
+pub fn ui_dim_color(core.color_t c, bool disabled, core.theme_t theme):core.color_t {
+    if disabled {
+        return c.alpha(theme.disabled_opacity)
+    }
+    return c
+}

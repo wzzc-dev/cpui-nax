@@ -1,0 +1,10 @@
+mod cpui
+
+import fmt
+
+pub const VERSION = '0.1.0'
+pub const NAME = 'cpui-nax'
+
+pub fn version():string {
+    return fmt.sprintf('%s %s', NAME, VERSION)
+}

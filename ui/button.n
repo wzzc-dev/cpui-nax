@@ -1,0 +1,242 @@
+mod ui
+
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// Button builder and Button variant enum.
+// ---------------------------------------------------------------------------
+
+pub type button_variant_t = enum {
+    DEFAULT,
+    PRIMARY,
+    OUTLINE,
+    GHOST,
+    DANGER,
+    LINK,
+}
+
+pub fn button_variant_code(button_variant_t v):int {
+    if v == button_variant_t.PRIMARY { return 1 }
+    if v == button_variant_t.OUTLINE { return 2 }
+    if v == button_variant_t.GHOST { return 3 }
+    if v == button_variant_t.DANGER { return 4 }
+    if v == button_variant_t.LINK { return 5 }
+    return 0
+}
+
+pub type button_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub fn button_t.new(ptr<ui_t> ui, int idx):button_t {
+    return button_t{ui_p: ui, idx: idx}
+}
+
+fn btn_ui(button_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+fn btn_node(button_t b):ptr<node_t> {
+    var u = btn_ui(b)
+    return &u.nodes[b.idx]
+}
+
+pub fn ui_t.button(*self, string text):button_t {
+    var idx = ui_add_common_node(self, node_kind_t.BUTTON)
+    self.nodes[idx].text = text
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].style = core.style_t.row()
+    return button_t.new(self, idx)
+}
+
+pub fn button_t.variant(self, button_variant_t variant):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].button_variant_v = button_variant_code(variant)
+    return self
+}
+
+pub fn button_t.primary(self):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].button_variant_v = 1
+    return self
+}
+
+pub fn button_t.outline(self):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].button_variant_v = 2
+    return self
+}
+
+pub fn button_t.ghost(self):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].button_variant_v = 3
+    return self
+}
+
+pub fn button_t.danger(self):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].button_variant_v = 4
+    return self
+}
+
+pub fn button_t.link(self):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].button_variant_v = 5
+    return self
+}
+
+pub fn button_t.small(self):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].small_v = true
+    return self
+}
+
+pub fn button_t.large(self):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].large_v = true
+    return self
+}
+
+pub fn button_t.loading(self, bool on):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].loading_v = on
+    return self
+}
+
+pub fn button_t.icon(self, string name):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].icon_name = name
+    return self
+}
+
+pub fn button_t.icon_end(self, string name):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].icon_name = name
+    return self
+}
+
+pub fn button_t.icon_only(self):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].icon_only_v = true
+    return self
+}
+
+pub fn button_t.w(self, f32 width):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w(width)
+    return self
+}
+
+pub fn button_t.w_fill(self):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w_fill()
+    return self
+}
+
+pub fn button_t.h(self, f32 height):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.h(height)
+    return self
+}
+
+pub fn button_t.p(self, f32 padding):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.p(padding)
+    return self
+}
+
+pub fn button_t.disabled(self, bool on):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].disabled_v = on
+    u.nodes[self.idx].style = u.nodes[self.idx].style.dimmed(on)
+    return self
+}
+
+pub fn button_t.focusable_when_disabled(self):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].focusable_v = true
+    return self
+}
+
+pub fn button_t.tab_stop(self):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].focusable_v = true
+    return self
+}
+
+pub fn button_t.tooltip(self, string text):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].placeholder = text
+    return self
+}
+
+pub fn button_t.aria_label(self, string text):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].label = text
+    return self
+}
+
+pub fn button_t.rounded(self, f32 radius):button_t {
+    var u = btn_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.rounded(radius)
+    return self
+}
+
+pub fn button_t.when(self, bool condition, fn(button_t):button_t f):button_t {
+    if condition {
+        return f(self)
+    }
+    return self
+}
+
+pub fn button_t.response(self):response_t {
+    var u = btn_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn button_t.clicked(self):bool {
+    var r = self.response()
+    return r.clicked()
+}
+
+pub fn button_t.clicks(self):int {
+    var r = self.response()
+    return r.clicks()
+}
+
+pub fn button_t.hovered(self):bool {
+    var r = self.response()
+    return r.hovered()
+}
+
+pub fn button_t.pressed(self):bool {
+    var r = self.response()
+    return r.pressed()
+}
+
+pub fn button_t.released(self):bool {
+    var r = self.response()
+    return r.released()
+}
+
+pub fn button_t.focused(self):bool {
+    var r = self.response()
+    return r.focused()
+}
+
+pub fn button_t.double_clicked(self):bool {
+    var r = self.response()
+    return r.double_clicked()
+}
+
+pub fn button_t.changed(self):bool {
+    var r = self.response()
+    return r.changed()
+}
+
+pub fn button_t.submitted(self):bool {
+    var r = self.response()
+    return r.submitted()
+}

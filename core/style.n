@@ -1,0 +1,1078 @@
+mod core
+
+import fmt
+
+// ---------------------------------------------------------------------------
+// Style: chainable layout and paint settings (ports cpui style.rs)
+// ---------------------------------------------------------------------------
+
+// Sizing rules. cpui uses enum Sizing::{Fit, Fixed(f), Fill, Grow(w), Percent(p)}.
+// Nax has no payload variants, so sizing_t pairs a kind with a float payload.
+pub const SIZING_FIT = 0
+pub const SIZING_FIXED = 1
+pub const SIZING_FILL = 2
+pub const SIZING_GROW = 3
+pub const SIZING_PERCENT = 4
+
+pub type sizing_t = struct {
+    int kind = 0
+    f32 value = 0.0
+}
+
+pub fn sizing_t.fit():sizing_t {
+    return sizing_t{kind: 0, value: 0.0}
+}
+
+pub fn sizing_t.fixed(f32 v):sizing_t {
+    return sizing_t{kind: 1, value: v}
+}
+
+pub fn sizing_t.fill():sizing_t {
+    return sizing_t{kind: 2, value: 1.0}
+}
+
+pub fn sizing_t.grow(f32 weight):sizing_t {
+    return sizing_t{kind: 3, value: weight}
+}
+
+pub fn sizing_t.percent(f32 fraction):sizing_t {
+    return sizing_t{kind: 4, value: fraction}
+}
+
+pub fn sizing_t.is_fill(self):bool {
+    return self.kind == 2 || self.kind == 3
+}
+
+pub type direction_t = enum {
+    ROW,
+    COLUMN,
+    STACK,
+    GRID,
+    GRID_COLS,
+    FLOW,
+    SCROLL,
+    SCROLL_ROW,
+    SCROLL_BOTH,
+}
+
+pub type align_t = enum {
+    START,
+    CENTER,
+    END,
+}
+
+pub type justify_t = enum {
+    START,
+    CENTER,
+    END,
+    BETWEEN,
+    AROUND,
+    EVENLY,
+}
+
+pub type items_t = enum {
+    START,
+    CENTER,
+    END,
+    BASELINE,
+    STRETCH,
+}
+
+pub type self_align_t = enum {
+    AUTO,
+    START,
+    CENTER,
+    END,
+    STRETCH,
+}
+
+pub type justify_self_t = enum {
+    AUTO,
+    START,
+    CENTER,
+    END,
+}
+
+pub type border_style_t = enum {
+    SOLID,
+    DASHED,
+    DOTTED,
+}
+
+pub type edges_t = struct {
+    f32 left = 0.0
+    f32 top = 0.0
+    f32 right = 0.0
+    f32 bottom = 0.0
+}
+
+pub fn edges_t.all(f32 v):edges_t {
+    return edges_t{left: v, top: v, right: v, bottom: v}
+}
+
+pub fn edges_t.xy(f32 x, f32 y):edges_t {
+    return edges_t{left: x, top: y, right: x, bottom: y}
+}
+
+pub fn edges_t.horizontal(self):f32 {
+    return self.left + self.right
+}
+
+pub fn edges_t.vertical(self):f32 {
+    return self.top + self.bottom
+}
+
+pub type inset_t = struct {
+    bool has_top = false
+    bool has_right = false
+    bool has_bottom = false
+    bool has_left = false
+    f32 top = 0.0
+    f32 right = 0.0
+    f32 bottom = 0.0
+    f32 left = 0.0
+}
+
+pub type box_shadow_t = struct {
+    f32 blur = 0.0
+    f32 offset_x = 0.0
+    f32 offset_y = 0.0
+    f32 spread = 0.0
+    color_t color = color_t{r: 0, g: 0, b: 0, a: 0}
+    bool inset_v = false
+}
+
+pub fn box_shadow_t.new(f32 blur, color_t color):box_shadow_t {
+    return box_shadow_t{blur: blur, offset_x: 0.0, offset_y: 0.0, spread: 0.0, color: color, inset_v: false}
+}
+
+pub fn box_shadow_t.offset(self, f32 x, f32 y):box_shadow_t {
+    var s = self
+    s.offset_x = x
+    s.offset_y = y
+    return s
+}
+
+pub fn box_shadow_t.spread(self, f32 distance):box_shadow_t {
+    var s = self
+    s.spread = distance
+    return s
+}
+
+pub fn box_shadow_t.inset_mode(self):box_shadow_t {
+    var s = self
+    s.inset_v = true
+    return s
+}
+
+pub type font_weight_t = enum {
+    THIN,
+    EXTRALIGHT,
+    LIGHT,
+    NORMAL,
+    MEDIUM,
+    SEMIBOLD,
+    BOLD,
+    EXTRABOLD,
+    BLACK,
+}
+
+pub fn font_weight_value(font_weight_t weight):int {
+    return weight as int
+}
+
+pub type text_align_t = enum {
+    START,
+    CENTER,
+    END,
+}
+
+pub type scrollbar_show_t = enum {
+    AUTO,
+    ALWAYS,
+    NEVER,
+}
+
+pub type style_t = struct {
+    direction_t dir = direction_t.COLUMN
+    bool wrap = false
+    int grid_cols_v = 0
+    f32 grid_min = 0.0
+    sizing_t sizing_w = sizing_t{}
+    sizing_t sizing_h = sizing_t{}
+    f32 min_w_v = -1.0
+    f32 max_w_v = -1.0
+    f32 min_h_v = -1.0
+    f32 max_h_v = -1.0
+    edges_t padding_v = edges_t{}
+    edges_t margin_v = edges_t{}
+    f32 gap_x_v = 0.0
+    f32 gap_y_v = 0.0
+    justify_t justify = justify_t.START
+    items_t items = items_t.START
+    self_align_t self_align = self_align_t.AUTO
+    justify_self_t justify_self = justify_self_t.AUTO
+    bool absolute_v = false
+    inset_t inset_v = inset_t{}
+    f32 offset_x = 0.0
+    f32 offset_y = 0.0
+    f32 aspect_ratio_v = 0.0
+    f32 layout_priority_v = 1.0
+    int col_span_v = 1
+
+    // Paint
+    color_t bg_v = color_t{r: 0, g: 0, b: 0, a: 0}
+    bool has_bg = false
+    gradient_t bg_gradient_v = gradient_t{}
+    bool has_bg_gradient = false
+    corners_t radius = corners_t{}
+    f32 border_w = 0.0
+    color_t border_color = color_t{r: 0, g: 0, b: 0, a: 0}
+    bool has_border = false
+    border_style_t border_style = border_style_t.SOLID
+    bool overflow_hidden_v = false
+    [box_shadow_t] shadows = []
+    f32 ring_w = 0.0
+    color_t ring_color = color_t{r: 0, g: 0, b: 0, a: 0}
+    bool has_ring = false
+    f32 opacity_v = 1.0
+
+    // Text inheritance
+    color_t text_color_v = color_t{r: 0, g: 0, b: 0, a: 0}
+    bool has_text_color = false
+    bool text_muted = false
+    f32 text_size_v = -1.0
+    f32 line_height_v = -1.0
+    f32 letter_spacing_v = 0.0
+    font_weight_t weight = font_weight_t.NORMAL
+    bool italic_v = false
+    bool mono_v = false
+    int font_kind_v = 0
+    bool tabular_nums_v = false
+    text_align_t text_align_v = text_align_t.START
+    bool selectable_v = false
+    bool truncate_v = false
+    int line_clamp_v = 0
+
+    // Scroll
+    scrollbar_show_t scrollbar_v = scrollbar_show_t.AUTO
+    bool stick_to_end_v = false
+    int scroll_snap = 0
+
+    // Transform
+    f32 child_scale = 1.0
+    f32 child_translate_x = 0.0
+    f32 child_translate_y = 0.0
+
+    // Cursor
+    int cursor = 0
+}
+
+// --- Constructors -----------------------------------------------------------
+
+pub fn style_t.row():style_t {
+    var s = style_t{}
+    s.dir = direction_t.ROW
+    s.items = items_t.CENTER
+    return s
+}
+
+pub fn style_t.column():style_t {
+    var s = style_t{}
+    s.dir = direction_t.COLUMN
+    s.items = items_t.START
+    return s
+}
+
+pub fn style_t.stack():style_t {
+    var s = style_t{}
+    s.dir = direction_t.STACK
+    return s
+}
+
+pub fn style_t.grid_cols(int columns):style_t {
+    var s = style_t{}
+    s.dir = direction_t.GRID_COLS
+    s.grid_cols_v = columns
+    return s
+}
+
+pub fn style_t.grid(f32 column_min):style_t {
+    var s = style_t{}
+    s.dir = direction_t.GRID
+    s.grid_min = column_min
+    return s
+}
+
+pub fn style_t.flow():style_t {
+    var s = style_t.row()
+    s.dir = direction_t.FLOW
+    s.wrap = true
+    return s
+}
+
+pub fn style_t.scroll():style_t {
+    var s = style_t{}
+    s.dir = direction_t.SCROLL
+    return s
+}
+
+// --- Sizing -----------------------------------------------------------------
+
+pub fn style_t.w_sizing(self, sizing_t width):style_t {
+    var s = self
+    s.sizing_w = width
+    return s
+}
+
+pub fn style_t.w(self, f32 width):style_t {
+    return self.w_sizing(sizing_t.fixed(width))
+}
+
+pub fn style_t.h_sizing(self, sizing_t height):style_t {
+    var s = self
+    s.sizing_h = height
+    return s
+}
+
+pub fn style_t.h(self, f32 height):style_t {
+    return self.h_sizing(sizing_t.fixed(height))
+}
+
+pub fn style_t.size_sizing(self, sizing_t width, sizing_t height):style_t {
+    var s = self
+    s.sizing_w = width
+    s.sizing_h = height
+    return s
+}
+
+pub fn style_t.size(self, f32 width, f32 height):style_t {
+    return self.size_sizing(sizing_t.fixed(width), sizing_t.fixed(height))
+}
+
+pub fn style_t.w_fill(self):style_t {
+    var s = self
+    s.sizing_w = sizing_t.fill()
+    return s
+}
+
+pub fn style_t.h_fill(self):style_t {
+    var s = self
+    s.sizing_h = sizing_t.fill()
+    return s
+}
+
+pub fn style_t.fill(self):style_t {
+    var s = self
+    s.sizing_w = sizing_t.fill()
+    s.sizing_h = sizing_t.fill()
+    return s
+}
+
+pub fn style_t.min_w(self, f32 size):style_t {
+    var s = self
+    s.min_w_v = size
+    return s
+}
+
+pub fn style_t.max_w(self, f32 size):style_t {
+    var s = self
+    s.max_w_v = size
+    return s
+}
+
+pub fn style_t.min_h(self, f32 size):style_t {
+    var s = self
+    s.min_h_v = size
+    return s
+}
+
+pub fn style_t.max_h(self, f32 size):style_t {
+    var s = self
+    s.max_h_v = size
+    return s
+}
+
+// --- Padding / margins ------------------------------------------------------
+
+pub fn style_t.p(self, f32 padding):style_t {
+    var s = self
+    s.padding_v = edges_t.all(padding)
+    return s
+}
+
+pub fn style_t.px(self, f32 padding):style_t {
+    var s = self
+    s.padding_v.left = padding
+    s.padding_v.right = padding
+    return s
+}
+
+pub fn style_t.py(self, f32 padding):style_t {
+    var s = self
+    s.padding_v.top = padding
+    s.padding_v.bottom = padding
+    return s
+}
+
+pub fn style_t.pt(self, f32 padding):style_t {
+    var s = self
+    s.padding_v.top = padding
+    return s
+}
+
+pub fn style_t.pr(self, f32 padding):style_t {
+    var s = self
+    s.padding_v.right = padding
+    return s
+}
+
+pub fn style_t.pb(self, f32 padding):style_t {
+    var s = self
+    s.padding_v.bottom = padding
+    return s
+}
+
+pub fn style_t.pl(self, f32 padding):style_t {
+    var s = self
+    s.padding_v.left = padding
+    return s
+}
+
+pub fn style_t.padding(self, edges_t padding):style_t {
+    var s = self
+    s.padding_v = padding
+    return s
+}
+
+pub fn style_t.margin(self, edges_t margin):style_t {
+    var s = self
+    s.margin_v = margin
+    return s
+}
+
+pub fn style_t.m(self, f32 margin):style_t {
+    var s = self
+    s.margin_v = edges_t.all(margin)
+    return s
+}
+
+pub fn style_t.mx(self, f32 margin):style_t {
+    var s = self
+    s.margin_v.left = margin
+    s.margin_v.right = margin
+    return s
+}
+
+pub fn style_t.my(self, f32 margin):style_t {
+    var s = self
+    s.margin_v.top = margin
+    s.margin_v.bottom = margin
+    return s
+}
+
+pub fn style_t.mt(self, f32 margin):style_t {
+    var s = self
+    s.margin_v.top = margin
+    return s
+}
+
+pub fn style_t.mr(self, f32 margin):style_t {
+    var s = self
+    s.margin_v.right = margin
+    return s
+}
+
+pub fn style_t.mb(self, f32 margin):style_t {
+    var s = self
+    s.margin_v.bottom = margin
+    return s
+}
+
+pub fn style_t.ml(self, f32 margin):style_t {
+    var s = self
+    s.margin_v.left = margin
+    return s
+}
+
+// --- Absolute positioning ---------------------------------------------------
+
+pub fn style_t.absolute(self):style_t {
+    var s = self
+    s.absolute_v = true
+    return s
+}
+
+pub fn style_t.top(self, f32 distance):style_t {
+    var s = self
+    s.absolute_v = true
+    s.inset_v.has_top = true
+    s.inset_v.top = distance
+    return s
+}
+
+pub fn style_t.right(self, f32 distance):style_t {
+    var s = self
+    s.absolute_v = true
+    s.inset_v.has_right = true
+    s.inset_v.right = distance
+    return s
+}
+
+pub fn style_t.bottom(self, f32 distance):style_t {
+    var s = self
+    s.absolute_v = true
+    s.inset_v.has_bottom = true
+    s.inset_v.bottom = distance
+    return s
+}
+
+pub fn style_t.left(self, f32 distance):style_t {
+    var s = self
+    s.absolute_v = true
+    s.inset_v.has_left = true
+    s.inset_v.left = distance
+    return s
+}
+
+pub fn style_t.inset(self, f32 distance):style_t {
+    var s = self
+    s.absolute_v = true
+    s.inset_v.has_top = true
+    s.inset_v.has_right = true
+    s.inset_v.has_bottom = true
+    s.inset_v.has_left = true
+    s.inset_v.top = distance
+    s.inset_v.right = distance
+    s.inset_v.bottom = distance
+    s.inset_v.left = distance
+    return s
+}
+
+pub fn style_t.inset_x(self, f32 distance):style_t {
+    var s = self
+    s.absolute_v = true
+    s.inset_v.has_left = true
+    s.inset_v.has_right = true
+    s.inset_v.left = distance
+    s.inset_v.right = distance
+    return s
+}
+
+pub fn style_t.inset_y(self, f32 distance):style_t {
+    var s = self
+    s.absolute_v = true
+    s.inset_v.has_top = true
+    s.inset_v.has_bottom = true
+    s.inset_v.top = distance
+    s.inset_v.bottom = distance
+    return s
+}
+
+// --- Gaps / alignment -------------------------------------------------------
+
+pub fn style_t.gap(self, f32 gap):style_t {
+    var s = self
+    s.gap_x_v = gap
+    s.gap_y_v = gap
+    return s
+}
+
+pub fn style_t.gap_x(self, f32 gap):style_t {
+    var s = self
+    s.gap_x_v = gap
+    return s
+}
+
+pub fn style_t.gap_y(self, f32 gap):style_t {
+    var s = self
+    s.gap_y_v = gap
+    return s
+}
+
+pub fn style_t.justify_start(self):style_t {
+    var s = self
+    s.justify = justify_t.START
+    return s
+}
+
+pub fn style_t.justify_center(self):style_t {
+    var s = self
+    s.justify = justify_t.CENTER
+    return s
+}
+
+pub fn style_t.justify_end(self):style_t {
+    var s = self
+    s.justify = justify_t.END
+    return s
+}
+
+pub fn style_t.justify_between(self):style_t {
+    var s = self
+    s.justify = justify_t.BETWEEN
+    return s
+}
+
+pub fn style_t.justify_around(self):style_t {
+    var s = self
+    s.justify = justify_t.AROUND
+    return s
+}
+
+pub fn style_t.justify_evenly(self):style_t {
+    var s = self
+    s.justify = justify_t.EVENLY
+    return s
+}
+
+pub fn style_t.items_start(self):style_t {
+    var s = self
+    s.items = items_t.START
+    return s
+}
+
+pub fn style_t.items_center(self):style_t {
+    var s = self
+    s.items = items_t.CENTER
+    return s
+}
+
+pub fn style_t.items_end(self):style_t {
+    var s = self
+    s.items = items_t.END
+    return s
+}
+
+pub fn style_t.items_stretch(self):style_t {
+    var s = self
+    s.items = items_t.STRETCH
+    return s
+}
+
+pub fn style_t.items_baseline(self):style_t {
+    var s = self
+    s.items = items_t.BASELINE
+    return s
+}
+
+pub fn style_t.self_start(self):style_t {
+    var s = self
+    s.self_align = self_align_t.START
+    return s
+}
+
+pub fn style_t.self_center(self):style_t {
+    var s = self
+    s.self_align = self_align_t.CENTER
+    return s
+}
+
+pub fn style_t.self_end(self):style_t {
+    var s = self
+    s.self_align = self_align_t.END
+    return s
+}
+
+pub fn style_t.self_stretch(self):style_t {
+    var s = self
+    s.self_align = self_align_t.STRETCH
+    return s
+}
+
+pub fn style_t.justify_self_start(self):style_t {
+    var s = self
+    s.justify_self = justify_self_t.START
+    return s
+}
+
+pub fn style_t.justify_self_center(self):style_t {
+    var s = self
+    s.justify_self = justify_self_t.CENTER
+    return s
+}
+
+pub fn style_t.justify_self_end(self):style_t {
+    var s = self
+    s.justify_self = justify_self_t.END
+    return s
+}
+
+pub fn style_t.center(self):style_t {
+    var s = self
+    s.justify = justify_t.CENTER
+    s.items = items_t.CENTER
+    return s
+}
+
+pub fn style_t.layout_priority(self, f32 priority):style_t {
+    var s = self
+    s.layout_priority_v = priority
+    return s
+}
+
+pub fn style_t.col_span(self, int columns):style_t {
+    var s = self
+    s.col_span_v = columns
+    return s
+}
+
+pub fn style_t.offset(self, f32 x, f32 y):style_t {
+    var s = self
+    s.offset_x = x
+    s.offset_y = y
+    return s
+}
+
+pub fn style_t.aspect_ratio(self, f32 ratio):style_t {
+    var s = self
+    s.aspect_ratio_v = ratio
+    return s
+}
+
+pub fn style_t.flex_row(self):style_t {
+    var s = self
+    if s.dir == direction_t.SCROLL { s.dir = direction_t.SCROLL_ROW } else { s.dir = direction_t.ROW }
+    return s
+}
+
+pub fn style_t.flex_col(self):style_t {
+    var s = self
+    if s.dir == direction_t.SCROLL { s.dir = direction_t.SCROLL } else { s.dir = direction_t.COLUMN }
+    s.wrap = false
+    return s
+}
+
+pub fn style_t.flex_wrap(self):style_t {
+    var s = self
+    s.wrap = true
+    return s
+}
+
+// --- paint -------------------------------------------------------------------
+
+pub fn style_t.bg(self, color_t color):style_t {
+    var s = self
+    s.bg_v = color
+    s.has_bg = true
+    s.has_bg_gradient = false
+    return s
+}
+
+pub fn style_t.bg_gradient(self, gradient_t gradient):style_t {
+    var s = self
+    s.bg_gradient_v = gradient
+    s.has_bg_gradient = true
+    return s
+}
+
+pub fn style_t.rounded(self, f32 radius):style_t {
+    var s = self
+    s.radius = corners_t.new(radius)
+    return s
+}
+
+pub fn style_t.rounded_t(self, f32 radius):style_t {
+    var s = self
+    s.radius.tl = radius
+    s.radius.tr = radius
+    return s
+}
+
+pub fn style_t.rounded_r(self, f32 radius):style_t {
+    var s = self
+    s.radius.tr = radius
+    s.radius.br = radius
+    return s
+}
+
+pub fn style_t.rounded_b(self, f32 radius):style_t {
+    var s = self
+    s.radius.bl = radius
+    s.radius.br = radius
+    return s
+}
+
+pub fn style_t.rounded_l(self, f32 radius):style_t {
+    var s = self
+    s.radius.tl = radius
+    s.radius.bl = radius
+    return s
+}
+
+pub fn style_t.rounded_tl(self, f32 radius):style_t {
+    var s = self
+    s.radius.tl = radius
+    return s
+}
+
+pub fn style_t.rounded_tr(self, f32 radius):style_t {
+    var s = self
+    s.radius.tr = radius
+    return s
+}
+
+pub fn style_t.rounded_br(self, f32 radius):style_t {
+    var s = self
+    s.radius.br = radius
+    return s
+}
+
+pub fn style_t.rounded_bl(self, f32 radius):style_t {
+    var s = self
+    s.radius.bl = radius
+    return s
+}
+
+pub fn style_t.border(self, f32 width, color_t color):style_t {
+    var s = self
+    s.border_w = width
+    s.border_color = color
+    s.has_border = true
+    return s
+}
+
+pub fn style_t.border_dashed(self):style_t {
+    var s = self
+    s.border_style = border_style_t.DASHED
+    return s
+}
+
+pub fn style_t.border_dotted(self):style_t {
+    var s = self
+    s.border_style = border_style_t.DOTTED
+    return s
+}
+
+pub fn style_t.border_solid(self):style_t {
+    var s = self
+    s.border_style = border_style_t.SOLID
+    return s
+}
+
+pub fn style_t.overflow_hidden(self):style_t {
+    var s = self
+    s.overflow_hidden_v = true
+    return s
+}
+
+pub fn style_t.shadow(self, f32 blur, f32 offset, color_t color):style_t {
+    var s = self
+    s.shadows.push(box_shadow_t{blur: blur, offset_x: 0.0, offset_y: offset, spread: 0.0, color: color, inset_v: false})
+    return s
+}
+
+pub fn style_t.box_shadow(self, box_shadow_t shadow):style_t {
+    var s = self
+    s.shadows.push(shadow)
+    return s
+}
+
+pub fn style_t.ring(self, f32 width, color_t color):style_t {
+    var s = self
+    s.ring_w = width
+    s.ring_color = color
+    s.has_ring = true
+    return s
+}
+
+pub fn style_t.opacity(self, f32 opacity):style_t {
+    var s = self
+    s.opacity_v = opacity
+    return s
+}
+
+pub fn style_t.when(self, bool condition, fn(style_t):style_t f):style_t {
+    if condition {
+        return f(self)
+    }
+    return self
+}
+
+// --- text inheritance -------------------------------------------------------
+
+pub fn style_t.text_color(self, color_t color):style_t {
+    var s = self
+    s.text_color_v = color
+    s.has_text_color = true
+    s.text_muted = false
+    return s
+}
+
+pub fn style_t.muted(self):style_t {
+    var s = self
+    s.text_muted = true
+    s.has_text_color = false
+    return s
+}
+
+pub fn style_t.text_sm(self):style_t {
+    var s = self
+    s.text_size_v = -2.0
+    return s
+}
+
+pub fn style_t.text_size(self, f32 size):style_t {
+    var s = self
+    s.text_size_v = size
+    return s
+}
+
+pub fn style_t.line_height(self, f32 height):style_t {
+    var s = self
+    s.line_height_v = height
+    return s
+}
+
+pub fn style_t.letter_spacing(self, f32 spacing):style_t {
+    var s = self
+    s.letter_spacing_v = spacing
+    return s
+}
+
+pub fn style_t.text_align(self, text_align_t align):style_t {
+    var s = self
+    s.text_align_v = align
+    return s
+}
+
+pub fn style_t.tabular_nums(self, bool tabular):style_t {
+    var s = self
+    s.tabular_nums_v = tabular
+    return s
+}
+
+pub fn style_t.font_weight(self, font_weight_t weight):style_t {
+    var s = self
+    s.weight = weight
+    return s
+}
+
+pub fn style_t.font_thin(self):style_t { return self.font_weight(font_weight_t.THIN) }
+pub fn style_t.font_extralight(self):style_t { return self.font_weight(font_weight_t.EXTRALIGHT) }
+pub fn style_t.font_light(self):style_t { return self.font_weight(font_weight_t.LIGHT) }
+pub fn style_t.font_normal(self):style_t { return self.font_weight(font_weight_t.NORMAL) }
+pub fn style_t.font_medium(self):style_t { return self.font_weight(font_weight_t.MEDIUM) }
+pub fn style_t.font_semibold(self):style_t { return self.font_weight(font_weight_t.SEMIBOLD) }
+pub fn style_t.font_bold(self):style_t { return self.font_weight(font_weight_t.BOLD) }
+pub fn style_t.font_extrabold(self):style_t { return self.font_weight(font_weight_t.EXTRABOLD) }
+pub fn style_t.font_black(self):style_t { return self.font_weight(font_weight_t.BLACK) }
+
+pub fn style_t.italic(self):style_t {
+    var s = self
+    s.italic_v = true
+    return s
+}
+
+pub fn style_t.not_italic(self):style_t {
+    var s = self
+    s.italic_v = false
+    return s
+}
+
+pub fn style_t.mono(self):style_t {
+    var s = self
+    s.mono_v = true
+    s.font_kind_v = 1
+    return s
+}
+
+pub fn style_t.font_kind(self, int kind):style_t {
+    var s = self
+    s.font_kind_v = kind
+    return s
+}
+
+pub fn style_t.selectable(self):style_t {
+    var s = self
+    s.selectable_v = true
+    return s
+}
+
+pub fn style_t.truncate(self):style_t {
+    var s = self
+    s.truncate_v = true
+    return s
+}
+
+pub fn style_t.line_clamp(self, int lines):style_t {
+    var s = self
+    s.line_clamp_v = lines
+    return s
+}
+
+// --- scroll / transform -----------------------------------------------------
+
+pub fn style_t.stick_to_end(self):style_t {
+    var s = self
+    s.stick_to_end_v = true
+    return s
+}
+
+pub fn style_t.scrollbar(self, scrollbar_show_t show):style_t {
+    var s = self
+    s.scrollbar_v = show
+    return s
+}
+
+pub fn style_t.snap_start(self):style_t {
+    var s = self
+    s.scroll_snap = 1
+    return s
+}
+
+pub fn style_t.snap_center(self):style_t {
+    var s = self
+    s.scroll_snap = 2
+    return s
+}
+
+pub fn style_t.snap_end(self):style_t {
+    var s = self
+    s.scroll_snap = 3
+    return s
+}
+
+pub fn style_t.both_axes(self):style_t {
+    var s = self
+    s.dir = direction_t.SCROLL_BOTH
+    return s
+}
+
+pub fn style_t.scroll_smooth(self):style_t {
+    var s = self
+    return s
+}
+
+pub fn style_t.scale(self, f32 factor):style_t {
+    var s = self
+    s.child_scale = factor
+    return s
+}
+
+pub fn style_t.translate(self, f32 x, f32 y):style_t {
+    var s = self
+    s.child_translate_x = x
+    s.child_translate_y = y
+    return s
+}
+
+// Computes the effective style with theme-derived additions (cpui Style helpers).
+pub fn style_t.focus_ring(self, theme_t theme, f32 strength):style_t {
+    var s = self
+    if strength > 0.0 {
+        s.has_ring = true
+        s.ring_w = 3.0
+        s.ring_color = theme.ring
+        s.opacity_v = s.opacity_v
+    }
+    return s
+}
+
+pub fn style_t.dimmed(self, bool disabled):style_t {
+    var s = self
+    if disabled {
+        s.opacity_v = s.opacity_v * 0.5
+    }
+    return s
+}

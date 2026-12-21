@@ -1,0 +1,149 @@
+mod core
+
+// ---------------------------------------------------------------------------
+// Motion: Easing, Motion, Spring, MotionEffects (ports cpui motion.rs)
+// ---------------------------------------------------------------------------
+
+pub type easing_t = enum {
+    LINEAR,
+    EASE,
+    EASE_IN,
+    EASE_OUT,
+    EASE_IN_OUT,
+}
+
+pub fn easing_t.apply(self, f32 t):f32 {
+    var x = t
+    if x < 0.0 { x = 0.0 }
+    if x > 1.0 { x = 1.0 }
+    if self == easing_t.LINEAR {
+        return x
+    }
+    if self == easing_t.EASE_IN {
+        return x * x * x
+    }
+    if self == easing_t.EASE_OUT {
+        var m = (1.0 as f32) - x
+        return (1.0 as f32) - m * m * m
+    }
+    if self == easing_t.EASE_IN_OUT {
+        if x < 0.5 {
+            return (4.0 as f32) * x * x * x
+        }
+        var m = (2.0 as f32) * ((1.0 as f32) - x)
+        return (1.0 as f32) - (0.5 as f32) * m * m * m
+    }
+    // EASE (smoothstep)
+    return x * x * ((3.0 as f32) - (2.0 as f32) * x)
+}
+
+pub type motion_t = struct {
+    f32 seconds = 0.12
+    easing_t easing = easing_t.EASE
+}
+
+pub fn motion_t.new(f32 seconds):motion_t {
+    return motion_t{seconds: seconds, easing: easing_t.EASE}
+}
+
+pub fn motion_t.fast(f32 seconds):motion_t {
+    return motion_t{seconds: seconds, easing: easing_t.EASE_OUT}
+}
+
+pub fn motion_t.easing(self, easing_t easing):motion_t {
+    var m = self
+    m.easing = easing
+    return m
+}
+
+pub fn motion_t.duration(self, f32 seconds):motion_t {
+    var m = self
+    m.seconds = seconds
+    return m
+}
+
+pub type spring_t = struct {
+    f32 stiffness = 180.0
+    f32 damping = 20.0
+    f32 mass = 1.0
+}
+
+pub fn spring_t.new(f32 stiffness, f32 damping):spring_t {
+    return spring_t{stiffness: stiffness, damping: damping, mass: 1.0}
+}
+
+pub fn spring_t.mass(self, f32 mass):spring_t {
+    var s = self
+    s.mass = mass
+    return s
+}
+
+// Advances a spring toward target and returns (value, velocity) packed in a struct.
+pub type spring_state_t = struct {
+    f32 value = 0.0
+    f32 velocity = 0.0
+}
+
+pub fn spring_step(spring_t spring, spring_state_t state, f32 target, f32 dt):spring_state_t {
+    var out = state
+    var acc = (-spring.stiffness * (state.value - target) - spring.damping * state.velocity) / spring.mass
+    out.velocity += acc * dt
+    out.value += out.velocity * dt
+    return out
+}
+
+pub fn spring_settled(spring_state_t state, f32 target):bool {
+    return abs_f32(state.value - target) < 0.005 && abs_f32(state.velocity) < 0.05
+}
+
+fn abs_f32(f32 x):f32 {
+    if x < 0.0 { return -x }
+    return x
+}
+
+pub type motion_effect_t = enum {
+    SCROLL,
+    REORDER,
+    POPUP,
+    FEEDBACK,
+}
+
+pub type motion_effects_t = struct {
+    bool scroll = true
+    bool reorder = true
+    bool popup = true
+    bool feedback = true
+}
+
+pub fn motion_effects_t.all():motion_effects_t {
+    return motion_effects_t{scroll: true, reorder: true, popup: true, feedback: true}
+}
+
+pub fn motion_effects_t.none():motion_effects_t {
+    return motion_effects_t{scroll: false, reorder: false, popup: false, feedback: false}
+}
+
+pub fn motion_effects_t.has(self, motion_effect_t effect):bool {
+    if effect == motion_effect_t.SCROLL { return self.scroll }
+    if effect == motion_effect_t.REORDER { return self.reorder }
+    if effect == motion_effect_t.POPUP { return self.popup }
+    return self.feedback
+}
+
+pub fn motion_effects_t.without(self, motion_effect_t effect):motion_effects_t {
+    var m = self
+    if effect == motion_effect_t.SCROLL { m.scroll = false }
+    if effect == motion_effect_t.REORDER { m.reorder = false }
+    if effect == motion_effect_t.POPUP { m.popup = false }
+    if effect == motion_effect_t.FEEDBACK { m.feedback = false }
+    return m
+}
+
+pub fn motion_effects_t.with(self, motion_effect_t effect):motion_effects_t {
+    var m = self
+    if effect == motion_effect_t.SCROLL { m.scroll = true }
+    if effect == motion_effect_t.REORDER { m.reorder = true }
+    if effect == motion_effect_t.POPUP { m.popup = true }
+    if effect == motion_effect_t.FEEDBACK { m.feedback = true }
+    return m
+}
