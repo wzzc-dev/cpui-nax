@@ -1,0 +1,430 @@
+mod ui
+
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// Data/input builders: TextInput, Checkbox, Switch, Slider, Progress, Spinner.
+// ---------------------------------------------------------------------------
+
+pub type text_input_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub fn text_input_t.new(ptr<ui_t> ui, int idx):text_input_t {
+    return text_input_t{ui_p: ui, idx: idx}
+}
+
+fn ti_ui(text_input_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+fn ti_node(text_input_t b):ptr<node_t> {
+    var u = ti_ui(b)
+    return &u.nodes[b.idx]
+}
+
+pub fn ui_t.text_input(*self, ptr<string> value):text_input_t {
+    var idx = ui_add_common_node(self, node_kind_t.TEXT_INPUT)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].string_bound = value
+    var v = *value
+    self.nodes[idx].input_value_v = v
+    self.nodes[idx].placeholder = ''
+    self.nodes[idx].style = core.style_t.row().w_fill()
+    return text_input_t.new(self, idx)
+}
+
+pub fn text_input_t.placeholder(self, string text):text_input_t {
+    var u = ti_ui(self)
+    u.nodes[self.idx].placeholder = text
+    return self
+}
+
+pub fn text_input_t.w(self, f32 width):text_input_t {
+    var u = ti_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w(width)
+    return self
+}
+
+pub fn text_input_t.w_fill(self):text_input_t {
+    var u = ti_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w_fill()
+    return self
+}
+
+pub fn text_input_t.h(self, f32 height):text_input_t {
+    var u = ti_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.h(height)
+    return self
+}
+
+pub fn text_input_t.disabled(self, bool on):text_input_t {
+    var u = ti_ui(self)
+    u.nodes[self.idx].disabled_v = on
+    u.nodes[self.idx].style = u.nodes[self.idx].style.dimmed(on)
+    return self
+}
+
+pub fn text_input_t.tab_stop(self):text_input_t {
+    var u = ti_ui(self)
+    u.nodes[self.idx].focusable_v = true
+    return self
+}
+
+pub fn text_input_t.tooltip(self, string text):text_input_t {
+    var u = ti_ui(self)
+    u.nodes[self.idx].placeholder = text
+    return self
+}
+
+pub fn text_input_t.aria_label(self, string text):text_input_t {
+    var u = ti_ui(self)
+    u.nodes[self.idx].label = text
+    return self
+}
+
+pub fn text_input_t.response(self):response_t {
+    var u = ti_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn text_input_t.changed(self):bool {
+    var r = self.response()
+    return r.changed()
+}
+
+pub fn text_input_t.submitted(self):bool {
+    var r = self.response()
+    return r.submitted()
+}
+
+pub fn text_input_t.clicked(self):bool {
+    var r = self.response()
+    return r.clicked()
+}
+
+pub fn text_input_t.hovered(self):bool {
+    var r = self.response()
+    return r.hovered()
+}
+
+pub fn text_input_t.focused(self):bool {
+    var r = self.response()
+    return r.focused()
+}
+
+pub fn text_input_t.lost_focus(self):bool {
+    var r = self.response()
+    return r.lost_focus()
+}
+
+pub fn text_input_t.pasted(self):bool {
+    var r = self.response()
+    return r.pasted()
+}
+
+pub fn text_input_t.when(self, bool condition, fn(text_input_t):text_input_t f):text_input_t {
+    if condition { return f(self) }
+    return self
+}
+
+// --- Checkbox ---------------------------------------------------------------
+
+pub type checkbox_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub fn checkbox_t.new(ptr<ui_t> ui, int idx):checkbox_t {
+    return checkbox_t{ui_p: ui, idx: idx}
+}
+
+fn cb_ui(checkbox_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+pub fn ui_t.checkbox(*self, ptr<bool> checked, string label):checkbox_t {
+    var idx = ui_add_common_node(self, node_kind_t.CHECKBOX)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].bool_bound = checked
+    self.nodes[idx].checked_v = *checked
+    self.nodes[idx].label = label
+    self.nodes[idx].style = core.style_t.row()
+    return checkbox_t.new(self, idx)
+}
+
+pub fn checkbox_t.label(self, string text):checkbox_t {
+    var u = cb_ui(self)
+    u.nodes[self.idx].label = text
+    return self
+}
+
+pub fn checkbox_t.disabled(self, bool on):checkbox_t {
+    var u = cb_ui(self)
+    u.nodes[self.idx].disabled_v = on
+    u.nodes[self.idx].style = u.nodes[self.idx].style.dimmed(on)
+    return self
+}
+
+pub fn checkbox_t.tab_stop(self):checkbox_t {
+    var u = cb_ui(self)
+    u.nodes[self.idx].focusable_v = true
+    return self
+}
+
+pub fn checkbox_t.response(self):response_t {
+    var u = cb_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn checkbox_t.changed(self):bool {
+    var r = self.response()
+    return r.changed()
+}
+
+pub fn checkbox_t.clicked(self):bool {
+    var r = self.response()
+    return r.clicked()
+}
+
+pub fn checkbox_t.hovered(self):bool {
+    var r = self.response()
+    return r.hovered()
+}
+
+pub fn checkbox_t.focused(self):bool {
+    var r = self.response()
+    return r.focused()
+}
+
+// --- Switch -----------------------------------------------------------------
+
+pub type switch_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub fn switch_t.new(ptr<ui_t> ui, int idx):switch_t {
+    return switch_t{ui_p: ui, idx: idx}
+}
+
+fn sw_ui(switch_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+pub fn ui_t.switch(*self, ptr<bool> value):switch_t {
+    var idx = ui_add_common_node(self, node_kind_t.SWITCH)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].bool_bound = value
+    self.nodes[idx].checked_v = *value
+    self.nodes[idx].style = core.style_t.row()
+    return switch_t.new(self, idx)
+}
+
+pub fn switch_t.label(self, string text):switch_t {
+    var u = sw_ui(self)
+    u.nodes[self.idx].label = text
+    return self
+}
+
+pub fn switch_t.disabled(self, bool on):switch_t {
+    var u = sw_ui(self)
+    u.nodes[self.idx].disabled_v = on
+    u.nodes[self.idx].style = u.nodes[self.idx].style.dimmed(on)
+    return self
+}
+
+pub fn switch_t.response(self):response_t {
+    var u = sw_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn switch_t.changed(self):bool {
+    var r = self.response()
+    return r.changed()
+}
+
+pub fn switch_t.clicked(self):bool {
+    var r = self.response()
+    return r.clicked()
+}
+
+pub fn switch_t.hovered(self):bool {
+    var r = self.response()
+    return r.hovered()
+}
+
+// --- Slider -----------------------------------------------------------------
+
+pub type slider_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub fn slider_t.new(ptr<ui_t> ui, int idx):slider_t {
+    return slider_t{ui_p: ui, idx: idx}
+}
+
+fn sl_ui(slider_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+pub fn ui_t.slider(*self, ptr<f32> value, f32 min_v, f32 max_v):slider_t {
+    var idx = ui_add_common_node(self, node_kind_t.SLIDER)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].float_bound = value
+    self.nodes[idx].slider_min_v = min_v
+    self.nodes[idx].slider_max_v = max_v
+    var cur = *value
+    cur = core.clamp_f32(cur, min_v, max_v)
+    self.nodes[idx].slider_value_v = cur
+    self.nodes[idx].style = core.style_t.row().w_fill().h(24.0)
+    return slider_t.new(self, idx)
+}
+
+pub fn slider_t.label(self, string text):slider_t {
+    var u = sl_ui(self)
+    u.nodes[self.idx].label = text
+    return self
+}
+
+pub fn slider_t.disabled(self, bool on):slider_t {
+    var u = sl_ui(self)
+    u.nodes[self.idx].disabled_v = on
+    u.nodes[self.idx].style = u.nodes[self.idx].style.dimmed(on)
+    return self
+}
+
+pub fn slider_t.w(self, f32 width):slider_t {
+    var u = sl_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w(width)
+    return self
+}
+
+pub fn slider_t.w_fill(self):slider_t {
+    var u = sl_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w_fill()
+    return self
+}
+
+pub fn slider_t.response(self):response_t {
+    var u = sl_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn slider_t.changed(self):bool {
+    var r = self.response()
+    return r.changed()
+}
+
+pub fn slider_t.hovered(self):bool {
+    var r = self.response()
+    return r.hovered()
+}
+
+pub fn slider_t.focused(self):bool {
+    var r = self.response()
+    return r.focused()
+}
+
+// --- Progress ---------------------------------------------------------------
+
+pub type progress_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub fn progress_t.new(ptr<ui_t> ui, int idx):progress_t {
+    return progress_t{ui_p: ui, idx: idx}
+}
+
+fn pr_ui(progress_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+pub fn ui_t.progress(*self, f32 value):progress_t {
+    var idx = ui_add_common_node(self, node_kind_t.PROGRESS)
+    self.nodes[idx].progress_value_v = value
+    self.nodes[idx].progress_max_v = 1.0
+    self.nodes[idx].style = core.style_t.row().w_fill().h(8.0)
+    return progress_t.new(self, idx)
+}
+
+pub fn progress_t.max(self, f32 max_v):progress_t {
+    var u = pr_ui(self)
+    u.nodes[self.idx].progress_max_v = max_v
+    return self
+}
+
+pub fn progress_t.label(self, string text):progress_t {
+    var u = pr_ui(self)
+    u.nodes[self.idx].progress_label_v = text
+    return self
+}
+
+pub fn progress_t.w(self, f32 width):progress_t {
+    var u = pr_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w(width)
+    return self
+}
+
+pub fn progress_t.w_fill(self):progress_t {
+    var u = pr_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w_fill()
+    return self
+}
+
+pub fn progress_t.h(self, f32 height):progress_t {
+    var u = pr_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.h(height)
+    return self
+}
+
+pub fn progress_t.response(self):response_t {
+    var u = pr_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+// --- Spinner ----------------------------------------------------------------
+
+pub type spinner_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub fn spinner_t.new(ptr<ui_t> ui, int idx):spinner_t {
+    return spinner_t{ui_p: ui, idx: idx}
+}
+
+fn sp_ui(spinner_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+pub fn ui_t.spinner(*self):spinner_t {
+    var idx = ui_add_common_node(self, node_kind_t.SPINNER)
+    self.nodes[idx].spinner_size_v = 16.0
+    self.nodes[idx].style = core.style_t.row()
+    return spinner_t.new(self, idx)
+}
+
+pub fn spinner_t.size(self, f32 size):spinner_t {
+    var u = sp_ui(self)
+    u.nodes[self.idx].spinner_size_v = size
+    return self
+}
+
+pub fn spinner_t.label(self, string text):spinner_t {
+    var u = sp_ui(self)
+    u.nodes[self.idx].label = text
+    return self
+}
+
+pub fn spinner_t.response(self):response_t {
+    var u = sp_ui(self)
+    return ui_node_response(u, self.idx)
+}

@@ -1,0 +1,458 @@
+mod ui
+
+import fmt
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// FrameOutput and Context (ports context.rs, headless software renderer).
+// ---------------------------------------------------------------------------
+
+pub type frame_output_t = struct {
+    bool drawn_v = false
+    bool repaint_v = false
+    bool ime_v = false
+    bool has_ime_area_v = false
+    core.rect_t ime_area_v = core.rect_t{}
+    f32 damaged_v = 0.0
+    bool has_wake_v = false
+    f64 wake_v = 0.0
+    core.cursor_icon_t cursor_v = core.cursor_icon_t.ARROW
+    bool has_clipboard_v = false
+    string clipboard_text_v = ''
+    bool has_clipboard_image_v = false
+    string clipboard_image_v = ''
+    bool has_title_v = false
+    string title_v = ''
+    bool has_fullscreen_v = false
+    bool fullscreen_v = false
+    bool has_always_on_top_v = false
+    bool always_on_top_v = false
+    bool has_decorations_v = false
+    bool decorations_v = false
+    bool has_click_through_v = false
+    bool click_through_v = false
+    bool has_window_pos_v = false
+    f32 window_x_v = 0.0
+    f32 window_y_v = 0.0
+    bool has_window_size_v = false
+    f32 window_w_v = 0.0
+    f32 window_h_v = 0.0
+    bool minimize_window_v = false
+    bool has_window_maximized_v = false
+    bool window_maximized_v = false
+    bool focus_window_v = false
+    bool drag_window_v = false
+    bool title_bar_double_click_v = false
+    bool quit_v = false
+    bool close_window_v = false
+    bool request_close_v = false
+    bool hide_window_v = false
+    [window_t] open_windows_v = []
+}
+
+pub fn frame_output_t.drawn(self):bool { return self.drawn_v }
+pub fn frame_output_t.repaint(self):bool { return self.repaint_v }
+pub fn frame_output_t.ime(self):bool { return self.ime_v }
+pub fn frame_output_t.has_ime_area(self):bool { return self.has_ime_area_v }
+pub fn frame_output_t.ime_area(self):core.rect_t { return self.ime_area_v }
+pub fn frame_output_t.damaged(self):f32 { return self.damaged_v }
+pub fn frame_output_t.has_wake(self):bool { return self.has_wake_v }
+pub fn frame_output_t.wake(self):f64 { return self.wake_v }
+pub fn frame_output_t.cursor(self):core.cursor_icon_t { return self.cursor_v }
+pub fn frame_output_t.has_clipboard(self):bool { return self.has_clipboard_v }
+pub fn frame_output_t.clipboard(self):string { return self.clipboard_text_v }
+pub fn frame_output_t.clipboard_text(self):string { return self.clipboard_text_v }
+pub fn frame_output_t.has_clipboard_image(self):bool { return self.has_clipboard_image_v }
+pub fn frame_output_t.clipboard_image(self):string { return self.clipboard_image_v }
+pub fn frame_output_t.has_title(self):bool { return self.has_title_v }
+pub fn frame_output_t.title(self):string { return self.title_v }
+pub fn frame_output_t.has_fullscreen(self):bool { return self.has_fullscreen_v }
+pub fn frame_output_t.fullscreen(self):bool { return self.fullscreen_v }
+pub fn frame_output_t.has_always_on_top(self):bool { return self.has_always_on_top_v }
+pub fn frame_output_t.always_on_top(self):bool { return self.always_on_top_v }
+pub fn frame_output_t.has_decorations(self):bool { return self.has_decorations_v }
+pub fn frame_output_t.decorations(self):bool { return self.decorations_v }
+pub fn frame_output_t.has_click_through(self):bool { return self.has_click_through_v }
+pub fn frame_output_t.click_through(self):bool { return self.click_through_v }
+pub fn frame_output_t.has_window_position(self):bool { return self.has_window_pos_v }
+pub fn frame_output_t.window_x(self):f32 { return self.window_x_v }
+pub fn frame_output_t.window_y(self):f32 { return self.window_y_v }
+pub fn frame_output_t.has_window_size(self):bool { return self.has_window_size_v }
+pub fn frame_output_t.window_w(self):f32 { return self.window_w_v }
+pub fn frame_output_t.window_h(self):f32 { return self.window_h_v }
+pub fn frame_output_t.minimize_window(self):bool { return self.minimize_window_v }
+pub fn frame_output_t.has_window_maximized(self):bool { return self.has_window_maximized_v }
+pub fn frame_output_t.window_maximized(self):bool { return self.window_maximized_v }
+pub fn frame_output_t.focus_window(self):bool { return self.focus_window_v }
+pub fn frame_output_t.drag_window(self):bool { return self.drag_window_v }
+pub fn frame_output_t.title_bar_double_click(self):bool { return self.title_bar_double_click_v }
+pub fn frame_output_t.quit(self):bool { return self.quit_v }
+pub fn frame_output_t.close_window(self):bool { return self.close_window_v }
+pub fn frame_output_t.request_close(self):bool { return self.request_close_v }
+pub fn frame_output_t.hide_window(self):bool { return self.hide_window_v }
+pub fn frame_output_t.open_windows(self):[window_t] { return self.open_windows_v }
+
+fn node_paint_key(node_t n):string {
+    var checked_i = 0
+    if n.checked_v { checked_i = 1 }
+    var disabled_i = 0
+    if n.disabled_v { disabled_i = 1 }
+    var hover_i = 0
+    if n.resp_v.hovered_v { hover_i = 1 }
+    var pressed_i = 0
+    if n.resp_v.pressed_v { pressed_i = 1 }
+    var focused_i = 0
+    if n.resp_v.focused_v { focused_i = 1 }
+    var ring_i = 0
+    if n.resp_v.focus_ring_v { ring_i = 1 }
+    var loading_i = 0
+    if n.loading_v { loading_i = 1 }
+    var key = n.text + '|' + n.label + '|' + n.placeholder + '|' + n.input_value_v
+    key = key + fmt.sprintf('|%d|%.3f|%.3f|%.3f|%.3f', checked_i, n.slider_value_v, n.progress_value_v, n.progress_max_v, n.style.opacity_v)
+    key = key + fmt.sprintf('|%d%d%d%d%d%d%d|%d', disabled_i, hover_i, pressed_i, focused_i, ring_i, n.button_variant_v, loading_i, n.icon_only_v)
+    return key
+}
+
+pub type context_t = struct {
+    // Public field like CPUI's `Context::input`; a window backend or a test
+    // fills it before calling frame().
+    core.input_t input = core.input_t{}
+    core.theme_t theme_v = core.theme_t.light()
+    core.theme_t theme_light_v = core.theme_t.light()
+    core.theme_t theme_dark_v = core.theme_t.dark()
+    core.appearance_t appearance_v = core.appearance_t.SYSTEM
+    bool system_dark_v = false
+    core.text_scale_t text_scale_v = core.text_scale_t{}
+    f32 system_text_scale_v = 1.0
+    core.locale_t locale_v = core.locale_t.en()
+    f32 zoom_v = 1.0
+    f64 frame_time_v = 0.0
+    context_state_t state_v = context_state_t{}
+    string last_title_v = ''
+    bool profile_v = false
+    bool inspect_v = false
+    [node_t] last_nodes = []
+}
+
+pub fn context_t.new(core.theme_t theme):context_t {
+    var c = context_t{}
+    c.theme_v = theme
+    c.theme_light_v = theme
+    c.theme_dark_v = theme
+    c.locale_v = core.locale_t.en()
+    c.text_scale_v = core.text_scale_t.system()
+    c.system_text_scale_v = 1.0
+    c.zoom_v = 1.0
+    c.state_v.theme_val = theme
+    c.state_v.locale = 'en-US'
+    c.state_v.text_scale = core.text_scale_t.system()
+    return c
+}
+
+pub fn context_t.theme(self):core.theme_t {
+    return self.theme_v
+}
+
+pub fn context_t.set_theme(*self, core.theme_t theme) {
+    self.theme_v = theme
+    self.state_v.theme_val = theme
+}
+
+pub fn context_t.set_themes(*self, core.theme_t light, core.theme_t dark) {
+    self.theme_light_v = light
+    self.theme_dark_v = dark
+    self.theme_v = context_pick_theme(light, dark, self.appearance_v, self.system_dark_v)
+    self.state_v.theme_val = self.theme_v
+}
+
+pub fn context_t.appearance(self):core.appearance_t {
+    return self.appearance_v
+}
+
+pub fn context_t.set_appearance(*self, core.appearance_t appearance) {
+    self.appearance_v = appearance
+    self.theme_v = context_pick_theme(self.theme_light_v, self.theme_dark_v, appearance, self.system_dark_v)
+    self.state_v.theme_val = self.theme_v
+}
+
+pub fn context_t.system_dark(self):bool {
+    return self.system_dark_v
+}
+
+pub fn context_t.set_system_dark(*self, bool dark) {
+    self.system_dark_v = dark
+    self.theme_v = context_pick_theme(self.theme_light_v, self.theme_dark_v, self.appearance_v, dark)
+    self.state_v.theme_val = self.theme_v
+}
+
+pub fn context_t.locale(self):core.locale_t {
+    return self.locale_v
+}
+
+pub fn context_t.set_locale(*self, core.locale_t locale) {
+    self.locale_v = locale
+    self.state_v.locale = locale.code()
+}
+
+pub fn context_t.zoom(self):f32 {
+    return self.zoom_v
+}
+
+pub fn context_t.set_zoom(*self, f32 zoom) {
+    if zoom > 0.0 {
+        self.zoom_v = zoom
+    }
+}
+
+pub fn context_t.text_scale(self):core.text_scale_t {
+    return self.text_scale_v
+}
+
+pub fn context_t.set_text_scale(*self, core.text_scale_t scale) {
+    self.text_scale_v = scale
+    self.state_v.text_scale = scale
+}
+
+pub fn context_t.set_system_text_scale(*self, f32 scale) {
+    if scale > 0.0 {
+        self.system_text_scale_v = scale
+    }
+}
+
+pub fn context_t.profile_frames(*self, bool on) {
+    self.profile_v = on
+}
+
+pub fn context_t.inspect_focus(*self, bool on) {
+    self.inspect_v = on
+}
+
+pub fn context_t.request_repaint(*self) {
+    self.state_v.repaint_requested = true
+}
+
+fn context_pick_theme(core.theme_t light, core.theme_t dark, core.appearance_t appearance, bool system_dark):core.theme_t {
+    if appearance == core.appearance_t.DARK {
+        return dark
+    }
+    if appearance == core.appearance_t.LIGHT {
+        return light
+    }
+    if system_dark {
+        return dark
+    }
+    return light
+}
+
+fn context_rect_changed(core.rect_t a, core.rect_t b):bool {
+    if a.x != b.x || a.y != b.y { return true }
+    if a.w != b.w || a.h != b.h { return true }
+    return false
+}
+
+// One immediate-mode frame: declare widgets with app.ui(&mut ui), resolve
+// interactions against the previous frame's layout, lay out, paint.
+pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t {
+    var st = &self.state_v
+    st.frame_index += 1
+    if self.input.time > 0.0 {
+        st.time_seconds = self.input.time as f32
+    } else {
+        st.time_seconds = st.time_seconds + 0.016
+    }
+    st.theme_val = self.theme_v
+    st.hover_id = -1
+
+    var u = ui_t{}
+    u.theme_val = self.theme_v
+    u.inp = &self.input
+    u.state_p = &self.state_v
+    u.width_logical = target.logical_w_v as f32
+    u.height_logical = target.logical_h_v as f32
+    u.scale_v = target.scale_v
+    u.elapsed_v = self.input.time
+    u.locale_p = &self.locale_v
+    u.quit_requested_v = false
+    u.focus_on_open_v = st.focus_on_open
+    if st.focus_on_open >= 0 {
+        st.focused_id = st.focus_on_open
+        st.focus_visible = true
+        st.focus_on_open = -1
+    }
+
+    var root = node_t{}
+    root.kind = node_kind_t.ROOT
+    root.style = core.style_t.column()
+    root.finalized_v = true
+    root.rect = core.rect_t.new(0.0, 0.0, u.width_logical, u.height_logical)
+    root.content = root.rect
+    u.nodes.push(root)
+
+    // Keyboard input makes the focus ring visible; Tab is handled in finalize.
+    if self.input.keys.len() > 0 || self.input.shortcuts.len() > 0 {
+        st.focus_visible = true
+    }
+
+    app.ui(&u)
+    ui_finalize_all(&u)
+    layout_tree(&u)
+
+    // Responses carry this frame's rect once layout has run.
+    for int i = 0; i < u.nodes.len(); i += 1 {
+        var n = u.nodes[i]
+        var rr = n.resp_v
+        rr.rect_v = n.rect
+        n.resp_v = rr
+        u.nodes[i] = n
+    }
+
+    // Damage computation against previous layout.
+    var damaged = 0.0 as f32
+    var any_changed = false
+    [string] cur_keys = []
+    if st.prev_rects.len() != u.nodes.len() {
+        any_changed = true
+    }
+    for int i = 0; i < u.nodes.len(); i += 1 {
+        var cur = u.nodes[i].rect
+        var old = core.rect_t{}
+        var had = i < st.prev_rects.len()
+        if had { old = st.prev_rects[i] }
+        if !had || context_rect_changed(old, cur) {
+            any_changed = true
+            var merged = cur.merge(old)
+            damaged += merged.area()
+        }
+        var nk = node_paint_key(u.nodes[i])
+        cur_keys.push(nk)
+        if had && i < st.prev_keys.len() && st.prev_keys[i] != nk {
+            damaged += cur.area()
+        }
+    }
+    if any_changed && damaged <= 0.0 {
+        damaged = u.width_logical * u.height_logical
+    }
+    if st.prev_rects.len() == 0 {
+        damaged = u.width_logical * u.height_logical
+    }
+
+    // Paint onto the offscreen canvas.
+    var cv = &target.canvas
+    cv.clear()
+    if !target.transparent {
+        cv.fill_rect(core.rect_t.new(0.0, 0.0, cv.width_v as f32, cv.height_v as f32), self.theme_v.background)
+    } else {
+        cv.clear()
+        target.refresh_snapshot()
+    }
+    var fr = core.frame_t.new(cv, target.scale_v, target.logical_w_v as f32, target.logical_h_v as f32, self.theme_v)
+    paint_tree(&u, &fr)
+    target.refresh_snapshot()
+    target.dirty = false
+
+    // Persist layout for next frame's hit testing and layout damage.
+    [core.rect_t] pr = []
+    [core.rect_t] pc = []
+    for int i = 0; i < u.nodes.len(); i += 1 {
+        pr.push(u.nodes[i].rect)
+        pc.push(u.nodes[i].content)
+    }
+    st.prev_rects = pr
+    st.prev_contents = pc
+    st.prev_focused_id = st.focused_id
+    st.prev_keys = cur_keys
+    self.last_nodes = u.nodes
+    if st.pressed_id >= u.nodes.len() { st.pressed_id = -1 }
+    if st.focused_id >= u.nodes.len() { st.focused_id = -1 }
+
+    // Focus / input method hints.
+    var out = frame_output_t{}
+    out.drawn_v = true
+    var focused_text = false
+    var hovered_interactive = false
+    if st.focused_id >= 0 && st.focused_id < u.nodes.len() {
+        var fn_node = u.nodes[st.focused_id]
+        if fn_node.kind == node_kind_t.TEXT_INPUT && !fn_node.disabled_v {
+            focused_text = true
+            out.ime_v = true
+            out.has_ime_area_v = true
+            out.ime_area_v = fn_node.rect
+        }
+    }
+    if st.hover_id >= 0 && st.hover_id < u.nodes.len() {
+        hovered_interactive = u.nodes[st.hover_id].interactive_v
+    }
+    if focused_text {
+        out.cursor_v = core.cursor_icon_t.IBEAM
+    } else if hovered_interactive {
+        out.cursor_v = core.cursor_icon_t.POINTER
+    } else {
+        out.cursor_v = st.cursor
+    }
+
+    out.repaint_v = st.repaint_requested
+    st.repaint_requested = false
+    if st.wake_requested {
+        out.has_wake_v = true
+        out.wake_v = st.wake_at
+        st.wake_requested = false
+    }
+    out.damaged_v = damaged
+    if out.repaint_v {
+        out.damaged_v = u.width_logical * u.height_logical
+    }
+
+    if st.clipboard_text != '' {
+        out.has_clipboard_v = true
+        out.clipboard_text_v = st.clipboard_text
+        st.clipboard_text = ''
+    }
+    if st.clipboard_image != '' {
+        out.has_clipboard_image_v = true
+        out.clipboard_image_v = st.clipboard_image
+        st.clipboard_image = ''
+    }
+    if st.title != '' && st.title != self.last_title_v {
+        out.has_title_v = true
+        out.title_v = st.title
+        self.last_title_v = st.title
+    }
+    if st.fullscreen_set {
+        out.has_fullscreen_v = true
+        out.fullscreen_v = st.fullscreen_val
+        st.fullscreen_set = false
+    }
+    if st.always_on_top_set {
+        out.has_always_on_top_v = true
+        out.always_on_top_v = st.always_on_top_val
+        st.always_on_top_set = false
+    }
+    if st.decorations_set {
+        out.has_decorations_v = true
+        out.decorations_v = st.decorations_val
+        st.decorations_set = false
+    }
+    if st.click_through_set {
+        out.has_click_through_v = true
+        out.click_through_v = st.click_through_val
+        st.click_through_set = false
+    }
+    if st.maximize_set {
+        out.has_window_maximized_v = true
+        out.window_maximized_v = st.maximize_val
+        st.maximize_set = false
+    }
+    out.minimize_window_v = st.minimize_requested
+    st.minimize_requested = false
+    out.focus_window_v = st.focus_window_requested
+    st.focus_window_requested = false
+    out.drag_window_v = st.drag_window
+    st.drag_window = false
+    out.quit_v = st.quit_requested
+    st.quit_requested = false
+
+    for int i = 0; i < self.state_v.pending_open.len(); i += 1 {
+        out.open_windows_v.push(self.state_v.pending_open[i].window)
+    }
+    return out
+}

@@ -1,0 +1,199 @@
+mod core
+
+import fs
+import syscall
+
+// ---------------------------------------------------------------------------
+// PNG encoding (RGBA 8-bit, uncompressed deflate blocks) and file output.
+// ---------------------------------------------------------------------------
+
+fn crc32_bytes([u8] bytes):u32 {
+    var crc = 0xffffffff as u32
+    for int i = 0; i < bytes.len(); i += 1 {
+        crc = crc ^ (bytes[i] as u32)
+        for int k = 0; k < 8; k += 1 {
+            if (crc & 1 as u32) != 0 {
+                crc = (crc >> 1 as u32) ^ (0xEDB88320 as u32)
+            } else {
+                crc = crc >> 1 as u32
+            }
+        }
+    }
+    return crc ^ (0xffffffff as u32)
+}
+
+fn adler32_bytes([u8] bytes):u32 {
+    var s1 = 1 as u32
+    var s2 = 0 as u32
+    for int i = 0; i < bytes.len(); i += 1 {
+        s1 = (s1 + bytes[i] as u32) % (65521 as u32)
+        s2 = (s2 + s1) % (65521 as u32)
+    }
+    return (s2 << 16 as u32) | s1
+}
+
+fn png_chunk([u8] chunk_type, [u8] data):[u8] {
+    [u8] body = []
+    for int i = 0; i < chunk_type.len(); i += 1 {
+        body.push(chunk_type[i])
+    }
+    for int i = 0; i < data.len(); i += 1 {
+        body.push(data[i])
+    }
+    var crc = crc32_bytes(body)
+    [u8] out = []
+    var total = data.len()
+    out.push(((total >> 24) & 255) as u8)
+    out.push(((total >> 16) & 255) as u8)
+    out.push(((total >> 8) & 255) as u8)
+    out.push((total & 255) as u8)
+    for int i = 0; i < body.len(); i += 1 {
+        out.push(body[i])
+    }
+    out.push(((crc >> 24) & 255) as u8)
+    out.push(((crc >> 16) & 255) as u8)
+    out.push(((crc >> 8) & 255) as u8)
+    out.push((crc & 255) as u8)
+    return out
+}
+
+// Converts premultiplied framebuffer pixels into filtered RGBA scanlines.
+pub fn png_raw_scanlines(canvas_t canvas):[u8] {
+    int w = canvas.width_v
+    int h = canvas.height_v
+    [u8] raw = []
+    for int y = 0; y < h; y += 1 {
+        raw.push(0 as u8)
+        for int x = 0; x < w; x += 1 {
+            var packed = canvas.pixels[y * w + x]
+            var c = color_t.unpack(packed)
+            var a = c.a as int
+            var r = 0
+            var g = 0
+            var b = 0
+            if a > 0 {
+                r = (c.r as int * 255 + a / 2) / a
+                g = (c.g as int * 255 + a / 2) / a
+                b = (c.b as int * 255 + a / 2) / a
+                if r > 255 { r = 255 }
+                if g > 255 { g = 255 }
+                if b > 255 { b = 255 }
+            }
+            raw.push(r as u8)
+            raw.push(g as u8)
+            raw.push(b as u8)
+            raw.push(a as u8)
+        }
+    }
+    return raw
+}
+
+fn zlib_stored([u8] raw):[u8] {
+    [u8] z = []
+    z.push(0x78 as u8)
+    z.push(0x01 as u8)
+    int n = raw.len()
+    int pos = 0
+    if n == 0 {
+        z.push(0x01 as u8)
+        z.push(0 as u8)
+        z.push(0 as u8)
+        z.push(255 as u8)
+        z.push(255 as u8)
+    }
+    for true {
+        if pos >= n { break }
+        var remain = n - pos
+        var chunk = remain
+        if chunk > 65535 { chunk = 65535 }
+        var last = pos + chunk >= n
+        var hdr = 0x00 as u8
+        if last { hdr = 0x01 as u8 }
+        z.push(hdr)
+        z.push((chunk & 255) as u8)
+        z.push(((chunk >> 8) & 255) as u8)
+        var nlen = (65535 - chunk) & 65535
+        z.push((nlen & 255) as u8)
+        z.push(((nlen >> 8) & 255) as u8)
+        for int i = 0; i < chunk; i += 1 {
+            z.push(raw[pos + i])
+        }
+        pos += chunk
+    }
+    var ad = adler32_bytes(raw)
+    z.push(((ad >> 24) & 255) as u8)
+    z.push(((ad >> 16) & 255) as u8)
+    z.push(((ad >> 8) & 255) as u8)
+    z.push((ad & 255) as u8)
+    return z
+}
+
+pub fn png_encode(canvas_t canvas):[u8] {
+    [u8] out = []
+    [u8] sig = [137 as u8, 80 as u8, 78 as u8, 71 as u8, 13 as u8, 10 as u8, 26 as u8, 10 as u8]
+    for int i = 0; i < sig.len(); i += 1 {
+        out.push(sig[i])
+    }
+
+    var w = canvas.width_v
+    var h = canvas.height_v
+    [u8] ihdr = []
+    ihdr.push(((w >> 24) & 255) as u8)
+    ihdr.push(((w >> 16) & 255) as u8)
+    ihdr.push(((w >> 8) & 255) as u8)
+    ihdr.push((w & 255) as u8)
+    ihdr.push(((h >> 24) & 255) as u8)
+    ihdr.push(((h >> 16) & 255) as u8)
+    ihdr.push(((h >> 8) & 255) as u8)
+    ihdr.push((h & 255) as u8)
+    ihdr.push(8 as u8)
+    ihdr.push(6 as u8)
+    ihdr.push(0 as u8)
+    ihdr.push(0 as u8)
+    ihdr.push(0 as u8)
+    [u8] ihdr_type = [73 as u8, 72 as u8, 68 as u8, 82 as u8]
+    var c1 = png_chunk(ihdr_type, ihdr)
+    for int i = 0; i < c1.len(); i += 1 {
+        out.push(c1[i])
+    }
+
+    var raw = png_raw_scanlines(canvas)
+    var z = zlib_stored(raw)
+    [u8] idat_type = [73 as u8, 68 as u8, 65 as u8, 84 as u8]
+    var c2 = png_chunk(idat_type, z)
+    for int i = 0; i < c2.len(); i += 1 {
+        out.push(c2[i])
+    }
+
+    [u8] iend_type = [73 as u8, 69 as u8, 78 as u8, 68 as u8]
+    [u8] empty = []
+    var c3 = png_chunk(iend_type, empty)
+    for int i = 0; i < c3.len(); i += 1 {
+        out.push(c3[i])
+    }
+    return out
+}
+
+pub fn write_text(string path, string text):bool {
+    [u8] bytes = []
+    for int i = 0; i < text.len(); i += 1 {
+        bytes.push(text[i])
+    }
+    return write_bytes(path, bytes)
+}
+
+pub fn write_bytes(string path, [u8] bytes):bool {
+    var file = fs.open(path, syscall.O_WRONLY | syscall.O_CREAT | syscall.O_TRUNC, 420) catch e {
+        return false
+    }
+    var n = file.write(bytes) catch e {
+        file.close()
+        return false
+    }
+    file.close()
+    return n == bytes.len()
+}
+
+pub fn write_png(string path, canvas_t canvas):bool {
+    return write_bytes(path, png_encode(canvas))
+}

@@ -1,0 +1,8 @@
+name = "cpui"
+version = "0.1.0"
+authors = ["wzzc-dev"]
+description = "cpui-nax: an immediate-mode, CPU-rendered UI framework for the Nax language, modeled on CPUI"
+license = "Apache-2.0"
+type = "lib"
+
+[dependencies]

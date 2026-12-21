@@ -1,0 +1,11 @@
+mod core
+
+import fmt
+
+// cpui.core — CPU rendering core for cpui-nax.
+// This directory module combines color, geometry, style, theme, motion, text,
+// PNG, framebuffer, layout, input, context state and offscreen targets.
+
+pub fn core_version():string {
+    return 'cpui.core 0.1.0'
+}

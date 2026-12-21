@@ -1,0 +1,55 @@
+mod core
+
+// ---------------------------------------------------------------------------
+// Locale (base for Fluent .ftl localization, phase 5 extends with parser).
+// ---------------------------------------------------------------------------
+
+pub type locale_t = struct {
+    string code_v = 'en'
+    string language_v = 'en'
+    bool rtl_v = false
+}
+
+pub fn locale_t.new(string code):locale_t {
+    var lang = code
+    int sep = -1
+    for int i = 0; i < code.len(); i += 1 {
+        if (code[i] as int) == 45 && sep < 0 {
+            sep = i
+        }
+    }
+    if sep > 0 {
+        lang = s_sub(code, 0, sep)
+    }
+    var rtl = false
+    if lang == 'ar' || lang == 'he' || lang == 'fa' || lang == 'ur' {
+        rtl = true
+    }
+    return locale_t{code_v: code, language_v: lang, rtl_v: rtl}
+}
+
+pub fn locale_t.en():locale_t {
+    return locale_t{code_v: 'en', language_v: 'en', rtl_v: false}
+}
+
+pub fn locale_t.zh_cn():locale_t {
+    return locale_t{code_v: 'zh-CN', language_v: 'zh', rtl_v: false}
+}
+
+pub fn locale_t.code(self):string {
+    return self.code_v
+}
+
+pub fn locale_t.language(self):string {
+    return self.language_v
+}
+
+pub fn locale_t.is_rtl(self):bool {
+    return self.rtl_v
+}
+
+// Built-in message lookup. Phase 1 fallback returns the id; phase 5 replaces
+// this with a Fluent .ftl message table.
+pub fn locale_t.text(self, string id):string {
+    return id
+}

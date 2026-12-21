@@ -1,0 +1,211 @@
+mod hello
+
+import fmt
+import os
+import cpui.core as core
+import cpui.ui as ui
+
+// ---------------------------------------------------------------------------
+// hello: CPUI hello example adapted to a headless offscreen run.
+//
+// Default: renders one frame and writes PNG/JSON descriptions.
+// --simulate: drives clicks and typing through Context::frame to show
+//             immediate-mode results (count, checkbox, text input, Send).
+// ---------------------------------------------------------------------------
+
+type hello_app_t:ui.app_t = struct {
+    int count = 0
+    bool agree = false
+    string name = ''
+    int sent = 0
+}
+
+fn hello_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    ui_p.column().w_fill().p(24.0).gap(14.0).children(fn(ptr<ui.ui_t> b) {
+        var heading_node = b.heading('Hello, CPUI')
+        var intro = b.text('An immediate-mode UI framework rendered on the CPU: no GPU context, less resident memory.').muted()
+        b.row().gap(8.0).children(fn(ptr<ui.ui_t> r) {
+            var btn = r.button(fmt.sprintf('Clicked %d', self.count)).primary()
+            if btn.clicked() {
+                self.count += 1
+            }
+            var cb = r.checkbox(&self.agree, 'Got it')
+        })
+        b.row().w_fill().gap(8.0).children(fn(ptr<ui.ui_t> r2) {
+            var ti = r2.text_input(&self.name)
+            var submitted = ti.placeholder('Type here; input methods work').submitted()
+            var send = r2.button('Send')
+            if send.clicked() || submitted {
+                self.sent += 1
+            }
+        })
+        var status = b.text(fmt.sprintf('Text: %s (sent %d times)', self.name, self.sent)).muted()
+    })
+}
+
+fn hello_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn hello_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn hello_app_t.update(&self, ptr<ui.app_control_t> app) {
+    if app.window_count() == 0 {
+        app.quit()
+    }
+}
+
+fn find_node_rect(ptr<ui.context_t> ctx, ui.node_kind_t kind, string label):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == kind && n.text == label {
+            return n.rect
+        }
+    }
+    return core.rect_t{}
+}
+
+fn find_kind_rect(ptr<ui.context_t> ctx, ui.node_kind_t kind):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == kind {
+            return n.rect
+        }
+    }
+    return core.rect_t{}
+}
+
+fn pointer_at_rect(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.app_t app, core.rect_t r) {
+    var cx = r.x + r.w * 0.5
+    var cy = r.y + r.h * 0.5
+    ctx.input.has_pointer = true
+    ctx.input.pointer = core.point_t.new(cx, cy)
+    ctx.input.pressed = true
+    ctx.input.down = true
+    ctx.input.released = false
+    ctx.frame(target, app)
+    ctx.input.pressed = false
+    ctx.input.down = false
+    ctx.input.released = true
+    ctx.frame(target, app)
+    ctx.input.released = false
+}
+
+fn kind_name(ui.node_kind_t kind):string {
+    if kind == ui.node_kind_t.ROOT { return 'ROOT' }
+    if kind == ui.node_kind_t.BOX { return 'BOX' }
+    if kind == ui.node_kind_t.TEXT { return 'TEXT' }
+    if kind == ui.node_kind_t.BUTTON { return 'BUTTON' }
+    if kind == ui.node_kind_t.TEXT_INPUT { return 'TEXT_INPUT' }
+    if kind == ui.node_kind_t.CHECKBOX { return 'CHECKBOX' }
+    if kind == ui.node_kind_t.SWITCH { return 'SWITCH' }
+    if kind == ui.node_kind_t.SLIDER { return 'SLIDER' }
+    if kind == ui.node_kind_t.PROGRESS { return 'PROGRESS' }
+    if kind == ui.node_kind_t.SPINNER { return 'SPINNER' }
+    if kind == ui.node_kind_t.CANVAS { return 'CANVAS' }
+    if kind == ui.node_kind_t.SEPARATOR { return 'SEPARATOR' }
+    if kind == ui.node_kind_t.SPACER { return 'SPACER' }
+    return 'OTHER'
+}
+
+fn json_frame(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.frame_output_t out, ref<hello_app_t> app):string {
+    var json = '{'
+    json = json + fmt.sprintf('"app":"hello","width":%d,"height":%d,"scale":%.2f,', target.canvas.width_v, target.canvas.height_v, target.scale_v)
+    json = json + fmt.sprintf('"drawn":%d,"damaged":%.1f,"quit":%d,', 1, out.damaged(), 0)
+    var agree_i = 0
+    if app.agree { agree_i = 1 }
+    json = json + fmt.sprintf('"state":{"count":%d,"agree":%d,"name":"%s","sent":%d},', app.count, agree_i, app.name, app.sent)
+    json = json + '"nodes":['
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        var sep = ','
+        if i == ctx.last_nodes.len() - 1 { sep = '' }
+        json = json + fmt.sprintf('{"id":%d,"kind":"%s","rect":[%.2f,%.2f,%.2f,%.2f],"text":"%s"}%s', n.id_v, kind_name(n.kind), n.rect.x, n.rect.y, n.rect.w, n.rect.h, n.text, sep)
+    }
+    json = json + ']}'
+    return json
+}
+
+fn main() {
+    var png_path = 'hello.png'
+    var json_path = ''
+    var theme_name = 'light'
+    var simulate = false
+    var width = 800
+    var height = 600
+
+    var args = os.args()
+    var i = 1
+    for i < args.len() {
+        var a = args[i]
+        if a == '--png' && i + 1 < args.len() {
+            png_path = args[i + 1]
+            i += 2
+        } else if a == '--json' && i + 1 < args.len() {
+            json_path = args[i + 1]
+            i += 2
+        } else if a == '--theme' && i + 1 < args.len() {
+            theme_name = args[i + 1]
+            i += 2
+        } else if a == '--width' && i + 1 < args.len() {
+            width = args[i + 1].to_int() catch e { 800 }
+            i += 2
+        } else if a == '--height' && i + 1 < args.len() {
+            height = args[i + 1].to_int() catch e { 600 }
+            i += 2
+        } else if a == '--simulate' {
+            simulate = true
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+
+    var theme = core.theme_t.light()
+    if theme_name == 'dark' {
+        theme = core.theme_t.dark()
+    }
+
+    var target = ui.offscreen_t.new(width as f32, height as f32, 1.0)
+    var ctx = ui.context_t.new(theme)
+    var app = new hello_app_t()
+    ui.app_t app_handle = app
+
+    var out = ctx.frame(&target, app_handle)
+
+    if simulate {
+        // 1) Click "Clicked 0" primary button.
+        var btn_rect = find_kind_rect(&ctx, ui.node_kind_t.BUTTON)
+        pointer_at_rect(&ctx, &target, app_handle, btn_rect)
+        // 2) Click checkbox "Got it".
+        var cb_rect = find_kind_rect(&ctx, ui.node_kind_t.CHECKBOX)
+        pointer_at_rect(&ctx, &target, app_handle, cb_rect)
+        // 3) Focus the text input, type, clear input event, then click Send.
+        var ti_rect = find_kind_rect(&ctx, ui.node_kind_t.TEXT_INPUT)
+        pointer_at_rect(&ctx, &target, app_handle, ti_rect)
+        ctx.input.text = 'Ada'
+        out = ctx.frame(&target, app_handle)
+        ctx.input.text = ''
+        out = ctx.frame(&target, app_handle)
+        var send_rect = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Send')
+        pointer_at_rect(&ctx, &target, app_handle, send_rect)
+        ctx.input.has_pointer = false
+        out = ctx.frame(&target, app_handle)
+    }
+
+    var agree_i = 0
+    if app.agree { agree_i = 1 }
+    var png_ok = core.write_png(png_path, target.canvas)
+    var png_state = 'failed'
+    if png_ok { png_state = 'ok' }
+    fmt.printf('hello: frame %dx%d drawn=%d damaged=%.1f nodes=%d count=%d agree=%d name_len=%d sent=%d\n', target.canvas.width_v, target.canvas.height_v, 1, out.damaged(), ctx.last_nodes.len(), app.count, agree_i, app.name.len(), app.sent)
+    fmt.printf('hello: png %s -> %s\n', png_path, png_state)
+    if json_path != '' {
+        var j = json_frame(&ctx, &target, out, app)
+        var json_ok = core.write_text(json_path, j)
+        var json_state = 'failed'
+        if json_ok { json_state = 'ok' }
+        fmt.printf('hello: json %s -> %s\n', json_path, json_state)
+    }
+}

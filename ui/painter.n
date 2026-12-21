@@ -1,0 +1,225 @@
+mod ui
+
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// Painter: drawing API handed to custom paint closures. Coordinates are
+// relative to the widget's top-left corner.
+// ---------------------------------------------------------------------------
+
+pub type ime_t = struct {
+    string preedit = ''
+    int cursor = 0
+    core.rect_t area = core.rect_t{}
+    bool enabled = false
+}
+
+pub type painter_t = struct {
+    ptr<core.frame_t>? frame_p = null
+    response_t resp_val = response_t{}
+    core.rect_t area = core.rect_t{}
+    core.theme_t theme_val = core.theme_t{}
+}
+
+pub fn painter_t.new(ptr<core.frame_t> frame, response_t resp, core.rect_t area, core.theme_t theme):painter_t {
+    return painter_t{frame_p: frame, resp_val: resp, area: area, theme_val: theme}
+}
+
+fn pnt_frame(ptr<painter_t> p):ptr<core.frame_t> {
+    return p.frame_p as ptr<core.frame_t>
+}
+
+fn pnt_pt(ptr<painter_t> pnt, core.point_t pt):core.point_t {
+    return core.point_t.new(pt.x + pnt.area.x, pt.y + pnt.area.y)
+}
+
+fn pnt_rect(ptr<painter_t> pnt, core.rect_t r):core.rect_t {
+    return core.rect_t.new(r.x + pnt.area.x, r.y + pnt.area.y, r.w, r.h)
+}
+
+pub fn painter_t.size(self):core.size_t {
+    return core.size_t.new(self.area.w, self.area.h)
+}
+
+pub fn painter_t.response(self):response_t {
+    return self.resp_val
+}
+
+pub fn painter_t.theme(self):core.theme_t {
+    return self.theme_val
+}
+
+pub fn painter_t.rect(*self, core.rect_t rect, core.color_t color) {
+    var rr = pnt_rect(self, rect)
+    pnt_frame(self).rect(rr, color)
+}
+
+pub fn painter_t.rounded(*self, core.rect_t rect, f32 radius, core.color_t color) {
+    var f = pnt_frame(self)
+    f.rounded(pnt_rect(self, rect), radius, color)
+}
+
+pub fn painter_t.rounded_corners(*self, core.rect_t rect, core.corners_t corners, core.color_t color) {
+    var f = pnt_frame(self)
+    f.rounded_corners(pnt_rect(self, rect), corners, color)
+}
+
+pub fn painter_t.fill_gradient(*self, core.rect_t rect, f32 radius, core.gradient_shape_t shape, [core.color_stop_t] stops) {
+    var f = pnt_frame(self)
+    f.fill_gradient(pnt_rect(self, rect), radius, shape, stops)
+}
+
+pub fn painter_t.line(*self, core.point_t from, core.point_t to, f32 width, core.color_t color) {
+    var a = pnt_pt(self, from)
+    var b = pnt_pt(self, to)
+    pnt_frame(self).line(a.x, a.y, b.x, b.y, width, color)
+}
+
+pub fn painter_t.line_xy(*self, f32 x0, f32 y0, f32 x1, f32 y1, f32 width, core.color_t color) {
+    pnt_frame(self).line(x0 + self.area.x, y0 + self.area.y, x1 + self.area.x, y1 + self.area.y, width, color)
+}
+
+pub fn painter_t.circle(*self, core.point_t center, f32 radius, f32 width, core.color_t color) {
+    var c = pnt_pt(self, center)
+    pnt_frame(self).circle(c.x, c.y, radius, width, color)
+}
+
+pub fn painter_t.fill_path(*self, core.path_t path, core.fill_rule_t rule, core.color_t color) {
+    var p = pnt_path(self, path)
+    pnt_frame(self).fill_path(p, rule, color)
+}
+
+pub fn painter_t.fill_path_gradient(*self, core.path_t path, core.fill_rule_t rule, core.gradient_shape_t shape, [core.color_stop_t] stops, core.rect_t area) {
+    var p = pnt_path(self, path)
+    pnt_frame(self).fill_path_gradient(p, rule, shape, stops, pnt_rect(self, area))
+}
+
+pub fn painter_t.stroke_path(*self, core.path_t path, core.stroke_style_t style, core.color_t color) {
+    var p = pnt_path(self, path)
+    pnt_frame(self).stroke_path(p, style, color)
+}
+
+fn pnt_path(ptr<painter_t> p, core.path_t path):core.path_t {
+    var out = core.path_t.new()
+    for int i = 0; i < path.cmds.len(); i += 1 {
+        var cmd = path.cmds[i]
+        var op = cmd[0] as int
+        [f32] c = []
+        c.push(cmd[0])
+        if op == 0 || op == 1 {
+            c.push(cmd[1] + p.area.x)
+            c.push(cmd[2] + p.area.y)
+            for int k = 3; k < 7; k += 1 {
+                c.push(cmd[k])
+            }
+        } else if op == 2 {
+            c.push(cmd[1] + p.area.x)
+            c.push(cmd[2] + p.area.y)
+            c.push(cmd[3] + p.area.x)
+            c.push(cmd[4] + p.area.y)
+            c.push(cmd[5])
+            c.push(cmd[6])
+        } else if op == 3 {
+            c.push(cmd[1] + p.area.x)
+            c.push(cmd[2] + p.area.y)
+            c.push(cmd[3] + p.area.x)
+            c.push(cmd[4] + p.area.y)
+            c.push(cmd[5] + p.area.x)
+            c.push(cmd[6] + p.area.y)
+        } else {
+            for int k = 1; k < 7; k += 1 {
+                c.push(cmd[k])
+            }
+        }
+        out.cmds.push(c)
+    }
+    return out
+}
+
+pub fn painter_t.icon(*self, string name, core.rect_t rect, core.color_t color) {
+    draw_icon_basic(pnt_frame(self), name, pnt_rect(self, rect), color)
+}
+
+pub fn painter_t.text(*self, core.font_t font, core.point_t at, string text, core.color_t color) {
+    var a = pnt_pt(self, at)
+    pnt_frame(self).text(font, a, text, color)
+}
+
+pub fn painter_t.measure(self, core.font_t font, string text):f32 {
+    return core.text_measure_width(font, text)
+}
+
+pub fn painter_t.ime(self):ime_t? {
+    return null
+}
+
+pub fn painter_t.ime_caret(*self, core.rect_t rect) {
+    var f = pnt_frame(self)
+    var r = pnt_rect(self, rect)
+    f.text(core.font_t.ui(14.0), core.point_t.new(r.x, r.y), '', self.theme_val.accent)
+}
+
+pub fn painter_t.opaque(*self) {
+    pnt_frame(self).opaque()
+}
+
+// Minimal built-in vector icon drawing used by Painter.icon and widgets.
+pub fn draw_icon_basic(ptr<core.frame_t> frame, string name, core.rect_t rect, core.color_t color) {
+    var cx = rect.x + rect.w * 0.5
+    var cy = rect.y + rect.h * 0.5
+    var w = rect.w
+    var h = rect.h
+    var lw = w * 0.09
+    if lw < 1.0 { lw = 1.0 }
+    if name == 'check' {
+        frame.line(cx - w * 0.25, cy, cx - w * 0.05, cy + h * 0.2, lw, color)
+        frame.line(cx - w * 0.05, cy + h * 0.2, cx + w * 0.28, cy - h * 0.22, lw, color)
+    } else if name == 'plus' {
+        frame.line(cx - w * 0.3, cy, cx + w * 0.3, cy, lw, color)
+        frame.line(cx, cy - h * 0.3, cx, cy + h * 0.3, lw, color)
+    } else if name == 'close' || name == 'x' {
+        frame.line(cx - w * 0.28, cy - h * 0.28, cx + w * 0.28, cy + h * 0.28, lw, color)
+        frame.line(cx + w * 0.28, cy - h * 0.28, cx - w * 0.28, cy + h * 0.28, lw, color)
+    } else if name == 'search' {
+        frame.circle(cx - w * 0.08, cy - h * 0.08, w * 0.22, lw, color)
+        frame.line(cx + w * 0.1, cy + h * 0.1, cx + w * 0.32, cy + h * 0.32, lw, color)
+    } else if name == 'chevron-down' {
+        frame.line(cx - w * 0.25, cy - h * 0.12, cx, cy + h * 0.18, lw, color)
+        frame.line(cx, cy + h * 0.18, cx + w * 0.25, cy - h * 0.12, lw, color)
+    } else if name == 'chevron-right' {
+        frame.line(cx - w * 0.12, cy - h * 0.25, cx + w * 0.18, cy, lw, color)
+        frame.line(cx + w * 0.18, cy, cx - w * 0.12, cy + h * 0.25, lw, color)
+    } else if name == 'chevron-left' {
+        frame.line(cx + w * 0.12, cy - h * 0.25, cx - w * 0.18, cy, lw, color)
+        frame.line(cx - w * 0.18, cy, cx + w * 0.12, cy + h * 0.25, lw, color)
+    } else if name == 'chevron-up' {
+        frame.line(cx - w * 0.25, cy + h * 0.12, cx, cy - h * 0.18, lw, color)
+        frame.line(cx, cy - h * 0.18, cx + w * 0.25, cy + h * 0.12, lw, color)
+    } else if name == 'menu' {
+        frame.line(cx - w * 0.3, cy - h * 0.22, cx + w * 0.3, cy - h * 0.22, lw, color)
+        frame.line(cx - w * 0.3, cy, cx + w * 0.3, cy, lw, color)
+        frame.line(cx - w * 0.3, cy + h * 0.22, cx + w * 0.3, cy + h * 0.22, lw, color)
+    } else if name == 'info' {
+        frame.circle(cx, cy, w * 0.38, lw, color)
+        frame.line(cx, cy - h * 0.12, cx, cy + h * 0.2, lw, color)
+        frame.circle(cx, cy - h * 0.24, lw, 0.0, color)
+    } else if name == 'sun' {
+        frame.circle(cx, cy, w * 0.18, 0.0, color)
+        frame.line(cx, cy - h * 0.35, cx, cy - h * 0.25, lw, color)
+        frame.line(cx, cy + h * 0.25, cx, cy + h * 0.35, lw, color)
+        frame.line(cx - w * 0.35, cy, cx - w * 0.25, cy, lw, color)
+        frame.line(cx + w * 0.25, cy, cx + w * 0.35, cy, lw, color)
+    } else if name == 'moon' {
+        frame.circle(cx, cy, w * 0.26, lw, color)
+        frame.circle(cx + w * 0.12, cy - h * 0.04, w * 0.22, 0.0, color)
+    } else if name == 'trash' {
+        frame.line(cx - w * 0.25, cy - h * 0.25, cx + w * 0.25, cy - h * 0.25, lw, color)
+        frame.line(cx - w * 0.18, cy - h * 0.12, cx - w * 0.12, cy + h * 0.28, lw, color)
+        frame.line(cx + w * 0.18, cy - h * 0.12, cx + w * 0.12, cy + h * 0.28, lw, color)
+        frame.line(cx - w * 0.12, cy + h * 0.28, cx + w * 0.12, cy + h * 0.28, lw, color)
+    } else {
+        // Generic fallback: a small circle with a dot.
+        frame.circle(cx, cy, w * 0.3, lw, color)
+        frame.circle(cx, cy, w * 0.1, 0.0, color)
+    }
+}

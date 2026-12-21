@@ -1,0 +1,226 @@
+mod core
+
+// ---------------------------------------------------------------------------
+// Input, keys, shortcuts, cursor (ports cpui input.rs subset)
+// ---------------------------------------------------------------------------
+
+pub type point_t = struct {
+    f32 x = 0.0
+    f32 y = 0.0
+}
+
+pub fn point_t.new(f32 x, f32 y):point_t {
+    return point_t{x: x, y: y}
+}
+
+pub type cursor_icon_t = enum {
+    ARROW,
+    IBEAM,
+    POINTER,
+    CROSSHAIR,
+    MOVE,
+    GRAB,
+    RESIZE_H,
+    RESIZE_V,
+    RESIZE_NWSE,
+    RESIZE_NESW,
+    NOT_ALLOWED,
+}
+
+pub type mods_t = struct {
+    bool ctrl = false
+    bool shift = false
+    bool alt = false
+    bool command = false
+    bool super_key = false
+}
+
+pub fn mods_t.make_none():mods_t {
+    return mods_t{ctrl: false, shift: false, alt: false, command: false, super_key: false}
+}
+
+pub fn mods_t.with_command():mods_t {
+    return mods_t{command: true}
+}
+
+pub fn mods_t.with_ctrl():mods_t {
+    return mods_t{ctrl: true}
+}
+
+pub fn mods_t.with_shift():mods_t {
+    return mods_t{shift: true}
+}
+
+pub type key_t = enum {
+    NONE,
+    SPACE,
+    TAB,
+    ENTER,
+    ESCAPE,
+    BACKSPACE,
+    DELETE,
+    INSERT,
+    ARROW_LEFT,
+    ARROW_RIGHT,
+    ARROW_UP,
+    ARROW_DOWN,
+    HOME,
+    END,
+    PAGE_UP,
+    PAGE_DOWN,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    UNDO,
+    REDO,
+    COPY,
+    CUT,
+    PASTE,
+    SELECT_ALL,
+    CHARACTER,
+}
+
+pub type key_code_t = struct {
+    key_t key = key_t.NONE
+    string text = ''
+}
+
+pub fn key_code_t.new(key_t key, string text):key_code_t {
+    return key_code_t{key: key, text: text}
+}
+
+pub type shortcut_t = struct {
+    mods_t mods = mods_t{}
+    key_t key = key_t.NONE
+    string character = ''
+}
+
+pub fn shortcut_t.new(mods_t mods, key_t key):shortcut_t {
+    return shortcut_t{mods: mods, key: key, character: ''}
+}
+
+pub fn shortcut_t.command(int ch):shortcut_t {
+    return shortcut_t{mods: mods_t.with_command(), key: key_t.CHARACTER, character: key_char(ch)}
+}
+
+fn key_char(int ch):string {
+    // A single-character string built from an int is awkward in Nax; use literals.
+    if ch == 90 || ch == 122 { return 'z' }
+    if ch == 65 || ch == 97 { return 'a' }
+    if ch == 67 || ch == 99 { return 'c' }
+    if ch == 86 || ch == 118 { return 'v' }
+    if ch == 88 || ch == 120 { return 'x' }
+    return ''
+}
+
+pub fn shortcut_t.ctrl(int ch):shortcut_t {
+    return shortcut_t{mods: mods_t.with_ctrl(), key: key_t.CHARACTER, character: key_char(ch)}
+}
+
+pub fn shortcut_t.shift(int ch):shortcut_t {
+    return shortcut_t{mods: mods_t.with_shift(), key: key_t.CHARACTER, character: key_char(ch)}
+}
+
+// Input is filled by a window backend or by a test before Context::frame.
+pub type input_t = struct {
+    bool has_pointer = false
+    point_t pointer = point_t{}
+    bool pressed = false
+    bool released = false
+    bool down = false
+    bool secondary = false
+    bool middle_pressed = false
+    bool middle_released = false
+    bool middle_down = false
+    bool back = false
+    bool forward = false
+    bool cancel = false
+    f32 scroll = 0.0
+    f32 scroll_x = 0.0
+    bool scroll_notches = false
+    bool scroll_began = false
+    bool scroll_ended = false
+    rect_t scroll_at = rect_t{}
+    f32 pinch = 0.0
+    bool touch_scroll = false
+    bool touch = false
+    [key_code_t] keys = []
+    bool shift = false
+    bool command = false
+    [shortcut_t] shortcuts = []
+    string text = ''
+    string preedit = ''
+    int preedit_cursor = 0
+    [string] dropped = []
+    bool file_hover = false
+    string dropped_text = ''
+    bool text_hover = false
+    bool drag_ended = false
+    string file_dialog = ''
+    bool file_dialog_unavailable = false
+    f64 time = 0.0
+}
+
+pub fn input_t.push_key(*self, key_t key, string text) {
+    self.keys.push(key_code_t.new(key, text))
+}
+
+pub fn input_t.push_shortcut(*self, shortcut_t s) {
+    self.shortcuts.push(s)
+    // Command/Control shortcuts such as Ctrl+Z arrive as editing keys too.
+    if s.key != key_t.CHARACTER {
+        self.keys.push(key_code_t.new(s.key, ''))
+    } else if s.character == 'v' || s.character == 'V' {
+        self.keys.push(key_code_t.new(key_t.PASTE, ''))
+    } else if s.character == 'c' || s.character == 'C' {
+        self.keys.push(key_code_t.new(key_t.COPY, ''))
+    } else if s.character == 'x' || s.character == 'X' {
+        self.keys.push(key_code_t.new(key_t.CUT, ''))
+    } else if s.character == 'a' || s.character == 'A' {
+        self.keys.push(key_code_t.new(key_t.SELECT_ALL, ''))
+    } else if s.character == 'z' || s.character == 'Z' {
+        self.keys.push(key_code_t.new(key_t.UNDO, ''))
+    } else if s.key == key_t.SPACE {
+        self.text = self.text + ' '
+    }
+}
+
+pub fn input_t.has_mod_shift(self):bool {
+    return self.shift
+}
+
+pub fn input_t.key_pressed(self, key_t key):bool {
+    for int i = 0; i < self.keys.len(); i += 1 {
+        if self.keys[i].key == key {
+            return true
+        }
+    }
+    return false
+}
+
+pub fn input_t.shortcut_pressed(self, shortcut_t s):bool {
+    for int i = 0; i < self.shortcuts.len(); i += 1 {
+        var c = self.shortcuts[i]
+        if c.key != s.key {
+            continue
+        }
+        if c.character != '' && s.character != '' && c.character != s.character {
+            continue
+        }
+        if s.mods.command && !c.mods.command { continue }
+        if s.mods.ctrl && !c.mods.ctrl { continue }
+        if s.mods.shift && !c.mods.shift { continue }
+        if s.mods.alt && !c.mods.alt { continue }
+        return true
+    }
+    return false
+}
