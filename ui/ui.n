@@ -2,6 +2,7 @@ mod ui
 
 import fmt
 import cpui.core as core
+import cpui.i18n as i18n
 
 // ---------------------------------------------------------------------------
 // cpui.ui — immediate-mode UI layer (Ui, nodes, Response, Widget interface).
@@ -309,6 +310,15 @@ pub type context_state_t = struct {
     bool maximize_val = false
     bool focus_window_requested = false
     bool drag_window = false
+    bool has_window_pos_request = false
+    f32 window_pos_x = 0.0
+    f32 window_pos_y = 0.0
+    bool has_window_size_request = false
+    f32 window_resize_w = 0.0
+    f32 window_resize_h = 0.0
+    bool close_window_requested = false
+    bool request_close_requested = false
+    bool hide_window_requested = false
     bool request_repaint = false
     int focus_on_open = -1
     string locale = 'en-US'
@@ -394,6 +404,8 @@ pub type context_state_t = struct {
 pub type ui_t = struct {
     ptr<core.input_t>? inp = null
     ptr<context_state_t>? state_p = null
+    ptr<context_t>? ctx_p = null
+    window_t window_v = window_t{}
     core.theme_t theme_val = core.theme_t.light()
     [node_t] nodes = []
     int parent = 0
@@ -412,7 +424,23 @@ pub fn ui_t.theme(self):core.theme_t {
 }
 
 pub fn ui_t.set_theme(*self, core.theme_t t) {
-    self.theme_val = t
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_theme(t)
+        self.theme_val = c.theme_v
+        if !(self.state_p is null) {
+            var st = self.state_p as ptr<context_state_t>
+            st.theme_val = c.theme_v
+            st.repaint_requested = true
+        }
+    } else {
+        self.theme_val = t
+        if !(self.state_p is null) {
+            var st = self.state_p as ptr<context_state_t>
+            st.theme_val = t
+            st.repaint_requested = true
+        }
+    }
 }
 
 pub fn ui_t.with_theme(*self, core.theme_t t):core.theme_t {
@@ -452,6 +480,236 @@ pub fn ui_t.state_ptr(self):ptr<context_state_t> {
 pub fn ui_t.set_title(*self, string title) {
     var st = self.state_p as ptr<context_state_t>
     st.title = title
+}
+
+// --- Shared interface settings and window identity -------------------------
+
+pub fn ui_t.set_themes(*self, core.theme_t light, core.theme_t dark) {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_themes(light, dark)
+        self.theme_val = c.theme_v
+        var st = self.state_p as ptr<context_state_t>
+        st.theme_val = c.theme_v
+        st.repaint_requested = true
+    } else {
+        self.theme_val = light
+        var st = self.state_p as ptr<context_state_t>
+        st.theme_val = light
+        st.repaint_requested = true
+    }
+}
+
+pub fn ui_t.set_appearance(*self, core.appearance_t appearance) {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_appearance(appearance)
+        self.theme_val = c.theme_v
+        var st = self.state_p as ptr<context_state_t>
+        st.theme_val = c.theme_v
+        st.appearance = appearance
+        st.repaint_requested = true
+    } else {
+        var st = self.state_p as ptr<context_state_t>
+        st.appearance = appearance
+        st.repaint_requested = true
+    }
+}
+
+pub fn ui_t.locale(self):core.locale_t {
+    if self.locale_p is null { return core.locale_t.en() }
+    var lp = self.locale_p as ptr<core.locale_t>
+    return *lp
+}
+
+pub fn ui_t.set_locale(*self, core.locale_t locale) {
+    if !(self.locale_p is null) {
+        var lp = self.locale_p as ptr<core.locale_t>
+        *lp = locale
+    }
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_locale(locale)
+    }
+    if !(self.state_p is null) {
+        var st = self.state_p as ptr<context_state_t>
+        st.locale = locale.code()
+        st.repaint_requested = true
+    }
+}
+
+pub fn ui_t.set_language(*self, string tag):bool {
+    if !i18n.set_language(tag) { return false }
+    var lc = i18n.current_locale()
+    if !(lc is null) {
+        self.set_locale(lc as core.locale_t)
+    }
+    if !(self.state_p is null) {
+        var st = self.state_p as ptr<context_state_t>
+        st.repaint_requested = true
+    }
+    return true
+}
+
+pub fn ui_t.appearance(self):core.appearance_t {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        return c.appearance()
+    }
+    if !(self.state_p is null) {
+        var st = self.state_p as ptr<context_state_t>
+        return st.appearance
+    }
+    return core.appearance_t.SYSTEM
+}
+
+pub fn ui_t.system_dark(self):bool {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        return c.system_dark()
+    }
+    return false
+}
+
+pub fn ui_t.set_system_dark(*self, bool dark) {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_system_dark(dark)
+        self.theme_val = c.theme_v
+        var st = self.state_p as ptr<context_state_t>
+        st.theme_val = c.theme_v
+        st.repaint_requested = true
+    }
+}
+
+pub fn ui_t.text_scale(self):core.text_scale_t {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        return c.text_scale()
+    }
+    if !(self.state_p is null) {
+        var st = self.state_p as ptr<context_state_t>
+        return st.text_scale
+    }
+    return core.text_scale_t.system()
+}
+
+pub fn ui_t.set_text_scale(*self, core.text_scale_t scale) {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_text_scale(scale)
+        self.theme_val = c.theme_v
+        var st = self.state_p as ptr<context_state_t>
+        st.theme_val = c.theme_v
+        st.text_scale = scale
+        st.repaint_requested = true
+    } else if !(self.state_p is null) {
+        var st = self.state_p as ptr<context_state_t>
+        st.text_scale = scale
+        st.repaint_requested = true
+    }
+}
+
+pub fn ui_t.set_system_text_scale(*self, f32 scale) {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_system_text_scale(scale)
+        self.theme_val = c.theme_v
+        var st = self.state_p as ptr<context_state_t>
+        st.theme_val = c.theme_v
+        st.repaint_requested = true
+    }
+}
+
+pub fn ui_t.zoom(self):f32 {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        return c.zoom()
+    }
+    if !(self.state_p is null) {
+        var st = self.state_p as ptr<context_state_t>
+        return st.zoom_val
+    }
+    return 1.0
+}
+
+pub fn ui_t.set_zoom(*self, f32 zoom) {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_zoom(zoom)
+        var st = self.state_p as ptr<context_state_t>
+        st.zoom_val = c.zoom()
+        st.repaint_requested = true
+    } else if !(self.state_p is null) {
+        var st = self.state_p as ptr<context_state_t>
+        if zoom > 0.0 { st.zoom_val = zoom }
+        st.repaint_requested = true
+    }
+}
+
+pub fn ui_t.window(self):window_t {
+    return self.window_v
+}
+
+pub fn ui_t.is_window_open(self, window_t window):bool {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        return c.is_window_open(window)
+    }
+    return window.is_main()
+}
+
+pub fn ui_t.open_window(*self, window_t window, options_t options) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.pending_open.push(open_req_t{window: window, options: options})
+}
+
+pub fn ui_t.close_window(*self) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.close_window_requested = true
+}
+
+pub fn ui_t.request_close(*self) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.request_close_requested = true
+}
+
+pub fn ui_t.hide_window(*self) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.hide_window_requested = true
+}
+
+pub fn ui_t.set_window_position(*self, f32 x, f32 y) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.has_window_pos_request = true
+    st.window_pos_x = x
+    st.window_pos_y = y
+}
+
+pub fn ui_t.set_window_size(*self, f32 width, f32 height) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.has_window_size_request = true
+    st.window_resize_w = width
+    st.window_resize_h = height
+}
+
+pub fn ui_t.minimize_window(*self) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.minimize_requested = true
+}
+
+pub fn ui_t.set_window_maximized(*self, bool on) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.maximize_set = true
+    st.maximize_val = on
 }
 
 pub fn ui_t.set_fullscreen(*self, bool on) {

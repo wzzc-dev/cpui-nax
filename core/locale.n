@@ -1,55 +1,447 @@
 mod core
 
+import fmt
+
 // ---------------------------------------------------------------------------
-// Locale (base for Fluent .ftl localization, phase 5 extends with parser).
+// Locale (ports cpui/src/locale.rs): the framework's own text and the base
+// metadata used by Fluent .ftl translations.
+//
+// Fields carry `_v` because Nax fields and methods share one namespace; the
+// accessors below expose CPUI's `Locale::ok`, `Locale::cancel`, ... names.
 // ---------------------------------------------------------------------------
 
 pub type locale_t = struct {
     string code_v = 'en'
     string language_v = 'en'
     bool rtl_v = false
+
+    string ok_v = 'OK'
+    string cancel_v = 'Cancel'
+    string cut_v = 'Cut'
+    string copy_v = 'Copy'
+    string paste_v = 'Paste'
+    string select_all_v = 'Select All'
+    string decrease_v = 'Decrease'
+    string increase_v = 'Increase'
+    string clear_v = 'Clear'
+    string close_v = 'Close'
+    string show_password_v = 'Show password'
+    string hide_password_v = 'Hide password'
+    string search_v = 'Search…'
+    string no_results_v = 'No results'
+    string create_v = 'Create “{text}”'
+    string previous_month_v = 'Previous month'
+    string next_month_v = 'Next month'
+    string am_v = 'AM'
+    string pm_v = 'PM'
+    string hour_v = 'Hour'
+    string minute_v = 'Minute'
+    string day_period_v = 'AM/PM'
+    string pagination_v = 'Pagination'
+    string previous_page_v = 'Previous page'
+    string next_page_v = 'Next page'
+    string page_v = 'Page {page}'
+    string current_page_v = 'Page {page}, current'
+    string breadcrumb_v = 'Breadcrumb'
+    string steps_v = 'Steps'
+    string step_done_v = '{step}, done'
+    string step_failed_v = '{step}, failed'
+    string pick_date_v = 'Pick a date'
+    string pick_date_range_v = 'Pick a date range'
+    string minimum_v = 'Minimum'
+    string maximum_v = 'Maximum'
+    string saturation_brightness_v = 'Saturation and brightness'
+    string hue_v = 'Hue'
+    string opacity_v = 'Opacity'
+    string open_file_v = 'Open File'
+    string open_folder_v = 'Open Folder'
+    string save_file_v = 'Save File'
+    string month_heading_v = '{month} {year}'
+
+    [string] months_v = [
+        'January', 'February', 'March', 'April', 'May', 'June',
+        'July', 'August', 'September', 'October', 'November', 'December',
+    ]
+    [string] weekdays_v = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']
+    bool week_starts_on_sunday_v = true
+    bool twelve_hour_clock_v = true
+    bool day_period_first_v = false
+}
+
+fn locale_ascii_lower(string s):string {
+    var out = ''
+    for int i = 0; i < s.len(); i += 1 {
+        var b = s[i] as int
+        if b >= 65 && b <= 90 {
+            out = out + fmt.sprintf('%c', (b + 32) as u8)
+        } else {
+            out = out + s.slice(i, i + 1)
+        }
+    }
+    return out
+}
+
+fn locale_code_part(string lower, int start, int end):string {
+    var out = ''
+    for int i = start; i < end && i < lower.len(); i += 1 {
+        var b = lower[i] as int
+        if b != 45 && b != 95 {
+            out = out + lower.slice(i, i + 1)
+        }
+    }
+    return out
 }
 
 pub fn locale_t.new(string code):locale_t {
-    var lang = code
-    int sep = -1
-    for int i = 0; i < code.len(); i += 1 {
-        if (code[i] as int) == 45 && sep < 0 {
-            sep = i
-        }
+    var l = locale_t.en()
+    var lower = locale_ascii_lower(code)
+    var dash = -1
+    for int i = 0; i < lower.len(); i += 1 {
+        if (lower[i] as int) == 45 && dash < 0 { dash = i }
     }
-    if sep > 0 {
-        lang = s_sub(code, 0, sep)
+    var lang = lower
+    if dash > 0 {
+        lang = locale_code_part(lower, 0, dash)
+    } else {
+        lang = locale_code_part(lower, 0, lower.len())
     }
-    var rtl = false
-    if lang == 'ar' || lang == 'he' || lang == 'fa' || lang == 'ur' {
-        rtl = true
+    l.code_v = code
+    l.language_v = lang
+    l.rtl_v = lang == 'ar' || lang == 'he' || lang == 'fa' || lang == 'ur'
+    // Built-in framework text follows the language tag.
+    var prefix = locale_code_part(lower, 0, lower.len())
+    if prefix == 'zhcn' || prefix == 'zhhans' || prefix == 'zhsg' || prefix == 'zh' {
+        var z = locale_t.zh_cn()
+        z.code_v = code
+        z.language_v = lang
+        z.rtl_v = l.rtl_v
+        return z
     }
-    return locale_t{code_v: code, language_v: lang, rtl_v: rtl}
+    if prefix == 'zhtw' || prefix == 'zhhant' || prefix == 'zht' || prefix == 'zhhk' {
+        var zt = locale_t.zh_tw()
+        zt.code_v = code
+        zt.language_v = lang
+        zt.rtl_v = l.rtl_v
+        return zt
+    }
+    if prefix == 'ja' || prefix == 'jajp' {
+        var j = locale_t.ja()
+        j.code_v = code
+        j.language_v = lang
+        j.rtl_v = l.rtl_v
+        return j
+    }
+    if prefix == 'ko' || prefix == 'kokr' {
+        var k = locale_t.ko()
+        k.code_v = code
+        k.language_v = lang
+        k.rtl_v = l.rtl_v
+        return k
+    }
+    return l
 }
 
 pub fn locale_t.en():locale_t {
-    return locale_t{code_v: 'en', language_v: 'en', rtl_v: false}
+    var l = locale_t{}
+    l.code_v = 'en'
+    l.language_v = 'en'
+    l.rtl_v = false
+    l.ok_v = 'OK'
+    l.cancel_v = 'Cancel'
+    l.cut_v = 'Cut'
+    l.copy_v = 'Copy'
+    l.paste_v = 'Paste'
+    l.select_all_v = 'Select All'
+    l.decrease_v = 'Decrease'
+    l.increase_v = 'Increase'
+    l.clear_v = 'Clear'
+    l.close_v = 'Close'
+    l.show_password_v = 'Show password'
+    l.hide_password_v = 'Hide password'
+    l.search_v = 'Search…'
+    l.no_results_v = 'No results'
+    l.create_v = 'Create “{text}”'
+    l.previous_month_v = 'Previous month'
+    l.next_month_v = 'Next month'
+    l.am_v = 'AM'
+    l.pm_v = 'PM'
+    l.hour_v = 'Hour'
+    l.minute_v = 'Minute'
+    l.day_period_v = 'AM/PM'
+    l.pagination_v = 'Pagination'
+    l.previous_page_v = 'Previous page'
+    l.next_page_v = 'Next page'
+    l.page_v = 'Page {page}'
+    l.current_page_v = 'Page {page}, current'
+    l.breadcrumb_v = 'Breadcrumb'
+    l.steps_v = 'Steps'
+    l.step_done_v = '{step}, done'
+    l.step_failed_v = '{step}, failed'
+    l.pick_date_v = 'Pick a date'
+    l.pick_date_range_v = 'Pick a date range'
+    l.minimum_v = 'Minimum'
+    l.maximum_v = 'Maximum'
+    l.saturation_brightness_v = 'Saturation and brightness'
+    l.hue_v = 'Hue'
+    l.opacity_v = 'Opacity'
+    l.open_file_v = 'Open File'
+    l.open_folder_v = 'Open Folder'
+    l.save_file_v = 'Save File'
+    l.month_heading_v = '{month} {year}'
+    l.months_v = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+    l.weekdays_v = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']
+    l.week_starts_on_sunday_v = true
+    l.twelve_hour_clock_v = true
+    l.day_period_first_v = false
+    return l
 }
 
 pub fn locale_t.zh_cn():locale_t {
-    return locale_t{code_v: 'zh-CN', language_v: 'zh', rtl_v: false}
+    var l = locale_t.en()
+    l.code_v = 'zh-CN'
+    l.language_v = 'zh'
+    l.ok_v = '确定'
+    l.cancel_v = '取消'
+    l.cut_v = '剪切'
+    l.copy_v = '拷贝'
+    l.paste_v = '粘贴'
+    l.select_all_v = '全选'
+    l.decrease_v = '减少'
+    l.increase_v = '增加'
+    l.clear_v = '清除'
+    l.close_v = '关闭'
+    l.show_password_v = '显示密码'
+    l.hide_password_v = '隐藏密码'
+    l.search_v = '搜索…'
+    l.no_results_v = '没有匹配的选项'
+    l.create_v = '创建“{text}”'
+    l.previous_month_v = '上个月'
+    l.next_month_v = '下个月'
+    l.am_v = '上午'
+    l.pm_v = '下午'
+    l.hour_v = '小时'
+    l.minute_v = '分钟'
+    l.day_period_v = '上午/下午'
+    l.pagination_v = '分页'
+    l.previous_page_v = '上一页'
+    l.next_page_v = '下一页'
+    l.page_v = '第 {page} 页'
+    l.current_page_v = '第 {page} 页，当前页'
+    l.breadcrumb_v = '面包屑导航'
+    l.steps_v = '步骤'
+    l.step_done_v = '{step}，已完成'
+    l.step_failed_v = '{step}，失败'
+    l.pick_date_v = '选择日期'
+    l.pick_date_range_v = '选择日期范围'
+    l.minimum_v = '最小值'
+    l.maximum_v = '最大值'
+    l.saturation_brightness_v = '饱和度和亮度'
+    l.hue_v = '色相'
+    l.opacity_v = '不透明度'
+    l.open_file_v = '打开文件'
+    l.open_folder_v = '打开文件夹'
+    l.save_file_v = '保存文件'
+    l.month_heading_v = '{year}年{month}'
+    l.months_v = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月']
+    l.weekdays_v = ['一', '二', '三', '四', '五', '六', '日']
+    l.week_starts_on_sunday_v = false
+    l.twelve_hour_clock_v = false
+    l.day_period_first_v = true
+    return l
 }
 
-pub fn locale_t.code(self):string {
-    return self.code_v
+pub fn locale_t.zh_tw():locale_t {
+    var l = locale_t.zh_cn()
+    l.code_v = 'zh-TW'
+    l.language_v = 'zh'
+    l.ok_v = '確定'
+    l.cancel_v = '取消'
+    l.copy_v = '複製'
+    l.paste_v = '貼上'
+    l.select_all_v = '全選'
+    l.close_v = '關閉'
+    l.search_v = '搜尋…'
+    l.no_results_v = '沒有符合的選項'
+    l.previous_month_v = '上個月'
+    l.next_month_v = '下個月'
+    l.previous_page_v = '上一頁'
+    l.next_page_v = '下一頁'
+    l.page_v = '第 {page} 頁'
+    l.current_page_v = '第 {page} 頁，目前頁'
+    l.open_file_v = '開啟檔案'
+    l.open_folder_v = '開啟資料夾'
+    l.save_file_v = '儲存檔案'
+    l.month_heading_v = '{year}年{month}'
+    l.months_v = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月']
+    l.weekdays_v = ['一', '二', '三', '四', '五', '六', '日']
+    l.week_starts_on_sunday_v = false
+    l.twelve_hour_clock_v = false
+    l.day_period_first_v = true
+    return l
 }
 
-pub fn locale_t.language(self):string {
-    return self.language_v
+pub fn locale_t.ja():locale_t {
+    var l = locale_t.en()
+    l.code_v = 'ja'
+    l.language_v = 'ja'
+    l.ok_v = 'OK'
+    l.cancel_v = 'キャンセル'
+    l.cut_v = '切り取り'
+    l.copy_v = 'コピー'
+    l.paste_v = '貼り付け'
+    l.select_all_v = 'すべて選択'
+    l.close_v = '閉じる'
+    l.search_v = '検索…'
+    l.no_results_v = '一致する項目はありません'
+    l.previous_page_v = '前のページ'
+    l.next_page_v = '次のページ'
+    l.page_v = '{page} ページ'
+    l.current_page_v = '{page} ページ（現在）'
+    l.month_heading_v = '{year}年{month}'
+    l.months_v = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月']
+    l.weekdays_v = ['月', '火', '水', '木', '金', '土', '日']
+    l.week_starts_on_sunday_v = false
+    l.twelve_hour_clock_v = false
+    l.day_period_first_v = true
+    return l
 }
 
-pub fn locale_t.is_rtl(self):bool {
-    return self.rtl_v
+pub fn locale_t.ko():locale_t {
+    var l = locale_t.en()
+    l.code_v = 'ko'
+    l.language_v = 'ko'
+    l.ok_v = '확인'
+    l.cancel_v = '취소'
+    l.cut_v = '잘라내기'
+    l.copy_v = '복사'
+    l.paste_v = '붙여넣기'
+    l.select_all_v = '모두 선택'
+    l.close_v = '닫기'
+    l.search_v = '검색…'
+    l.no_results_v = '일치하는 항목이 없습니다'
+    l.previous_page_v = '이전 페이지'
+    l.next_page_v = '다음 페이지'
+    l.page_v = '{page} 페이지'
+    l.current_page_v = '{page} 페이지, 현재'
+    l.month_heading_v = '{year}년 {month}'
+    l.months_v = ['1월', '2월', '3월', '4월', '5월', '6월', '7월', '8월', '9월', '10월', '11월', '12월']
+    l.weekdays_v = ['월', '화', '수', '목', '금', '토', '일']
+    l.week_starts_on_sunday_v = false
+    l.twelve_hour_clock_v = false
+    l.day_period_first_v = true
+    return l
 }
 
-// Built-in message lookup. Phase 1 fallback returns the id; phase 5 replaces
-// this with a Fluent .ftl message table.
+pub fn locale_t.for_language(string tag):locale_t? {
+    var lower = locale_ascii_lower(tag)
+    var prefix = locale_code_part(lower, 0, lower.len())
+    if prefix == 'en' || prefix == 'enus' || prefix == 'engb' { return locale_t.en() }
+    if prefix == 'zhcn' || prefix == 'zhhans' || prefix == 'zhsg' || prefix == 'zh' { return locale_t.zh_cn() }
+    if prefix == 'zhtw' || prefix == 'zhhant' || prefix == 'zht' || prefix == 'zhhk' { return locale_t.zh_tw() }
+    if prefix == 'ja' || prefix == 'jajp' { return locale_t.ja() }
+    if prefix == 'ko' || prefix == 'kokr' { return locale_t.ko() }
+    return null
+}
+
+pub fn locale_t.system():locale_t {
+    return locale_t.en()
+}
+
+pub fn locale_t.code(self):string { return self.code_v }
+pub fn locale_t.language(self):string { return self.language_v }
+pub fn locale_t.is_rtl(self):bool { return self.rtl_v }
+
+pub fn locale_t.ok(self):string { return self.ok_v }
+pub fn locale_t.cancel(self):string { return self.cancel_v }
+pub fn locale_t.cut(self):string { return self.cut_v }
+pub fn locale_t.copy(self):string { return self.copy_v }
+pub fn locale_t.paste(self):string { return self.paste_v }
+pub fn locale_t.select_all(self):string { return self.select_all_v }
+pub fn locale_t.decrease(self):string { return self.decrease_v }
+pub fn locale_t.increase(self):string { return self.increase_v }
+pub fn locale_t.clear(self):string { return self.clear_v }
+pub fn locale_t.close(self):string { return self.close_v }
+pub fn locale_t.show_password(self):string { return self.show_password_v }
+pub fn locale_t.hide_password(self):string { return self.hide_password_v }
+pub fn locale_t.search(self):string { return self.search_v }
+pub fn locale_t.no_results(self):string { return self.no_results_v }
+pub fn locale_t.create(self):string { return self.create_v }
+pub fn locale_t.previous_month(self):string { return self.previous_month_v }
+pub fn locale_t.next_month(self):string { return self.next_month_v }
+pub fn locale_t.am(self):string { return self.am_v }
+pub fn locale_t.pm(self):string { return self.pm_v }
+pub fn locale_t.hour(self):string { return self.hour_v }
+pub fn locale_t.minute(self):string { return self.minute_v }
+pub fn locale_t.day_period(self):string { return self.day_period_v }
+pub fn locale_t.pagination(self):string { return self.pagination_v }
+pub fn locale_t.previous_page(self):string { return self.previous_page_v }
+pub fn locale_t.next_page(self):string { return self.next_page_v }
+pub fn locale_t.page(self):string { return self.page_v }
+pub fn locale_t.current_page(self):string { return self.current_page_v }
+pub fn locale_t.breadcrumb(self):string { return self.breadcrumb_v }
+pub fn locale_t.steps(self):string { return self.steps_v }
+pub fn locale_t.step_done(self):string { return self.step_done_v }
+pub fn locale_t.step_failed(self):string { return self.step_failed_v }
+pub fn locale_t.pick_date(self):string { return self.pick_date_v }
+pub fn locale_t.pick_date_range(self):string { return self.pick_date_range_v }
+pub fn locale_t.minimum(self):string { return self.minimum_v }
+pub fn locale_t.maximum(self):string { return self.maximum_v }
+pub fn locale_t.saturation_brightness(self):string { return self.saturation_brightness_v }
+pub fn locale_t.hue(self):string { return self.hue_v }
+pub fn locale_t.opacity(self):string { return self.opacity_v }
+pub fn locale_t.open_file(self):string { return self.open_file_v }
+pub fn locale_t.open_folder(self):string { return self.open_folder_v }
+pub fn locale_t.save_file(self):string { return self.save_file_v }
+pub fn locale_t.month_heading(self):string { return self.month_heading_v }
+pub fn locale_t.months(self):[string] { return self.months_v }
+pub fn locale_t.weekdays(self):[string] { return self.weekdays_v }
+pub fn locale_t.week_starts_on_sunday(self):bool { return self.week_starts_on_sunday_v }
+pub fn locale_t.twelve_hour_clock(self):bool { return self.twelve_hour_clock_v }
+pub fn locale_t.day_period_first(self):bool { return self.day_period_first_v }
+
+// Message-style lookup for framework text ids (also used by widgets).
 pub fn locale_t.text(self, string id):string {
+    if id == 'ok' { return self.ok_v }
+    if id == 'cancel' { return self.cancel_v }
+    if id == 'cut' { return self.cut_v }
+    if id == 'copy' { return self.copy_v }
+    if id == 'paste' { return self.paste_v }
+    if id == 'select_all' || id == 'select-all' { return self.select_all_v }
+    if id == 'decrease' { return self.decrease_v }
+    if id == 'increase' { return self.increase_v }
+    if id == 'clear' { return self.clear_v }
+    if id == 'close' { return self.close_v }
+    if id == 'show_password' { return self.show_password_v }
+    if id == 'hide_password' { return self.hide_password_v }
+    if id == 'search' { return self.search_v }
+    if id == 'no_results' { return self.no_results_v }
+    if id == 'create' { return self.create_v }
+    if id == 'previous_month' { return self.previous_month_v }
+    if id == 'next_month' { return self.next_month_v }
+    if id == 'am' { return self.am_v }
+    if id == 'pm' { return self.pm_v }
+    if id == 'hour' { return self.hour_v }
+    if id == 'minute' { return self.minute_v }
+    if id == 'day_period' { return self.day_period_v }
+    if id == 'pagination' { return self.pagination_v }
+    if id == 'previous_page' { return self.previous_page_v }
+    if id == 'next_page' { return self.next_page_v }
+    if id == 'page' { return self.page_v }
+    if id == 'current_page' { return self.current_page_v }
+    if id == 'breadcrumb' { return self.breadcrumb_v }
+    if id == 'steps' { return self.steps_v }
+    if id == 'step_done' { return self.step_done_v }
+    if id == 'step_failed' { return self.step_failed_v }
+    if id == 'pick_date' { return self.pick_date_v }
+    if id == 'pick_date_range' { return self.pick_date_range_v }
+    if id == 'minimum' { return self.minimum_v }
+    if id == 'maximum' { return self.maximum_v }
+    if id == 'saturation_brightness' { return self.saturation_brightness_v }
+    if id == 'hue' { return self.hue_v }
+    if id == 'opacity' { return self.opacity_v }
+    if id == 'open_file' { return self.open_file_v }
+    if id == 'open_folder' { return self.open_folder_v }
+    if id == 'save_file' { return self.save_file_v }
+    if id == 'month_heading' { return self.month_heading_v }
     return id
 }

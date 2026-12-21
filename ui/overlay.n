@@ -1119,7 +1119,14 @@ pub type alert_dialog_t = struct {
 fn alert_ui(alert_dialog_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
 
 pub fn ui_t.alert_dialog(*self, string key, string title):alert_dialog_t {
-    return alert_dialog_t{ui_p: self, key: key, title_v: title}
+    var lc = self.locale()
+    var d = alert_dialog_t{}
+    d.ui_p = self
+    d.key = key
+    d.title_v = title
+    d.cancel_label_v = lc.cancel()
+    d.confirm_label_v = lc.ok()
+    return d
 }
 
 pub fn alert_dialog_t.description(self, string text):alert_dialog_t {
