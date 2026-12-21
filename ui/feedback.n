@@ -1,0 +1,923 @@
+mod ui
+
+import fmt
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// Feedback and identity components: Badge, Alert, Kbd, Spinner (basic),
+// Empty, Avatar/AvatarGroup, Breadcrumb, Steps, Pagination, Icon.
+// ---------------------------------------------------------------------------
+
+fn fb_tone_color(core.theme_t t, int tone):core.color_t {
+    if tone == 1 { return t.accent }
+    if tone == 2 { return t.success }
+    if tone == 3 { return t.warning }
+    if tone == 4 { return t.danger }
+    return t.muted_foreground
+}
+
+fn fb_tone_bg(core.theme_t t, int tone):core.color_t {
+    if tone == 0 { return t.muted }
+    return t.tint(fb_tone_color(t, tone), 0.14)
+}
+
+fn fb_tone_fg(core.theme_t t, int tone):core.color_t {
+    if tone == 0 { return t.foreground }
+    if t.is_dark() { return t.foreground }
+    return fb_tone_color(t, tone)
+}
+
+fn fb_tone_icon(int tone):string {
+    if tone == 2 { return 'check' }
+    if tone == 3 { return 'info' }
+    if tone == 4 { return 'close' }
+    return 'info'
+}
+
+fn fb_add_text_child(ptr<ui_t> u, int parent_idx, string text, bool muted, bool small, core.color_t col):int {
+    var nd = node_t{}
+    nd.kind = node_kind_t.TEXT
+    nd.text = text
+    nd.muted_v = muted
+    if small { nd.text_size_v = -2.0 }
+    nd.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit())
+    if col.a > 0 { nd.style = nd.style.text_color(col) }
+    return ui_add_child_at(u, parent_idx, nd)
+}
+
+fn fb_add_close_button(ptr<ui_t> u, int parent_idx):int {
+    var nd = node_t{}
+    nd.kind = node_kind_t.BUTTON
+    nd.text = ''
+    nd.interactive_v = true
+    nd.focusable_v = true
+    nd.icon_name = 'close'
+    nd.icon_only_v = true
+    nd.small_v = true
+    nd.button_variant_v = 3
+    nd.style = core.style_t.row().absolute().right(6.0).top(6.0).w(22.0).h(22.0).rounded(11.0)
+    return ui_add_child_at(u, parent_idx, nd)
+}
+
+// --- Badge ------------------------------------------------------------------
+
+pub type badge_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    int text_idx = -1
+    int icon_idx = -1
+    int close_idx = -1
+    int tone_v = 0
+    bool closable_v = false
+}
+
+fn bd_ui(badge_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+fn badge_apply(badge_t b) {
+    var u = bd_ui(b)
+    var t = u.theme_val
+    var node = u.nodes[b.idx]
+    node.tone_v = b.tone_v
+    node.style = node.style.bg(fb_tone_bg(t, b.tone_v))
+    u.nodes[b.idx] = node
+    if b.text_idx >= 0 && b.text_idx < u.nodes.len() {
+        var tn = u.nodes[b.text_idx]
+        tn.style = tn.style.text_color(fb_tone_fg(t, b.tone_v))
+        u.nodes[b.text_idx] = tn
+    }
+    if b.icon_idx >= 0 && b.icon_idx < u.nodes.len() {
+        var ic = u.nodes[b.icon_idx]
+        ic.style = ic.style.text_color(fb_tone_fg(t, b.tone_v))
+        u.nodes[b.icon_idx] = ic
+    }
+}
+
+pub fn ui_t.badge(*self, string text):badge_t {
+    var t = self.theme_val
+    var nd = node_t{}
+    nd.kind = node_kind_t.BOX
+    nd.style = core.style_t.row().px(8.0).py(2.0).gap(4.0).rounded(9999.0).bg(t.muted)
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    self.nodes[idx].style = nd.style
+    var ti = fb_add_text_child(self, idx, text, false, true, t.foreground)
+    return badge_t{ui_p: self, idx: idx, text_idx: ti, tone_v: 0, closable_v: false}
+}
+
+pub fn badge_t.tone(self, int tone):badge_t {
+    var out = self
+    out.tone_v = tone
+    badge_apply(out)
+    return out
+}
+
+pub fn badge_t.primary(self):badge_t { return self.tone(1) }
+pub fn badge_t.success(self):badge_t { return self.tone(2) }
+pub fn badge_t.warning(self):badge_t { return self.tone(3) }
+pub fn badge_t.danger(self):badge_t { return self.tone(4) }
+
+pub fn badge_t.icon(self, string name):badge_t {
+    var out = self
+    var u = bd_ui(out)
+    var nd = node_t{}
+    nd.kind = node_kind_t.ICON
+    nd.icon_name = name
+    nd.icon_size_v = 12.0
+    nd.style = core.style_t.row().text_color(fb_tone_fg(u.theme_val, out.tone_v))
+    var iidx = ui_add_child_at(u, out.idx, nd)
+    ui_move_child_front(u, out.idx, iidx)
+    out.icon_idx = iidx
+    return out
+}
+
+pub fn badge_t.closable(self):badge_t {
+    var out = self
+    var u = bd_ui(out)
+    if out.close_idx < 0 {
+        var cidx = fb_add_close_button(u, out.idx)
+        u.nodes[cidx].style = core.style_t.row().w(18.0).h(18.0).rounded(9.0)
+        out.close_idx = cidx
+        out.closable_v = true
+    }
+    return out
+}
+
+pub fn badge_t.closed(self):bool {
+    var u = bd_ui(self)
+    var ch = u.nodes[self.idx].children
+    for int i = 0; i < ch.len(); i += 1 {
+        if u.nodes[ch[i]].kind == node_kind_t.BUTTON {
+            var r = ui_node_response(u, ch[i])
+            if r.clicked() || r.closed() { return true }
+        }
+    }
+    return false
+}
+
+pub fn badge_t.response(self):response_t {
+    var u = bd_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+// --- Alert ------------------------------------------------------------------
+
+pub type alert_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    int content_idx = -1
+    int body_idx = -1
+    int title_idx = -1
+    int icon_idx = -1
+    int close_idx = -1
+    int tone_v = 0
+    bool closable_v = false
+}
+
+fn al_ui(alert_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+fn alert_apply(alert_t a) {
+    var u = al_ui(a)
+    var t = u.theme_val
+    var node = u.nodes[a.idx]
+    node.tone_v = a.tone_v
+    node.style = node.style.bg(fb_tone_bg(t, a.tone_v))
+    u.nodes[a.idx] = node
+    if a.icon_idx >= 0 {
+        var ic = u.nodes[a.icon_idx]
+        ic.style = ic.style.text_color(fb_tone_color(t, a.tone_v))
+        u.nodes[a.icon_idx] = ic
+    }
+}
+
+pub fn ui_t.alert(*self, string text):alert_t {
+    var t = self.theme_val
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    self.nodes[idx].style = core.style_t.row().w_fill().p(12.0).gap(10.0).rounded(t.radius).bg(t.muted)
+    // icon on the left
+    var ic = node_t{}
+    ic.kind = node_kind_t.ICON
+    ic.icon_name = 'info'
+    ic.icon_size_v = 18.0
+    ic.style = core.style_t.row().text_color(fb_tone_color(t, 0))
+    var iidx = ui_add_child_at(self, idx, ic)
+    // content column
+    var cn = node_t{}
+    cn.kind = node_kind_t.BOX
+    cn.style = core.style_t.column().w_fill().gap(4.0)
+    var cidx = ui_add_child_at(self, idx, cn)
+    var bidx = fb_add_text_child(self, cidx, text, false, false, t.foreground)
+    self.nodes[bidx].style = self.nodes[bidx].style.w_fill()
+    return alert_t{ui_p: self, idx: idx, content_idx: cidx, body_idx: bidx, icon_idx: iidx, tone_v: 0}
+}
+
+pub fn alert_t.tone(self, int tone):alert_t {
+    var out = self
+    out.tone_v = tone
+    var u = al_ui(out)
+    u.nodes[out.icon_idx].icon_name = fb_tone_icon(tone)
+    alert_apply(out)
+    return out
+}
+
+pub fn alert_t.primary(self):alert_t { return self.tone(1) }
+pub fn alert_t.success(self):alert_t { return self.tone(2) }
+pub fn alert_t.warning(self):alert_t { return self.tone(3) }
+pub fn alert_t.danger(self):alert_t { return self.tone(4) }
+
+pub fn alert_t.icon(self, string name):alert_t {
+    var out = self
+    var u = al_ui(out)
+    u.nodes[out.icon_idx].icon_name = name
+    return out
+}
+
+pub fn alert_t.title(self, string text):alert_t {
+    var out = self
+    var u = al_ui(out)
+    if out.title_idx < 0 {
+        var ti = fb_add_text_child(u, out.content_idx, text, false, false, u.theme_val.foreground)
+        u.nodes[ti].weight_v = core.font_weight_t.SEMIBOLD
+        ui_move_child_front(u, out.content_idx, ti)
+        out.title_idx = ti
+    }
+    return out
+}
+
+pub fn alert_t.closable(self):alert_t {
+    var out = self
+    var u = al_ui(out)
+    if out.close_idx < 0 {
+        var ci = fb_add_close_button(u, out.idx)
+        out.close_idx = ci
+        out.closable_v = true
+    }
+    return out
+}
+
+pub fn alert_t.closed(self):bool {
+    var u = al_ui(self)
+    var ch = u.nodes[self.idx].children
+    for int i = 0; i < ch.len(); i += 1 {
+        if u.nodes[ch[i]].kind == node_kind_t.BUTTON {
+            var r = ui_node_response(u, ch[i])
+            if r.clicked() || r.closed() { return true }
+        }
+    }
+    return false
+}
+
+pub fn alert_t.response(self):response_t {
+    var u = al_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+// --- Kbd --------------------------------------------------------------------
+
+pub type kbd_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub fn ui_t.kbd(*self, string key):kbd_t {
+    var t = self.theme_val
+    var cap = t.font_size_sm + 8.0
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    self.nodes[idx].style = core.style_t.row().h(cap).min_w(cap).px(5.0).center().bg(t.muted).rounded(t.radius_sm)
+    var tn = node_t{}
+    tn.kind = node_kind_t.TEXT
+    tn.text = key
+    tn.text_size_v = -2.0
+    tn.weight_v = core.font_weight_t.MEDIUM
+    tn.align_v = core.text_align_t.CENTER
+    tn.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit()).text_color(t.muted_foreground)
+    ui_add_child_at(self, idx, tn)
+    return kbd_t{ui_p: self, idx: idx}
+}
+
+pub fn kbd_t.response(self):response_t {
+    var u = self.ui_p as ptr<ui_t>
+    return ui_node_response(u, self.idx)
+}
+
+// --- Avatar -----------------------------------------------------------------
+
+fn av_char_len(string s, int start):int {
+    var c = s[start] as int
+    if c < 0x80 { return 1 }
+    if c < 0xE0 { return 2 }
+    if c < 0xF0 { return 3 }
+    return 4
+}
+
+fn av_char_at(string s, int start):string {
+    var len = av_char_len(s, start)
+    var end = start + len
+    if end > s.len() { end = s.len() }
+    return core.s_sub(s, start, end)
+}
+
+fn av_upper_char(string s, int start):string {
+    var c = s[start] as int
+    if c >= 97 && c <= 122 {
+        var upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+        var pos = c - 97
+        return core.s_sub(upper, pos, pos + 1)
+    }
+    return av_char_at(s, start)
+}
+
+pub fn avatar_initials(string name):string {
+    var len = name.len()
+    if len == 0 { return '?' }
+    [int] word_starts = []
+    var at_start = true
+    var i = 0
+    for i < len {
+        var c = name[i] as int
+        if c == 32 || c == 9 {
+            at_start = true
+            i += 1
+            continue
+        }
+        if !at_start && c >= 0x80 && c < 0xC0 {
+            i += 1
+            continue
+        }
+        if at_start {
+            word_starts.push(i)
+            at_start = false
+        }
+        i += 1
+    }
+    if word_starts.len() >= 2 {
+        var a = av_upper_char(name, word_starts[0])
+        var b = av_upper_char(name, word_starts[1])
+        return a + b
+    }
+    var first_c = name[0] as int
+    if first_c >= 0x80 {
+        [int] starts = []
+        var j = 0
+        for j < len {
+            var cj = name[j] as int
+            if !(cj >= 0x80 && cj < 0xC0) { starts.push(j) }
+            j += 1
+        }
+        if starts.len() >= 2 {
+            var s0 = starts[starts.len() - 2]
+            return core.s_sub(name, s0, len)
+        }
+        return name
+    }
+    return av_upper_char(name, 0)
+}
+
+pub type avatar_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    int text_idx = -1
+}
+
+fn av_ui(avatar_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+fn avatar_set_size(avatar_t a, f32 size) {
+    var u = av_ui(a)
+    var t = u.theme_val
+    var nd = u.nodes[a.idx]
+    nd.style = nd.style.w(size).h(size).rounded(9999.0)
+    u.nodes[a.idx] = nd
+    var tn = u.nodes[a.text_idx]
+    tn.style = tn.style.h_sizing(core.sizing_t.fit()).w_sizing(core.sizing_t.fit())
+    if size <= t.control_height_sm + 2.0 { tn.text_size_v = -2.0 }
+    u.nodes[a.text_idx] = tn
+}
+
+pub fn ui_t.avatar(*self, string name):avatar_t {
+    var t = self.theme_val
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    self.nodes[idx].style = core.style_t.row().w(t.control_height).h(t.control_height).rounded(9999.0).bg(t.muted).justify_center().items_center()
+    var tn = node_t{}
+    tn.kind = node_kind_t.TEXT
+    tn.text = avatar_initials(name)
+    tn.weight_v = core.font_weight_t.MEDIUM
+    tn.label = name
+    tn.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit()).text_color(t.muted_foreground)
+    var tidx = ui_add_child_at(self, idx, tn)
+    return avatar_t{ui_p: self, idx: idx, text_idx: tidx}
+}
+
+pub fn avatar_t.small(self):avatar_t {
+    var out = self
+    var u = av_ui(out)
+    avatar_set_size(out, u.theme_val.control_height_sm)
+    return out
+}
+
+pub fn avatar_t.large(self):avatar_t {
+    var out = self
+    var u = av_ui(out)
+    avatar_set_size(out, u.theme_val.control_height_lg)
+    return out
+}
+
+pub fn avatar_t.size(self, f32 size):avatar_t {
+    var out = self
+    avatar_set_size(out, size)
+    return out
+}
+
+pub fn avatar_t.bg(self, core.color_t color):avatar_t {
+    var out = self
+    var u = av_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.bg(color)
+    return out
+}
+
+pub fn avatar_t.bg_gradient(self, core.gradient_t grad):avatar_t {
+    var out = self
+    var u = av_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.bg_gradient(grad)
+    return out
+}
+
+pub fn avatar_t.text_color(self, core.color_t color):avatar_t {
+    var out = self
+    var u = av_ui(out)
+    u.nodes[out.text_idx].style = u.nodes[out.text_idx].style.text_color(color)
+    return out
+}
+
+pub fn avatar_t.response(self):response_t {
+    var u = av_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub type avatar_group_t = struct {
+    ptr<ui_t>? ui_p = null
+    int max_v = -1
+}
+
+pub fn ui_t.avatar_group(*self):avatar_group_t {
+    return avatar_group_t{ui_p: self, max_v: -1}
+}
+
+pub fn avatar_group_t.max(self, int max_v):avatar_group_t {
+    var out = self
+    out.max_v = max_v
+    return out
+}
+
+pub fn avatar_group_t.children(self, fn(ptr<ui_t>):void cb):void {
+    var u = self.ui_p as ptr<ui_t>
+    var idx = ui_add_common_node(u, node_kind_t.BOX)
+    u.nodes[idx].style = core.style_t.row().gap(0.0)
+    var prev = u.parent
+    u.parent = idx
+    cb(u)
+    u.parent = prev
+    var ch = u.nodes[idx].children
+    var avatar_count = 0
+    var first_size = 0.0 as f32
+    for int i = 0; i < ch.len(); i += 1 {
+        var cn = u.nodes[ch[i]]
+        if cn.kind == node_kind_t.BOX {
+            avatar_count += 1
+            if first_size == 0.0 && cn.style.sizing_h.kind == core.SIZING_FIXED {
+                first_size = cn.style.sizing_h.value
+            }
+        }
+    }
+    if avatar_count > 1 && first_size > 0.0 {
+        var overlap = first_size * 0.25
+        u.nodes[idx].style = u.nodes[idx].style.gap(-overlap)
+    }
+}
+
+// --- Breadcrumb -------------------------------------------------------------
+
+pub type breadcrumb_item_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    bool is_current = false
+}
+
+pub fn breadcrumb_item_t.icon(self, string name):breadcrumb_item_t {
+    var u = self.ui_p as ptr<ui_t>
+    u.nodes[self.idx].icon_name = name
+    return self
+}
+
+pub fn breadcrumb_item_t.clicked(self):bool {
+    var u = self.ui_p as ptr<ui_t>
+    var r = ui_node_response(u, self.idx)
+    return r.clicked()
+}
+
+pub fn breadcrumb_item_t.response(self):response_t {
+    var u = self.ui_p as ptr<ui_t>
+    return ui_node_response(u, self.idx)
+}
+
+pub type breadcrumb_ui_t = struct {
+    ptr<ui_t>? ui_p = null
+    int parent_idx = -1
+    int count = 0
+}
+
+fn bc_add_between(ptr<ui_t> u, int parent_idx, int count) {
+    if count > 0 {
+        var sep = node_t{}
+        sep.kind = node_kind_t.TEXT
+        sep.text = '>'
+        sep.muted_v = true
+        sep.text_size_v = -2.0
+        sep.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit())
+        ui_add_child_at(u, parent_idx, sep)
+    }
+}
+
+pub fn breadcrumb_ui_t.item(*self, string text):breadcrumb_item_t {
+    var u = self.ui_p as ptr<ui_t>
+    bc_add_between(u, self.parent_idx, self.count)
+    self.count = self.count + 1
+    var nd = node_t{}
+    nd.kind = node_kind_t.BUTTON
+    nd.text = text
+    nd.button_variant_v = 5
+    nd.small_v = true
+    nd.interactive_v = true
+    nd.focusable_v = true
+    nd.style = core.style_t.row()
+    var idx = ui_add_child_at(u, self.parent_idx, nd)
+    return breadcrumb_item_t{ui_p: u, idx: idx, is_current: false}
+}
+
+pub fn breadcrumb_ui_t.current(*self, string text):breadcrumb_item_t {
+    var u = self.ui_p as ptr<ui_t>
+    bc_add_between(u, self.parent_idx, self.count)
+    self.count = self.count + 1
+    var nd = node_t{}
+    nd.kind = node_kind_t.TEXT
+    nd.text = text
+    nd.weight_v = core.font_weight_t.MEDIUM
+    nd.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit())
+    var idx = ui_add_child_at(u, self.parent_idx, nd)
+    return breadcrumb_item_t{ui_p: u, idx: idx, is_current: true}
+}
+
+pub type breadcrumb_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub fn ui_t.breadcrumb(*self):breadcrumb_t {
+    return breadcrumb_t{ui_p: self, idx: -1}
+}
+
+pub fn breadcrumb_t.children(self, fn(ptr<breadcrumb_ui_t>):void cb):void {
+    var u = self.ui_p as ptr<ui_t>
+    var idx = ui_add_common_node(u, node_kind_t.BOX)
+    u.nodes[idx].style = core.style_t.row().gap(6.0).items_center()
+    var bui = breadcrumb_ui_t{ui_p: u, parent_idx: idx, count: 0}
+    cb(&bui)
+}
+
+// --- Steps ------------------------------------------------------------------
+
+pub type step_item_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    int state = 0
+}
+
+pub fn step_item_t.description(self, string text):step_item_t {
+    var out = self
+    var u = out.ui_p as ptr<ui_t>
+    u.nodes[out.idx].description_v = text
+    return out
+}
+
+pub fn step_item_t.icon(self, string name):step_item_t {
+    var out = self
+    var u = out.ui_p as ptr<ui_t>
+    u.nodes[out.idx].icon_name = name
+    return out
+}
+
+pub fn step_item_t.failed(self, bool on):step_item_t {
+    var out = self
+    var u = out.ui_p as ptr<ui_t>
+    if on {
+        u.nodes[out.idx].tone_v = 4
+        out.state = 4
+    }
+    return out
+}
+
+pub fn step_item_t.response(self):response_t {
+    var u = self.ui_p as ptr<ui_t>
+    return ui_node_response(u, self.idx)
+}
+
+pub type steps_ui_t = struct {
+    ptr<ui_t>? ui_p = null
+    int current = 0
+    bool vertical_v = false
+    int parent_idx = -1
+    int count = 0
+}
+
+fn steps_state(int index, int current):int {
+    if index < current { return 2 }
+    if index == current { return 1 }
+    return 0
+}
+
+pub fn steps_ui_t.item(*self, string text):step_item_t {
+    var u = self.ui_p as ptr<ui_t>
+    var index = self.count
+    self.count = self.count + 1
+    if !self.vertical_v && index > 0 {
+        var spacing = u.theme_val.spacing
+        var slot_nd = node_t{}
+        slot_nd.kind = node_kind_t.BOX
+        slot_nd.style = core.style_t.row().w_fill().min_w(spacing * 2.0).h(24.0).items_center()
+        var slot_idx = ui_add_child_at(u, self.parent_idx, slot_nd)
+        var rule_nd = node_t{}
+        rule_nd.kind = node_kind_t.BOX
+        rule_nd.style = core.style_t.row().w_fill().h(1.0).bg(u.theme_val.border)
+        ui_add_child_at(u, slot_idx, rule_nd)
+    }
+    var nd = node_t{}
+    nd.kind = node_kind_t.STEP
+    nd.text = text
+    nd.item_idx_v = index
+    nd.tone_v = steps_state(index, self.current)
+    nd.description_v = ''
+    nd.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit())
+    var sidx = ui_add_child_at(u, self.parent_idx, nd)
+    return step_item_t{ui_p: u, idx: sidx, state: nd.tone_v}
+}
+
+pub type steps_t = struct {
+    ptr<ui_t>? ui_p = null
+    int current = 0
+    bool vertical_v = false
+    int idx = -1
+}
+
+pub fn ui_t.steps(*self, int current):steps_t {
+    var t = steps_t{ui_p: self, current: current, vertical_v: false, idx: -1}
+    // Build container now; callers use .vertical() before .children().
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    t.idx = idx
+    self.nodes[idx].style = core.style_t.row().w_fill().gap(0.0).items_center()
+    return t
+}
+
+pub fn steps_t.vertical(self):steps_t {
+    var out = self
+    out.vertical_v = true
+    var u = out.ui_p as ptr<ui_t>
+    u.nodes[out.idx].style = core.style_t.column().w_fill().gap(8.0)
+    return out
+}
+
+pub fn steps_t.children(self, fn(ptr<steps_ui_t>):void cb):void {
+    var u = self.ui_p as ptr<ui_t>
+    if self.vertical_v {
+        u.nodes[self.idx].style = core.style_t.column().w_fill().gap(8.0)
+    }
+    var sui = steps_ui_t{ui_p: u, current: self.current, vertical_v: self.vertical_v, parent_idx: self.idx, count: 0}
+    cb(&sui)
+}
+
+// --- Pagination -------------------------------------------------------------
+
+pub type pagination_result_t = struct {
+    int idx = -1
+    bool changed = false
+}
+
+pub type pagination_t = struct {
+    ptr<ui_t>? ui_p = null
+    ptr<int>? page_p = null
+    int pages = 1
+    int siblings_v = 1
+    bool simple_v = false
+}
+
+pub fn ui_t.pagination(*self, ptr<int> page, int pages):pagination_t {
+    return pagination_t{ui_p: self, page_p: page, pages: pages, siblings_v: 1, simple_v: false}
+}
+
+pub fn pagination_t.siblings(self, int n):pagination_t {
+    var out = self
+    var s = n
+    if s < 0 { s = 0 }
+    if s > 5 { s = 5 }
+    out.siblings_v = s
+    return out
+}
+
+pub fn pagination_t.simple(self):pagination_t {
+    var out = self
+    out.simple_v = true
+    return out
+}
+
+fn abs_int(int v):int {
+    if v < 0 { return -v }
+    return v
+}
+
+fn pagination_render(pagination_t p):pagination_result_t {
+    var u = p.ui_p as ptr<ui_t>
+    var res = pagination_result_t{}
+    if p.pages <= 1 || p.page_p is null { return res }
+    var pp = p.page_p as ptr<int>
+    var cur = *pp
+    if cur < 0 { cur = 0 }
+    if cur >= p.pages { cur = p.pages - 1 }
+    if *pp != cur { *pp = cur }
+    var idx = ui_add_common_node(u, node_kind_t.BOX)
+    u.nodes[idx].style = core.style_t.row().gap(6.0).items_center()
+    res.idx = idx
+    var prev = u.parent
+    u.parent = idx
+
+    var left_btn = u.button('').ghost().small().icon_only().icon('chevron-left')
+    if cur <= 0 { left_btn = left_btn.disabled(true) }
+    if left_btn.clicked() && cur > 0 {
+        *pp = cur - 1
+        res.changed = true
+    }
+
+    if p.simple_v {
+        var mid = u.text(fmt.sprintf('%d / %d', cur + 1, p.pages)).muted()
+    } else {
+        var last_shown = -1
+        var i = 0
+        for i < p.pages {
+            var show = i == 0 || i == p.pages - 1 || abs_int(i - cur) <= p.siblings_v
+            if show {
+                if last_shown >= 0 && i - last_shown > 1 {
+                    var dots_nd = node_t{}
+                    dots_nd.kind = node_kind_t.TEXT
+                    dots_nd.text = '...'
+                    dots_nd.muted_v = true
+                    dots_nd.text_size_v = -2.0
+                    dots_nd.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit())
+                    ui_add_child_at(u, idx, dots_nd)
+                }
+                var label = fmt.sprintf('%d', i + 1)
+                var pb = u.button(label).ghost().small()
+                if i == cur { pb = pb.outline() }
+                if pb.clicked() && i != cur {
+                    *pp = i
+                    res.changed = true
+                }
+                last_shown = i
+            }
+            i += 1
+        }
+    }
+
+    var right_btn = u.button('').ghost().small().icon_only().icon('chevron-right')
+    if cur >= p.pages - 1 { right_btn = right_btn.disabled(true) }
+    if right_btn.clicked() && cur < p.pages - 1 {
+        *pp = cur + 1
+        res.changed = true
+    }
+    u.parent = prev
+    return res
+}
+
+pub fn pagination_t.changed(self):bool {
+    var r = pagination_render(self)
+    return r.changed
+}
+
+pub fn pagination_t.response(self):response_t {
+    var r = pagination_render(self)
+    if r.idx < 0 { return response_t{} }
+    var u = self.ui_p as ptr<ui_t>
+    return ui_node_response(u, r.idx)
+}
+
+// --- Icon -------------------------------------------------------------------
+
+pub type icon_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub fn ui_t.icon(*self, string name):icon_t {
+    var nd = node_t{}
+    nd.kind = node_kind_t.ICON
+    nd.icon_name = name
+    nd.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit())
+    var idx = ui_add_common_node(self, node_kind_t.ICON)
+    self.nodes[idx].icon_name = name
+    self.nodes[idx].style = nd.style
+    return icon_t{ui_p: self, idx: idx}
+}
+
+pub fn icon_t.size(self, f32 size):icon_t {
+    var out = self
+    var u = out.ui_p as ptr<ui_t>
+    u.nodes[out.idx].icon_size_v = size
+    return out
+}
+
+pub fn icon_t.text_color(self, core.color_t color):icon_t {
+    var out = self
+    var u = out.ui_p as ptr<ui_t>
+    u.nodes[out.idx].style = u.nodes[out.idx].style.text_color(color)
+    return out
+}
+
+pub fn icon_t.response(self):response_t {
+    var u = self.ui_p as ptr<ui_t>
+    return ui_node_response(u, self.idx)
+}
+
+// --- Empty ------------------------------------------------------------------
+
+pub type empty_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    int inner_idx = -1
+}
+
+fn em_ui(empty_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+pub fn ui_t.empty(*self, string title):empty_t {
+    var t = self.theme_val
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    self.nodes[idx].style = core.style_t.column().w_fill().h_fill().center().p(t.spacing * 3.0)
+    var inner_nd = node_t{}
+    inner_nd.kind = node_kind_t.BOX
+    inner_nd.style = core.style_t.column().max_w(400.0).items_center().gap(6.0)
+    var inner_idx = ui_add_child_at(self, idx, inner_nd)
+    var tn = node_t{}
+    tn.kind = node_kind_t.TEXT
+    tn.text = title
+    tn.text_size_v = t.font_size_heading
+    tn.weight_v = core.font_weight_t.MEDIUM
+    tn.align_v = core.text_align_t.CENTER
+    tn.style = core.style_t.row().w_fill().h_sizing(core.sizing_t.fit()).text_align(core.text_align_t.CENTER)
+    ui_add_child_at(self, inner_idx, tn)
+    return empty_t{ui_p: self, idx: idx, inner_idx: inner_idx}
+}
+
+pub fn empty_t.icon(self, string name):empty_t {
+    var out = self
+    var u = em_ui(out)
+    var t = u.theme_val
+    var tile_nd = node_t{}
+    tile_nd.kind = node_kind_t.BOX
+    tile_nd.style = core.style_t.row().w(40.0).h(40.0).center().rounded(t.radius_lg).bg(t.muted)
+    var tile_idx = ui_add_child_at(u, out.inner_idx, tile_nd)
+    var ic = node_t{}
+    ic.kind = node_kind_t.ICON
+    ic.icon_name = name
+    ic.icon_size_v = 22.0
+    ic.style = core.style_t.row().text_color(t.foreground)
+    ui_add_child_at(u, tile_idx, ic)
+    ui_move_child_front(u, out.inner_idx, tile_idx)
+    return out
+}
+
+pub fn empty_t.description(self, string text):empty_t {
+    var out = self
+    var u = em_ui(out)
+    var dn = node_t{}
+    dn.kind = node_kind_t.TEXT
+    dn.text = text
+    dn.muted_v = true
+    dn.text_size_v = -2.0
+    dn.align_v = core.text_align_t.CENTER
+    dn.style = core.style_t.row().w_fill().h_sizing(core.sizing_t.fit()).text_align(core.text_align_t.CENTER)
+    ui_add_child_at(u, out.inner_idx, dn)
+    return out
+}
+
+pub fn empty_t.children(self, fn(ptr<ui_t>):void cb):void {
+    var u = self.ui_p as ptr<ui_t>
+    var row_nd = node_t{}
+    row_nd.kind = node_kind_t.BOX
+    row_nd.style = core.style_t.row().gap(u.theme_val.spacing).justify_center().items_center()
+    var row_idx = ui_add_child_at(u, self.inner_idx, row_nd)
+    var prev = u.parent
+    u.parent = row_idx
+    cb(u)
+    u.parent = prev
+}

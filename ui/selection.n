@@ -1,0 +1,724 @@
+mod ui
+
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// Selection controls: Toggle, Radio / RadioGroup, Tabs, Segmented control,
+// Accordion, Collapsible, Sidebar items.
+// ---------------------------------------------------------------------------
+
+fn sel_ui(ptr<ui_t>? p):ptr<ui_t> {
+    return p as ptr<ui_t>
+}
+
+fn sel_color_tint(core.theme_t theme, int tone):core.color_t {
+    if tone == 1 { return theme.accent }
+    if tone == 2 { return theme.success }
+    if tone == 3 { return theme.warning }
+    if tone == 4 { return theme.danger }
+    return theme.muted_foreground
+}
+
+fn sel_add_text(ptr<ui_t> ui, int parent_idx, string text, bool muted, bool small):int {
+    var nd = node_t{}
+    nd.kind = node_kind_t.TEXT
+    nd.text = text
+    nd.muted_v = muted
+    if small { nd.text_size_v = -2.0 }
+    nd.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit())
+    return ui_add_child_at(ui, parent_idx, nd)
+}
+
+fn sel_add_separator_text(ptr<ui_t> ui, int parent_idx, string text):int {
+    return sel_add_text(ui, parent_idx, text, true, true)
+}
+
+// --- Toggle -----------------------------------------------------------------
+
+pub type toggle_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub fn toggle_t.new(ptr<ui_t> ui, int idx):toggle_t {
+    return toggle_t{ui_p: ui, idx: idx}
+}
+
+pub fn ui_t.toggle(*self, ptr<bool> pressed, string text):toggle_t {
+    var idx = ui_add_common_node(self, node_kind_t.TOGGLE)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].bool_bound = pressed
+    self.nodes[idx].pressed_toggle_v = *pressed
+    self.nodes[idx].checked_v = *pressed
+    self.nodes[idx].text = text
+    self.nodes[idx].style = core.style_t.row()
+    return toggle_t.new(self, idx)
+}
+
+fn tg_ui(toggle_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+pub fn toggle_t.outline(self):toggle_t {
+    var u = tg_ui(self)
+    u.nodes[self.idx].outline_v = true
+    return self
+}
+
+pub fn toggle_t.small(self):toggle_t {
+    var u = tg_ui(self)
+    u.nodes[self.idx].small_v = true
+    return self
+}
+
+pub fn toggle_t.large(self):toggle_t {
+    var u = tg_ui(self)
+    u.nodes[self.idx].large_v = true
+    return self
+}
+
+pub fn toggle_t.icon(self, string name):toggle_t {
+    var u = tg_ui(self)
+    u.nodes[self.idx].icon_name = name
+    return self
+}
+
+pub fn toggle_t.icon_only(self):toggle_t {
+    var u = tg_ui(self)
+    u.nodes[self.idx].icon_only_v = true
+    return self
+}
+
+pub fn toggle_t.disabled(self, bool on):toggle_t {
+    var u = tg_ui(self)
+    u.nodes[self.idx].disabled_v = on
+    u.nodes[self.idx].style = u.nodes[self.idx].style.dimmed(on)
+    return self
+}
+
+pub fn toggle_t.tooltip(self, string text):toggle_t {
+    var u = tg_ui(self)
+    u.nodes[self.idx].placeholder = text
+    return self
+}
+
+pub fn toggle_t.response(self):response_t {
+    var u = tg_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn toggle_t.changed(self):bool {
+    var r = self.response()
+    return r.changed()
+}
+
+pub fn toggle_t.clicked(self):bool {
+    var r = self.response()
+    return r.clicked()
+}
+
+pub fn toggle_t.hovered(self):bool {
+    var r = self.response()
+    return r.hovered()
+}
+
+// --- Radio ------------------------------------------------------------------
+
+pub type radio_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub fn radio_t.new(ptr<ui_t> ui, int idx):radio_t {
+    return radio_t{ui_p: ui, idx: idx}
+}
+
+fn rd_ui(radio_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+pub fn ui_t.radio(*self, ptr<string> current, string value, string text):radio_t {
+    var idx = ui_add_common_node(self, node_kind_t.RADIO)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].string_bound = current
+    self.nodes[idx].value_v = value
+    self.nodes[idx].label = text
+    self.nodes[idx].selected_v = (*current) == value
+    self.nodes[idx].style = core.style_t.row()
+    return radio_t.new(self, idx)
+}
+
+pub fn radio_t.disabled(self, bool on):radio_t {
+    var u = rd_ui(self)
+    u.nodes[self.idx].disabled_v = on
+    u.nodes[self.idx].style = u.nodes[self.idx].style.dimmed(on)
+    return self
+}
+
+pub fn radio_t.response(self):response_t {
+    var u = rd_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn radio_t.changed(self):bool {
+    var r = self.response()
+    return r.changed()
+}
+
+pub fn radio_t.clicked(self):bool {
+    var r = self.response()
+    return r.clicked()
+}
+
+pub fn radio_t.hovered(self):bool {
+    var r = self.response()
+    return r.hovered()
+}
+
+pub type radio_group_t = struct {
+    ptr<ui_t>? ui_p = null
+    ptr<string>? bound = null
+    bool horizontal_v = false
+    string aria = ''
+}
+
+pub fn ui_t.radio_group(*self, ptr<string> value):radio_group_t {
+    return radio_group_t{ui_p: self, bound: value, horizontal_v: false, aria: ''}
+}
+
+pub fn radio_group_t.horizontal(self):radio_group_t {
+    var out = self
+    out.horizontal_v = true
+    return out
+}
+
+pub fn radio_group_t.aria_label(self, string text):radio_group_t {
+    var out = self
+    out.aria = text
+    return out
+}
+
+pub fn radio_group_t.aria_description(self, string text):radio_group_t {
+    return self
+}
+
+pub fn radio_group_t.children(self, fn(ptr<ui_t>):void cb):bool {
+    var u = self.ui_p as ptr<ui_t>
+    var style = core.style_t.column().gap(6.0)
+    if self.horizontal_v {
+        style = core.style_t.row().gap(12.0)
+    }
+    var idx = ui_add_common_node(u, node_kind_t.BOX)
+    u.nodes[idx].style = style
+    u.nodes[idx].string_bound = self.bound
+    if self.aria != '' { u.nodes[idx].label = self.aria }
+    var prev = u.parent
+    u.parent = idx
+    cb(u)
+    u.parent = prev
+    var changed = false
+    var children = u.nodes[idx].children
+    for int i = 0; i < children.len(); i += 1 {
+        var c = u.nodes[children[i]]
+        if c.kind == node_kind_t.RADIO {
+            var r = ui_node_response(u, children[i])
+            if r.changed() { changed = true }
+        }
+    }
+    return changed
+}
+
+// Direct radio item inside the current radio group container.
+pub fn ui_t.radio_item(*self, string value, string text):radio_t {
+    var idx = ui_add_common_node(self, node_kind_t.RADIO)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].value_v = value
+    self.nodes[idx].label = text
+    self.nodes[idx].style = core.style_t.row()
+    // Bound pointer comes from the enclosing group container.
+    if self.parent >= 0 && self.parent < self.nodes.len() {
+        var pnode = self.nodes[self.parent]
+        if !(pnode.string_bound is null) {
+            var bp = pnode.string_bound as ptr<string>
+            self.nodes[idx].string_bound = bp
+            self.nodes[idx].selected_v = (*bp) == value
+        }
+    }
+    return radio_t.new(self, idx)
+}
+
+// --- Tabs -------------------------------------------------------------------
+
+pub type tabs_t = struct {
+    ptr<ui_t>? ui_p = null
+    ptr<string>? bound = null
+    int idx = -1
+    bool line_v = false
+    bool closable_v = false
+    ptr<string>? closed_bound = null
+    [string] disabled_values = []
+}
+
+fn tb_ui(tabs_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+pub fn ui_t.tabs(*self, ptr<string> value, [string] labels):tabs_t {
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    self.nodes[idx].style = core.style_t.row().gap(4.0)
+    self.nodes[idx].string_bound = value
+    var count = labels.len()
+    for int i = 0; i < count; i += 1 {
+        var label = labels[i]
+        var nd = node_t{}
+        nd.kind = node_kind_t.TAB
+        nd.text = label
+        nd.value_v = label
+        nd.string_bound = value
+        nd.selected_v = (*value) == label
+        nd.interactive_v = true
+        nd.focusable_v = true
+        nd.style = core.style_t.row().h_fill()
+        var nidx = ui_add_child_at(self, idx, nd)
+        self.nodes[nidx].parent_idx = idx
+    }
+    return tabs_t{ui_p: self, bound: value, idx: idx, line_v: false, closable_v: false, closed_bound: null}
+}
+
+pub fn tabs_t.line(self):tabs_t {
+    var out = self
+    out.line_v = true
+    var u = tb_ui(out)
+    var ch = u.nodes[out.idx].children
+    for int i = 0; i < ch.len(); i += 1 {
+        u.nodes[ch[i]].line_v = true
+    }
+    return out
+}
+
+pub fn tabs_t.closable(self, ptr<string> closed):tabs_t {
+    var out = self
+    out.closable_v = true
+    out.closed_bound = closed
+    return out
+}
+
+pub fn tabs_t.disabled_tabs(self, [string] values):tabs_t {
+    var out = self
+    out.disabled_values = values
+    var u = tb_ui(out)
+    var ch = u.nodes[out.idx].children
+    for int i = 0; i < ch.len(); i += 1 {
+        var v = u.nodes[ch[i]].value_v
+        for int j = 0; j < values.len(); j += 1 {
+            if values[j] == v { u.nodes[ch[i]].disabled_v = true }
+        }
+    }
+    return out
+}
+
+pub fn tabs_t.selected(self):string {
+    var u = tb_ui(self)
+    if self.bound is null { return '' }
+    var p = self.bound as ptr<string>
+    return *p
+}
+
+pub fn tabs_t.changed(self):bool {
+    var u = tb_ui(self)
+    var ch = u.nodes[self.idx].children
+    for int i = 0; i < ch.len(); i += 1 {
+        var r = ui_node_response(u, ch[i])
+        if r.changed() { return true }
+    }
+    return false
+}
+
+pub fn tabs_t.response(self):response_t {
+    var u = tb_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+fn tabs_disabled(tabs_t t, string val):bool {
+    for int i = 0; i < t.disabled_values.len(); i += 1 {
+        if t.disabled_values[i] == val { return true }
+    }
+    return false
+}
+
+// --- Segmented --------------------------------------------------------------
+
+pub type segment_item_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub type segmented_t = struct {
+    ptr<ui_t>? ui_p = null
+    ptr<string>? bound = null
+    int idx = -1
+    bool small_v = false
+    bool large_v = false
+    string aria = ''
+    string aria_desc = ''
+}
+
+pub fn ui_t.segmented(*self, ptr<string> value):segmented_t {
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    self.nodes[idx].style = core.style_t.row().gap(2.0).p(2.0).rounded(self.theme_val.radius).bg(self.theme_val.muted)
+    self.nodes[idx].string_bound = value
+    return segmented_t{ui_p: self, bound: value, idx: idx}
+}
+
+pub fn segmented_t.small(self):segmented_t {
+    var out = self
+    out.small_v = true
+    var u = out.ui_p as ptr<ui_t>
+    u.nodes[out.idx].small_v = true
+    return out
+}
+
+pub fn segmented_t.large(self):segmented_t {
+    var out = self
+    out.large_v = true
+    var u = out.ui_p as ptr<ui_t>
+    u.nodes[out.idx].large_v = true
+    return out
+}
+
+pub fn segmented_t.aria_label(self, string text):segmented_t {
+    var out = self
+    out.aria = text
+    return out
+}
+
+pub fn segmented_t.aria_description(self, string text):segmented_t {
+    var out = self
+    out.aria_desc = text
+    return out
+}
+
+pub fn segmented_t.children(self, fn(ptr<ui_t>):void cb):bool {
+    var u = self.ui_p as ptr<ui_t>
+    var prev = u.parent
+    u.parent = self.idx
+    cb(u)
+    u.parent = prev
+    var changed = false
+    var ch = u.nodes[self.idx].children
+    for int i = 0; i < ch.len(); i += 1 {
+        if u.nodes[ch[i]].kind == node_kind_t.SEGMENT {
+            var r = ui_node_response(u, ch[i])
+            if r.changed() { changed = true }
+        }
+    }
+    return changed
+}
+
+pub fn ui_t.segment_item(*self, string value, string label):segment_item_t {
+    var idx = ui_add_common_node(self, node_kind_t.SEGMENT)
+    self.nodes[idx].text = label
+    self.nodes[idx].value_v = value
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].style = core.style_t.row().h_fill().rounded(self.theme_val.radius_sm)
+    if self.parent >= 0 && self.parent < self.nodes.len() {
+        var pnode = self.nodes[self.parent]
+        if !(pnode.string_bound is null) {
+            var bp = pnode.string_bound as ptr<string>
+            self.nodes[idx].string_bound = bp
+            self.nodes[idx].selected_v = (*bp) == value
+        }
+    }
+    if !(self.nodes[idx].string_bound is null) {
+        var sp = self.nodes[idx].string_bound as ptr<string>
+        self.nodes[idx].selected_v = (*sp) == value
+    }
+    if self.parent >= 0 && self.parent < self.nodes.len() {
+        var pnode = self.nodes[self.parent]
+        self.nodes[idx].small_v = pnode.small_v
+        self.nodes[idx].large_v = pnode.large_v
+    }
+    return segment_item_t{ui_p: self, idx: idx}
+}
+
+pub fn segment_item_t.icon(self, string name):segment_item_t {
+    var u = self.ui_p as ptr<ui_t>
+    u.nodes[self.idx].icon_name = name
+    return self
+}
+
+pub fn segment_item_t.response(self):response_t {
+    var u = self.ui_p as ptr<ui_t>
+    return ui_node_response(u, self.idx)
+}
+
+pub fn segment_item_t.changed(self):bool {
+    var r = self.response()
+    return r.changed()
+}
+
+pub fn segment_item_t.clicked(self):bool {
+    var r = self.response()
+    return r.clicked()
+}
+
+// --- Accordion --------------------------------------------------------------
+
+pub type accordion_ui_t = struct {
+    ptr<ui_t>? ui_p = null
+    ptr<int>? bound = null
+    bool multi = false
+    int count = 0
+    int container_idx = -1
+}
+
+pub type accordion_item_t = struct {
+    ptr<ui_t>? ui_p = null
+    ptr<int>? bound = null
+    bool multi = false
+    int item_idx = 0
+    int container_idx = -1
+    int item_container_idx = -1
+}
+
+pub type accordion_t = struct {
+    ptr<ui_t>? ui_p = null
+    ptr<int>? bound = null
+    int idx = -1
+    bool multiple_v = false
+}
+
+fn acc_ui(accordion_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+pub fn ui_t.accordion(*self, ptr<int> value):accordion_t {
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    var t = self.theme_val
+    self.nodes[idx].style = core.style_t.column().w_fill().border(1.0, t.border).rounded(t.radius)
+    self.nodes[idx].int_bound = value
+    return accordion_t{ui_p: self, bound: value, idx: idx, multiple_v: false}
+}
+
+pub fn accordion_t.multiple(self):accordion_t {
+    var out = self
+    out.multiple_v = true
+    return out
+}
+
+pub fn accordion_t.value(self, ptr<int> value):accordion_t {
+    var out = self
+    out.bound = value
+    var u = acc_ui(out)
+    u.nodes[out.idx].int_bound = value
+    return out
+}
+
+pub fn accordion_t.children(self, fn(ptr<accordion_ui_t>):void cb):void {
+    var u = self.ui_p as ptr<ui_t>
+    var au = accordion_ui_t{ui_p: u, bound: self.bound, multi: self.multiple_v, count: 0, container_idx: self.idx}
+    var prev = u.parent
+    u.parent = self.idx
+    cb(&au)
+    u.parent = prev
+}
+
+pub fn accordion_ui_t.item(*self, string title):accordion_item_t {
+    var u = self.ui_p as ptr<ui_t>
+    var item_idx = self.count
+    self.count = self.count + 1
+    var item_nd = node_t{}
+    item_nd.kind = node_kind_t.BOX
+    item_nd.style = core.style_t.column().w_fill()
+    var item_box = ui_add_child_at(u, self.container_idx, item_nd)
+
+    var hd = node_t{}
+    hd.kind = node_kind_t.ACCORDION_HEADER
+    hd.text = title
+    hd.interactive_v = true
+    hd.focusable_v = true
+    hd.int_bound = self.bound
+    hd.item_idx_v = item_idx
+    hd.multi_v = self.multi
+    hd.style = core.style_t.row().w_fill()
+    ui_add_child_at(u, item_box, hd)
+    return accordion_item_t{
+        ui_p: u,
+        bound: self.bound,
+        multi: self.multi,
+        item_idx: item_idx,
+        container_idx: self.container_idx,
+        item_container_idx: item_box,
+    }
+}
+
+fn acc_bit(int idx):int {
+    var b = 1
+    var i = 0
+    for i < idx {
+        b = b * 2
+        i += 1
+    }
+    return b
+}
+
+fn acc_is_open(accordion_item_t it):bool {
+    if it.bound is null { return false }
+    var bp = it.bound as ptr<int>
+    if it.multi {
+        return ((*bp) & acc_bit(it.item_idx)) != 0
+    }
+    return (*bp) == it.item_idx
+}
+
+pub fn accordion_item_t.children(self, fn(ptr<ui_t>):void cb):bool {
+    var open = acc_is_open(self)
+    if !open { return false }
+    var u = self.ui_p as ptr<ui_t>
+    var body_nd = node_t{}
+    body_nd.kind = node_kind_t.BOX
+    body_nd.style = core.style_t.column().w_fill().gap(8.0).px(12.0).pb(12.0).pt(4.0)
+    var body = ui_add_child_at(u, self.item_container_idx, body_nd)
+    var prev = u.parent
+    u.parent = body
+    cb(u)
+    u.parent = prev
+    return true
+}
+
+// --- Collapsible ------------------------------------------------------------
+
+pub type collapsible_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    ptr<bool>? open_p = null
+    string title = ''
+    bool default_open_v = false
+}
+
+pub fn ui_t.collapsible(*self, string title):collapsible_t {
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    self.nodes[idx].style = core.style_t.column().w_fill()
+    return collapsible_t{ui_p: self, idx: idx, open_p: null, title: title, default_open_v: false}
+}
+
+pub fn collapsible_t.open(self, ptr<bool> open):collapsible_t {
+    var out = self
+    out.open_p = open
+    return out
+}
+
+pub fn collapsible_t.default_open(self, bool open):collapsible_t {
+    var out = self
+    out.default_open_v = open
+    return out
+}
+
+fn collapsible_is_open(collapsible_t c):bool {
+    if !(c.open_p is null) {
+        var p = c.open_p as ptr<bool>
+        return *p
+    }
+    return c.default_open_v
+}
+
+pub fn collapsible_t.children(self, fn(ptr<ui_t>):void cb):void {
+    var u = self.ui_p as ptr<ui_t>
+    var is_open = collapsible_is_open(self)
+    var hd = node_t{}
+    hd.kind = node_kind_t.COLLAPSIBLE_HEADER
+    hd.text = self.title
+    hd.interactive_v = true
+    hd.focusable_v = true
+    hd.bool_bound = self.open_p
+    hd.pressed_toggle_v = is_open
+    hd.style = core.style_t.row().w_fill()
+    var hd_idx = ui_add_child_at(u, self.idx, hd)
+    if is_open {
+        var body_nd = node_t{}
+        body_nd.kind = node_kind_t.BOX
+        body_nd.style = core.style_t.column().w_fill().gap(8.0).px(12.0).pb(12.0)
+        var body = ui_add_child_at(u, self.idx, body_nd)
+        var prev = u.parent
+        u.parent = body
+        cb(u)
+        u.parent = prev
+    }
+}
+
+// --- Sidebar -----------------------------------------------------------------
+
+pub type sidebar_item_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+fn si_ui(sidebar_item_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+pub fn ui_t.sidebar_item(*self, ptr<string> current, string value, string text):sidebar_item_t {
+    var idx = ui_add_common_node(self, node_kind_t.SIDEBAR_ITEM)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].string_bound = current
+    self.nodes[idx].value_v = value
+    self.nodes[idx].label = text
+    self.nodes[idx].selected_v = (*current) == value
+    var t = self.theme_val
+    self.nodes[idx].style = core.style_t.row().w_fill()
+    self.nodes[idx].style = self.nodes[idx].style.rounded(t.radius)
+    return sidebar_item_t{ui_p: self, idx: idx}
+}
+
+pub fn sidebar_item_t.icon(self, string name):sidebar_item_t {
+    var u = si_ui(self)
+    u.nodes[self.idx].icon_name = name
+    return self
+}
+
+pub fn sidebar_item_t.badge(self, string text):sidebar_item_t {
+    var u = si_ui(self)
+    u.nodes[self.idx].badge_text_v = text
+    return self
+}
+
+pub fn sidebar_item_t.disabled(self, bool on):sidebar_item_t {
+    var u = si_ui(self)
+    u.nodes[self.idx].disabled_v = on
+    u.nodes[self.idx].style = u.nodes[self.idx].style.dimmed(on)
+    return self
+}
+
+pub fn sidebar_item_t.response(self):response_t {
+    var u = si_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn sidebar_item_t.changed(self):bool {
+    var r = self.response()
+    return r.changed()
+}
+
+pub fn sidebar_item_t.clicked(self):bool {
+    var r = self.response()
+    return r.clicked()
+}
+
+pub fn sidebar_item_t.hovered(self):bool {
+    var r = self.response()
+    return r.hovered()
+}
+
+pub fn ui_t.sidebar_label(*self, string text):void {
+    var idx = ui_add_common_node(self, node_kind_t.TEXT)
+    self.nodes[idx].text = text
+    self.nodes[idx].muted_v = true
+    self.nodes[idx].text_size_v = -2.0
+    self.nodes[idx].weight_v = core.font_weight_t.BOLD
+    self.nodes[idx].style = core.style_t.row().w_fill().pt(8.0).pb(4.0).pl(8.0)
+}

@@ -24,6 +24,16 @@ pub type node_kind_t = enum {
     CUSTOM,
     ICON,
     IMAGE,
+    TOGGLE,
+    RADIO,
+    TAB,
+    SEGMENT,
+    ACCORDION_HEADER,
+    COLLAPSIBLE_HEADER,
+    STEP,
+    NUMBER_INPUT,
+    TIME_INPUT,
+    SIDEBAR_ITEM,
 }
 
 pub type response_t = struct {
@@ -124,6 +134,32 @@ pub type node_t = struct {
     f32 canvas_w_v = 0.0
     f32 canvas_h_v = 0.0
     bool opaque_v = false
+
+    // Phase 2 component extensions
+    string value_v = ''
+    bool selected_v = false
+    bool closable_v = false
+    int tone_v = 0
+    bool current_v = false
+    bool outline_v = false
+    bool multi_v = false
+    int item_idx_v = 0
+    string title_text_v = ''
+    string description_v = ''
+    string badge_text_v = ''
+    bool pressed_toggle_v = false
+    ptr<int>? int_bound = null
+    f32 num_min_v = 0.0
+    f32 num_max_v = 100.0
+    f32 step_v = 1.0
+    int steppers_v = 1
+    int decimals_v = 0
+    bool float_mode_v = false
+    bool underline_v = false
+    bool line_through_v = false
+    bool link_v = false
+    bool line_v = false
+    f32 icon_size_v = -1.0
 }
 
 pub type context_state_t = struct {
@@ -284,16 +320,31 @@ pub fn ui_t.clear_focus(*self) {
 
 // --- node construction helpers ---------------------------------------------
 
-fn ui_add_node(ptr<ui_t> self, node_t nd):int {
+pub fn ui_add_child_at(ptr<ui_t> self, int parent_idx, node_t nd):int {
     var n = nd
     var idx = self.nodes.len()
     n.id_v = idx
-    n.parent_idx = self.parent
+    n.parent_idx = parent_idx
     self.nodes.push(n)
-    if self.parent >= 0 && self.parent < self.nodes.len() {
-        self.nodes[self.parent].children.push(idx)
+    if parent_idx >= 0 && parent_idx < self.nodes.len() {
+        self.nodes[parent_idx].children.push(idx)
     }
     return idx
+}
+
+fn ui_add_node(ptr<ui_t> self, node_t nd):int {
+    return ui_add_child_at(self, self.parent, nd)
+}
+
+pub fn ui_move_child_front(ptr<ui_t> self, int parent_idx, int child_idx) {
+    if parent_idx < 0 || parent_idx >= self.nodes.len() { return }
+    var ch = self.nodes[parent_idx].children
+    [int] out = []
+    out.push(child_idx)
+    for int i = 0; i < ch.len(); i += 1 {
+        if ch[i] != child_idx { out.push(ch[i]) }
+    }
+    self.nodes[parent_idx].children = out
 }
 
 fn ui_node(ptr<ui_t> self, int idx):ptr<node_t> {
@@ -305,6 +356,266 @@ fn node_kind(ptr<ui_t> self, int idx):node_kind_t {
 }
 
 // --- interaction processing -------------------------------------------------
+
+// Parse a decimal number from a string (digits, optional sign and decimal point).
+pub fn num_parse(string s):f32 {
+    var neg = false
+    var seen_dot = false
+    var frac_scale = 1.0 as f32
+    var value = 0.0 as f32
+    var i = 0
+    for i < s.len() {
+        var c = s[i] as int
+        if c >= 48 && c <= 57 {
+            var digit = (c - 48) as f32
+            if seen_dot {
+                frac_scale = frac_scale * 0.1
+                value = value + digit * frac_scale
+            } else {
+                value = value * 10.0 + digit
+            }
+        } else if c == 45 && i == 0 {
+            neg = true
+        } else if c == 46 && !seen_dot {
+            seen_dot = true
+        }
+        i += 1
+    }
+    if neg { value = -value }
+    return value
+}
+
+fn num_read_value(node_t n):f32 {
+    if n.float_mode_v {
+        if !(n.float_bound is null) {
+            var fp = n.float_bound as ptr<f32>
+            return *fp
+        }
+    } else {
+        if !(n.int_bound is null) {
+            var ip = n.int_bound as ptr<int>
+            return (*ip) as f32
+        }
+    }
+    return 0.0 as f32
+}
+
+fn num_clamp_node(node_t n, f32 v):f32 {
+    var lo = n.num_min_v
+    var hi = n.num_max_v
+    if lo > hi {
+        var tmp = lo
+        lo = hi
+        hi = tmp
+    }
+    var out = v
+    if out < lo { out = lo }
+    if out > hi { out = hi }
+    return out
+}
+
+fn num_format_node(node_t n):string {
+    var v = num_read_value(n)
+    if n.float_mode_v {
+        if n.decimals_v >= 2 { return fmt.sprintf('%.2f', v) }
+        if n.decimals_v == 1 { return fmt.sprintf('%.1f', v) }
+        var iv = (v + 0.5) as int
+        return fmt.sprintf('%d', iv)
+    }
+    var iv = (v + 0.5) as int
+    return fmt.sprintf('%d', iv)
+}
+
+fn num_write_value(ptr<ui_t> self, int idx, f32 v):bool {
+    var n = self.nodes[idx]
+    var clamped = num_clamp_node(n, v)
+    var old = num_read_value(n)
+    if n.float_mode_v {
+        if !(n.float_bound is null) {
+            var fp = n.float_bound as ptr<f32>
+            *fp = clamped
+        }
+    } else {
+        if !(n.int_bound is null) {
+            var ip = n.int_bound as ptr<int>
+            *ip = (clamped + 0.5) as int
+        }
+    }
+    n.input_value_v = num_format_node(n)
+    self.nodes[idx] = n
+    var diff = clamped - old
+    if diff < 0.00001 && diff > -0.00001 { return false }
+    return true
+}
+
+fn num_apply_delta(ptr<ui_t> self, int idx, f32 delta):bool {
+    var n = self.nodes[idx]
+    var cur = num_read_value(n)
+    return num_write_value(self, idx, cur + delta)
+}
+
+fn num_apply_typed(ptr<ui_t> self, int idx, string typed):bool {
+    var n = self.nodes[idx]
+    if typed == '' { return false }
+    var cand = n.input_value_v + typed
+    var parsed = num_parse(cand)
+    return num_write_value(self, idx, parsed)
+}
+
+fn num_apply_backspace(ptr<ui_t> self, int idx):bool {
+    var n = self.nodes[idx]
+    var cur = n.input_value_v
+    var len = cur.len()
+    if len <= 1 {
+        return num_write_value(self, idx, 0.0 as f32)
+    }
+    var cut = len - 1
+    var trimmed = core.s_sub(cur, 0, cut)
+    var parsed = num_parse(trimmed)
+    return num_write_value(self, idx, parsed)
+}
+
+fn choice_bind(ptr<ui_t> self, int idx, string val):bool {
+    var n = self.nodes[idx]
+    if n.string_bound is null { return false }
+    var sp = n.string_bound as ptr<string>
+    var old = *sp
+    if old == val { return false }
+    *sp = val
+    return true
+}
+
+// Move the selection within sibling TAB/SEGMENT/RADIO nodes sharing a bound pointer.
+fn choice_step_sibling(ptr<ui_t> self, int idx, int dir, node_kind_t kind):bool {
+    var n = self.nodes[idx]
+    var p = n.parent_idx
+    if p < 0 || p >= self.nodes.len() { return false }
+    var sibs = self.nodes[p].children
+    [int] active = []
+    for int i = 0; i < sibs.len(); i += 1 {
+        var s = self.nodes[sibs[i]]
+        if s.kind == kind && !s.disabled_v { active.push(sibs[i]) }
+    }
+    if active.len() == 0 { return false }
+    var cur_val = ''
+    if !(n.string_bound is null) {
+        var sp = n.string_bound as ptr<string>
+        cur_val = *sp
+    }
+    var pos = -1
+    for int i = 0; i < active.len(); i += 1 {
+        if self.nodes[active[i]].value_v == cur_val {
+            pos = i
+        } else if self.nodes[active[i]].id_v == idx {
+            pos = i
+        }
+    }
+    var next = pos + dir
+    if next < 0 { next = active.len() - 1 }
+    if next >= active.len() { next = 0 }
+    var val = self.nodes[active[next]].value_v
+    return choice_bind(self, idx, val)
+}
+
+fn bit_for(int idx):int {
+    var b = 1
+    var i = 0
+    for i < idx {
+        b = b * 2
+        i += 1
+    }
+    return b
+}
+
+fn accordion_toggle(ptr<ui_t> self, int idx):bool {
+    var n = self.nodes[idx]
+    if n.int_bound is null { return false }
+    var ip = n.int_bound as ptr<int>
+    if n.multi_v {
+        var bit = bit_for(n.item_idx_v)
+        var cur = *ip
+        if (cur & bit) != 0 { *ip = cur - bit } else { *ip = cur + bit }
+    } else {
+        if *ip == n.item_idx_v { *ip = -1 } else { *ip = n.item_idx_v }
+    }
+    return true
+}
+
+fn collapsible_toggle(ptr<ui_t> self, int idx):bool {
+    var n = self.nodes[idx]
+    if n.bool_bound is null { return false }
+    var bp = n.bool_bound as ptr<bool>
+    var nv = !(*bp)
+    *bp = nv
+    n.pressed_toggle_v = nv
+    self.nodes[idx] = n
+    return true
+}
+
+fn time_apply_delta(ptr<ui_t> self, int idx, f32 delta):bool {
+    var n = self.nodes[idx]
+    if n.int_bound is null { return false }
+    var ip = n.int_bound as ptr<int>
+    var cur = *ip
+    if cur < 0 { cur = 0 }
+    var lo = n.num_min_v as int
+    var hi = n.num_max_v as int
+    if lo > hi {
+        var tmp = lo
+        lo = hi
+        hi = tmp
+    }
+    var nv = cur + ((delta * n.step_v) as int)
+    if nv < lo { nv = lo }
+    if nv > hi { nv = hi }
+    if nv == cur { return false }
+    *ip = nv
+    self.nodes[idx] = n
+    return true
+}
+
+pub fn number_button_width(node_t n, core.rect_t r):f32 {
+    var bw = r.h
+    if bw > r.w * 0.4 { bw = r.w * 0.4 }
+    if bw < 16.0 { bw = 16.0 }
+    return bw
+}
+
+pub fn number_minus_rect(node_t n, core.rect_t r):core.rect_t {
+    var bw = number_button_width(n, r)
+    if n.steppers_v == 2 || n.steppers_v == 3 {
+        return core.rect_t.new(r.x, r.y, bw, r.h)
+    }
+    if n.steppers_v == 1 {
+        return core.rect_t.new(r.right() - bw * 2.0, r.y, bw, r.h)
+    }
+    return core.rect_t.new(r.x, r.y, 0.0, 0.0)
+}
+
+pub fn number_plus_rect(node_t n, core.rect_t r):core.rect_t {
+    var bw = number_button_width(n, r)
+    if n.steppers_v == 2 {
+        return core.rect_t.new(r.x + bw, r.y, bw, r.h)
+    }
+    if n.steppers_v == 3 || n.steppers_v == 1 {
+        return core.rect_t.new(r.right() - bw, r.y, bw, r.h)
+    }
+    return core.rect_t.new(r.right(), r.y, 0.0, 0.0)
+}
+
+pub fn number_field_rect(node_t n, core.rect_t r):core.rect_t {
+    var bw = number_button_width(n, r)
+    if n.steppers_v == 2 {
+        return core.rect_t.new(r.x + bw * 2.0, r.y, r.w - bw * 2.0, r.h)
+    }
+    if n.steppers_v == 1 {
+        return core.rect_t.new(r.x, r.y, r.w - bw * 2.0, r.h)
+    }
+    if n.steppers_v == 3 {
+        return core.rect_t.new(r.x + bw, r.y, r.w - bw * 2.0, r.h)
+    }
+    return r
+}
 
 pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
     if idx < 0 || idx >= self.nodes.len() { return }
@@ -337,14 +648,33 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
             r.clicked_v = true
             r.released_v = true
             r.clicks_v = 1
-            if n.kind == node_kind_t.CHECKBOX || n.kind == node_kind_t.SWITCH {
+            if n.kind == node_kind_t.CHECKBOX || n.kind == node_kind_t.SWITCH || n.kind == node_kind_t.TOGGLE || n.kind == node_kind_t.COLLAPSIBLE_HEADER {
                 if !(n.bool_bound is null) {
                     var bptr = n.bool_bound as ptr<bool>
                     var bnv = !(*bptr)
                     *bptr = bnv
                     n.checked_v = bnv
+                    n.pressed_toggle_v = bnv
                 }
                 r.changed_v = true
+            }
+            if n.kind == node_kind_t.RADIO || n.kind == node_kind_t.TAB || n.kind == node_kind_t.SEGMENT || n.kind == node_kind_t.SIDEBAR_ITEM {
+                if choice_bind(self, idx, n.value_v) { r.changed_v = true }
+            }
+            if n.kind == node_kind_t.ACCORDION_HEADER {
+                if accordion_toggle(self, idx) { r.changed_v = true }
+            }
+            if n.kind == node_kind_t.NUMBER_INPUT {
+                var mrect = number_minus_rect(n, prev)
+                var prect = number_plus_rect(n, prev)
+                var in_minus = inp.pointer.x >= mrect.x && inp.pointer.x <= mrect.right() && inp.pointer.y >= mrect.y && inp.pointer.y <= mrect.bottom()
+                var in_plus = inp.pointer.x >= prect.x && inp.pointer.x <= prect.right() && inp.pointer.y >= prect.y && inp.pointer.y <= prect.bottom()
+                if in_plus && n.steppers_v != 0 {
+                    if num_apply_delta(self, idx, n.step_v) { r.changed_v = true }
+                } else if in_minus && n.steppers_v != 0 {
+                    if num_apply_delta(self, idx, -n.step_v) { r.changed_v = true }
+                }
+                n = self.nodes[idx]
             }
             st.pressed_id = -1
             if st.last_click_id == n.id_v && st.last_click_time >= 0.0 {
@@ -406,6 +736,10 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
             r.clicked_v = true
             r.clicks_v = 1
         }
+        if n.kind == node_kind_t.TEXT && n.interactive_v && (enter || space) {
+            r.clicked_v = true
+            r.clicks_v = 1
+        }
         if (n.kind == node_kind_t.CHECKBOX || n.kind == node_kind_t.SWITCH) && space {
             if !(n.bool_bound is null) {
                 var bp = n.bool_bound as ptr<bool>
@@ -415,6 +749,63 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
             }
             r.changed_v = true
             r.clicked_v = true
+        }
+        if (n.kind == node_kind_t.TOGGLE || n.kind == node_kind_t.COLLAPSIBLE_HEADER) && (space || enter) {
+            if !(n.bool_bound is null) {
+                var bp = n.bool_bound as ptr<bool>
+                var old_b = *bp
+                *bp = !old_b
+                n.pressed_toggle_v = !old_b
+                n.checked_v = !old_b
+            }
+            r.changed_v = true
+            r.clicked_v = true
+        }
+        if (n.kind == node_kind_t.RADIO || n.kind == node_kind_t.TAB || n.kind == node_kind_t.SEGMENT || n.kind == node_kind_t.SIDEBAR_ITEM) && (space || enter) {
+            if choice_bind(self, idx, n.value_v) { r.changed_v = true }
+            r.clicked_v = true
+            r.clicks_v = 1
+        }
+        if n.kind == node_kind_t.ACCORDION_HEADER && (space || enter) {
+            if accordion_toggle(self, idx) { r.changed_v = true }
+            r.clicked_v = true
+            r.clicks_v = 1
+        }
+        if n.kind == node_kind_t.TAB || n.kind == node_kind_t.SEGMENT || n.kind == node_kind_t.RADIO {
+            if inp.key_pressed(core.key_t.ARROW_RIGHT) || inp.key_pressed(core.key_t.ARROW_DOWN) {
+                if choice_step_sibling(self, idx, 1, n.kind) { r.changed_v = true }
+            }
+            if inp.key_pressed(core.key_t.ARROW_LEFT) || inp.key_pressed(core.key_t.ARROW_UP) {
+                if choice_step_sibling(self, idx, -1, n.kind) { r.changed_v = true }
+            }
+        }
+        if n.kind == node_kind_t.NUMBER_INPUT {
+            var up = inp.key_pressed(core.key_t.ARROW_UP)
+            var down = inp.key_pressed(core.key_t.ARROW_DOWN)
+            if up && !down {
+                if num_apply_delta(self, idx, n.step_v) { r.changed_v = true }
+                n = self.nodes[idx]
+            } else if down && !up {
+                if num_apply_delta(self, idx, -n.step_v) { r.changed_v = true }
+                n = self.nodes[idx]
+            }
+            if inp.text != '' {
+                if num_apply_typed(self, idx, inp.text) { r.changed_v = true }
+                n = self.nodes[idx]
+            }
+            if inp.key_pressed(core.key_t.BACKSPACE) {
+                if num_apply_backspace(self, idx) { r.changed_v = true }
+                n = self.nodes[idx]
+            }
+        }
+        if n.kind == node_kind_t.TIME_INPUT {
+            var up = inp.key_pressed(core.key_t.ARROW_UP)
+            var down = inp.key_pressed(core.key_t.ARROW_DOWN)
+            if up && !down {
+                if time_apply_delta(self, idx, 1.0 as f32) { r.changed_v = true }
+            } else if down && !up {
+                if time_apply_delta(self, idx, -1.0 as f32) { r.changed_v = true }
+            }
         }
         if n.kind == node_kind_t.SLIDER {
             var delta = 0.0 as f32

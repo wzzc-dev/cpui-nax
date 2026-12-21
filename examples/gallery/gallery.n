@@ -1,0 +1,373 @@
+mod gallery
+
+import fmt
+import os
+import cpui.core as core
+import cpui.ui as ui
+
+// ---------------------------------------------------------------------------
+// gallery: headless component showcase rendered to an offscreen framebuffer.
+// Demonstrates immediate-mode builders for basic CPUI components.
+// ---------------------------------------------------------------------------
+
+fn bi(bool b):int {
+    if b { return 1 }
+    return 0
+}
+
+type gallery_app_t:ui.app_t = struct {
+    // selection state
+    string tab = 'General'
+    string seg = 'day'
+    string radio = 'a'
+    string sidebar_page = 'inbox'
+    string rt_key = ''
+    // toggles / disclosure
+    bool toggle_on = false
+    bool collapsed = false
+    bool checked = false
+    int accordion_open = -1
+    // inputs
+    string name = ''
+    int copies = 3
+    int alarm = 450
+    int page = 1
+    // feedback
+    bool badge_alive = true
+    bool alert_alive = true
+    int clicks = 0
+}
+
+fn gallery_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    ui_p.column().w_fill().p(20.0).gap(14.0).children(fn(ptr<ui.ui_t> body) {
+        body.heading('CPUI on Nax - component gallery')
+        body.text('Basic components rendered by the software CPU pipeline.').muted()
+
+        // Row: avatar group + badges + kbd
+        body.row().gap(10.0).items_center().children(fn(ptr<ui.ui_t> r1) {
+            var grp = r1.avatar_group().max(3)
+            grp.children(fn(ptr<ui.ui_t> g) {
+                g.avatar('Ada Lovelace')
+                g.avatar('Grace Hopper').small()
+                g.avatar('Alan Turing').small()
+            })
+            var b1 = r1.badge('Beta').primary()
+            if self.badge_alive {
+                var b2 = r1.badge('Live').success().closable()
+                if b2.closed() { self.badge_alive = false }
+            }
+            r1.badge('12').icon('info')
+            r1.kbd('Ctrl+K')
+        })
+
+        // Alert with title and close button
+        if self.alert_alive {
+            var a = body.alert('Check your connection and try again.').title('Upload failed').danger().closable()
+            if a.closed() { self.alert_alive = false }
+        }
+
+        // Breadcrumb
+        body.breadcrumb().children(fn(ptr<ui.breadcrumb_ui_t> bc) {
+            bc.item('Home')
+            bc.item('Library')
+            bc.current('Settings')
+        })
+
+        // Tabs
+        var tabs = body.tabs(&self.tab, ['General', 'Advanced', 'Privacy'])
+        tabs.changed()
+        if self.tab == 'General' {
+            body.text('General settings').muted()
+        } else if self.tab == 'Advanced' {
+            body.text('Advanced settings').muted()
+        } else {
+            body.text('Privacy settings').muted()
+        }
+
+        // Segmented control
+        var seg = body.segmented(&self.seg).aria_label('Input mode')
+        seg.children(fn(ptr<ui.ui_t> sgroup) {
+            sgroup.segment_item('off', 'Off')
+            sgroup.segment_item('native', 'Native')
+            sgroup.segment_item('english', 'English')
+        })
+
+        // Toggle + radio group
+        body.row().gap(16.0).items_center().children(fn(ptr<ui.ui_t> r2) {
+            var tg = r2.toggle(&self.toggle_on, 'Bold').outline()
+            var rg = r2.radio_group(&self.radio).horizontal().aria_label('Quality')
+            rg.children(fn(ptr<ui.ui_t> grp2) {
+                grp2.radio_item('a', 'Low')
+                grp2.radio_item('b', 'High')
+            })
+            var sw = r2.switch(&self.checked).label('Play sounds')
+        })
+
+        // Accordion
+        body.accordion(&self.accordion_open).children(fn(ptr<ui.accordion_ui_t> acc) {
+            var it1 = acc.item('Details')
+            it1.children(fn(ptr<ui.ui_t> det) {
+                det.text('Read-only values beside their labels.').muted()
+            })
+            var it2 = acc.item('Actions')
+            it2.children(fn(ptr<ui.ui_t> act) {
+                det_action_row(act, self)
+            })
+        })
+
+        // Collapsible
+        body.collapsible('More options').open(&self.collapsed).children(fn(ptr<ui.ui_t> more) {
+            more.text('Extra content shown when expanded.').muted()
+        })
+
+        // Form + field + inputs
+        body.form().children(fn(ptr<ui.ui_t> form) {
+            form.field('Name').description('Your display name').children(fn(ptr<ui.ui_t> fld) {
+                fld.text_input(&self.name).placeholder('Ada Lovelace')
+            })
+            form.field('Quantity').error('Must be between 1 and 99').children(fn(ptr<ui.ui_t> fld2) {
+                var num = fld2.number_input(&self.copies, 1, 99).steppers_end()
+                num.changed()
+            })
+            form.field('Alarm').children(fn(ptr<ui.ui_t> fld3) {
+                var tm = fld3.time_input(&self.alarm)
+                tm.changed()
+            })
+        })
+
+        // Description list
+        body.description_list().children(fn(ptr<ui.description_list_ui_t> dl) {
+            var it_status = dl.item('Status')
+            it_status.text('Shipped')
+            var it_customer = dl.item('Customer')
+            it_customer.children(fn(ptr<ui.ui_t> val) {
+                val.badge('VIP').primary()
+            })
+            var it_size = dl.item('Size')
+            it_size.text('1.2 MB')
+        })
+
+        // Steps
+        var steps = body.steps(1)
+        steps.children(fn(ptr<ui.steps_ui_t> st) {
+            var s0 = st.item('Account')
+            s0.description('Created')
+            var s1 = st.item('Profile')
+            s1.description('Name and photo')
+            var s2 = st.item('Review')
+        })
+
+        // Sidebar row
+        body.row().w_fill().gap(16.0).items_start().children(fn(ptr<ui.ui_t> r3) {
+            var side = r3.column().w(180.0).gap(2.0)
+            side.children(fn(ptr<ui.ui_t> sc) {
+                sc.sidebar_label('Mail')
+                var s_inbox = sc.sidebar_item(&self.sidebar_page, 'inbox', 'Inbox').icon('info').badge('3')
+                var s_arch = sc.sidebar_item(&self.sidebar_page, 'archive', 'Archive').icon('check')
+                sc.sidebar_label('Settings')
+                var s_set = sc.sidebar_item(&self.sidebar_page, 'settings', 'Settings').icon('menu')
+            })
+            var main = r3.column().w_fill().gap(8.0)
+            main.children(fn(ptr<ui.ui_t> mc) {
+                mc.text(fmt.sprintf('Selected page: %s', self.sidebar_page)).muted()
+                mc.text(fmt.sprintf('Radio=%s Segment=%s Tab=%s', self.radio, self.seg, self.tab)).muted()
+                mc.text(fmt.sprintf('Toggle=%d Collapsed=%d Copies=%d Alarm=%d Page=%d', bi(self.toggle_on), bi(self.collapsed), self.copies, self.alarm, self.page)).muted()
+            })
+        })
+
+        // Rich text paragraph
+        var rt = body.rich_text(fn(ptr<ui.rich_text_ui_t> t) {
+            t.text('Assigned to ')
+            t.tag('@alice', 'user-7')
+            t.text('. See ')
+            t.link('the plan', 'plan.md')
+            t.text(' and run ')
+            t.code('cargo test')
+            var b = t.bold(' now')
+            b.italic()
+        })
+        var rt_key = rt.clicked_key()
+        if rt_key != '' { self.rt_key = rt_key }
+
+        // Pagination
+        var pg = body.pagination(&self.page, 7)
+        pg.changed()
+
+        // Empty state
+        body.empty('No files yet').icon('search').description('Drop files on the window, or open a folder.').children(fn(ptr<ui.ui_t> em) {
+            var b = em.button('Open folder').primary()
+            if b.clicked() { self.clicks += 1 }
+        })
+    })
+}
+
+fn det_action_row(ptr<ui.ui_t> act, ref<gallery_app_t> app) {
+    var row = act.row().gap(8.0)
+    row.children(fn(ptr<ui.ui_t> r) {
+        var b = r.button(fmt.sprintf('Clicked %d', app.clicks)).primary()
+        if b.clicked() { app.clicks += 1 }
+        var c = r.checkbox(&app.checked, 'Got it')
+    })
+}
+
+fn gallery_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn gallery_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn gallery_app_t.update(&self, ptr<ui.app_control_t> app) {
+    if app.window_count() == 0 {
+        app.quit()
+    }
+}
+
+fn find_node_rect(ptr<ui.context_t> ctx, ui.node_kind_t kind, string label):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == kind && (n.text == label || n.label == label) {
+            return n.rect
+        }
+    }
+    return core.rect_t{}
+}
+
+fn pointer_at_rect(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.app_t app, core.rect_t r) {
+    var cx = r.x + r.w * 0.5
+    var cy = r.y + r.h * 0.5
+    ctx.input.has_pointer = true
+    ctx.input.pointer = core.point_t.new(cx, cy)
+    ctx.input.pressed = true
+    ctx.input.down = true
+    ctx.input.released = false
+    ctx.frame(target, app)
+    ctx.input.pressed = false
+    ctx.input.down = false
+    ctx.input.released = true
+    ctx.frame(target, app)
+    ctx.input.released = false
+}
+
+fn kind_name(ui.node_kind_t kind):string {
+    if kind == ui.node_kind_t.ROOT { return 'ROOT' }
+    if kind == ui.node_kind_t.BOX { return 'BOX' }
+    if kind == ui.node_kind_t.TEXT { return 'TEXT' }
+    if kind == ui.node_kind_t.BUTTON { return 'BUTTON' }
+    if kind == ui.node_kind_t.TEXT_INPUT { return 'TEXT_INPUT' }
+    if kind == ui.node_kind_t.CHECKBOX { return 'CHECKBOX' }
+    if kind == ui.node_kind_t.SWITCH { return 'SWITCH' }
+    if kind == ui.node_kind_t.SLIDER { return 'SLIDER' }
+    if kind == ui.node_kind_t.PROGRESS { return 'PROGRESS' }
+    if kind == ui.node_kind_t.SPINNER { return 'SPINNER' }
+    if kind == ui.node_kind_t.SEPARATOR { return 'SEPARATOR' }
+    if kind == ui.node_kind_t.SPACER { return 'SPACER' }
+    if kind == ui.node_kind_t.TOGGLE { return 'TOGGLE' }
+    if kind == ui.node_kind_t.RADIO { return 'RADIO' }
+    if kind == ui.node_kind_t.TAB { return 'TAB' }
+    if kind == ui.node_kind_t.SEGMENT { return 'SEGMENT' }
+    if kind == ui.node_kind_t.ACCORDION_HEADER { return 'ACCORDION_HEADER' }
+    if kind == ui.node_kind_t.COLLAPSIBLE_HEADER { return 'COLLAPSIBLE_HEADER' }
+    if kind == ui.node_kind_t.STEP { return 'STEP' }
+    if kind == ui.node_kind_t.NUMBER_INPUT { return 'NUMBER_INPUT' }
+    if kind == ui.node_kind_t.TIME_INPUT { return 'TIME_INPUT' }
+    if kind == ui.node_kind_t.SIDEBAR_ITEM { return 'SIDEBAR_ITEM' }
+    if kind == ui.node_kind_t.ICON { return 'ICON' }
+    return 'OTHER'
+}
+
+fn json_frame(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.frame_output_t out, ref<gallery_app_t> app):string {
+    var json = '{'
+    json = json + fmt.sprintf('"app":"gallery","width":%d,"height":%d,"scale":%.2f,', target.canvas.width_v, target.canvas.height_v, target.scale_v)
+    json = json + fmt.sprintf('"drawn":%d,"damaged":%.1f,"nodes":%d,', 1, out.damaged(), ctx.last_nodes.len())
+    json = json + fmt.sprintf('"state":{"tab":"%s","seg":"%s","radio":"%s","toggle":%d,"collapsed":%d,"copies":%d,"alarm":%d,"page":%d,"clicks":%d,"rt_key":"%s","sidebar":"%s"},', app.tab, app.seg, app.radio, bi(app.toggle_on), bi(app.collapsed), app.copies, app.alarm, app.page, app.clicks, app.rt_key, app.sidebar_page)
+    json = json + '"nodes_detail":['
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        var sep = ','
+        if i == ctx.last_nodes.len() - 1 { sep = '' }
+        var text = n.text
+        if n.kind == ui.node_kind_t.RADIO { text = n.label }
+        if n.kind == ui.node_kind_t.SIDEBAR_ITEM { text = n.label }
+        if n.kind == ui.node_kind_t.ACCORDION_HEADER || n.kind == ui.node_kind_t.COLLAPSIBLE_HEADER { text = n.text }
+        json = json + fmt.sprintf('{"id":%d,"kind":"%s","rect":[%.2f,%.2f,%.2f,%.2f],"text":"%s"}%s', n.id_v, kind_name(n.kind), n.rect.x, n.rect.y, n.rect.w, n.rect.h, text, sep)
+    }
+    json = json + ']}'
+    return json
+}
+
+fn main() {
+    var png_path = 'gallery.png'
+    var json_path = ''
+    var theme_name = 'light'
+    var simulate = false
+    var width = 900
+    var height = 1400
+
+    var args = os.args()
+    var i = 1
+    for i < args.len() {
+        var a = args[i]
+        if a == '--png' && i + 1 < args.len() {
+            png_path = args[i + 1]
+            i += 2
+        } else if a == '--json' && i + 1 < args.len() {
+            json_path = args[i + 1]
+            i += 2
+        } else if a == '--theme' && i + 1 < args.len() {
+            theme_name = args[i + 1]
+            i += 2
+        } else if a == '--simulate' {
+            simulate = true
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+
+    var theme = core.theme_t.light()
+    if theme_name == 'dark' {
+        theme = core.theme_t.dark()
+    }
+    var target = ui.offscreen_t.new(width as f32, height as f32, 1.0)
+    var ctx = ui.context_t.new(theme)
+    var app = new gallery_app_t()
+    ui.app_t app_handle = app
+    var out = ctx.frame(&target, app_handle)
+
+    if simulate {
+        // Click the second tab ("Advanced").
+        var tab_rect = find_node_rect(&ctx, ui.node_kind_t.TAB, 'Advanced')
+        pointer_at_rect(&ctx, &target, app_handle, tab_rect)
+        // Click segment "Native".
+        var seg_rect = find_node_rect(&ctx, ui.node_kind_t.SEGMENT, 'Native')
+        pointer_at_rect(&ctx, &target, app_handle, seg_rect)
+        // Toggle "Bold".
+        var tg_rect = find_node_rect(&ctx, ui.node_kind_t.TOGGLE, 'Bold')
+        pointer_at_rect(&ctx, &target, app_handle, tg_rect)
+        // Radio "High".
+        var rd_rect = find_node_rect(&ctx, ui.node_kind_t.RADIO, 'High')
+        pointer_at_rect(&ctx, &target, app_handle, rd_rect)
+        // Sidebar Archive.
+        var sb_rect = find_node_rect(&ctx, ui.node_kind_t.SIDEBAR_ITEM, 'Archive')
+        pointer_at_rect(&ctx, &target, app_handle, sb_rect)
+        ctx.input.has_pointer = false
+        out = ctx.frame(&target, app_handle)
+    }
+
+    fmt.printf('gallery: frame %dx%d nodes=%d damaged=%.1f tab=%s seg=%s radio=%s toggle=%d collapsed=%d copies=%d page=%d clicks=%d\n', width, height, ctx.last_nodes.len(), out.damaged(), app.tab, app.seg, app.radio, bi(app.toggle_on), bi(app.collapsed), app.copies, app.page, app.clicks)
+    if simulate {
+        fmt.printf('gallery: simulated state -> tab=%s seg=%s radio=%s toggle=%d sidebar=%s alert_alive=%d badge_alive=%d\n', app.tab, app.seg, app.radio, bi(app.toggle_on), app.sidebar_page, bi(app.alert_alive), bi(app.badge_alive))
+    }
+    var text = json_frame(&ctx, &target, out, app)
+    var png_ok = core.write_png(png_path, target.canvas)
+    var png_state = 'failed'
+    if png_ok { png_state = 'ok' }
+    fmt.printf('gallery: png %s -> %s\n', png_path, png_state)
+    if json_path != '' {
+        var json_ok = core.write_text(json_path, text)
+        var json_state = 'failed'
+        if json_ok { json_state = 'ok' }
+        fmt.printf('gallery: json %s -> %s\n', json_path, json_state)
+    }
+}
