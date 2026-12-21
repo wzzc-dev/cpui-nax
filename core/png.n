@@ -197,3 +197,8 @@ pub fn write_bytes(string path, [u8] bytes):bool {
 pub fn write_png(string path, canvas_t canvas):bool {
     return write_bytes(path, png_encode(canvas))
 }
+
+// Decodes a PNG byte stream into a premultiplied-free RGBA image (image.n).
+pub fn png_decode([u8] bytes):image_t? {
+    return decode_png(bytes)
+}
