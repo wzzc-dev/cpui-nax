@@ -182,6 +182,18 @@ pub fn write_text(string path, string text):bool {
     return write_bytes(path, bytes)
 }
 
+pub fn read_text(string path):string {
+    var file = fs.open(path, syscall.O_RDONLY, 0) catch e {
+        return ''
+    }
+    var text = file.content() catch e {
+        file.close()
+        return ''
+    }
+    file.close()
+    return text
+}
+
 pub fn write_bytes(string path, [u8] bytes):bool {
     var file = fs.open(path, syscall.O_WRONLY | syscall.O_CREAT | syscall.O_TRUNC, 420) catch e {
         return false

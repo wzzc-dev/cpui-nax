@@ -1,0 +1,982 @@
+mod i18n
+
+import fmt
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// Fluent (.ftl) translation catalog (ports cpui/src/i18n.rs)
+//
+// A compact pure-Nax Fluent subset: messages, attributes, variable references
+// `{ $name }`, and number selection `{ $count -> [one] ... *[other] ... }`.
+// The catalog is process-global like CPUI's installed `Translations`, so apps
+// and framework widgets read the same current language.
+// ---------------------------------------------------------------------------
+
+pub type ftl_attr_t = struct {
+    string key_v = ''
+    string pattern_v = ''
+    [string] vars_v = []
+}
+
+pub type ftl_message_t = struct {
+    string id_v = ''
+    string pattern_v = ''
+    int line_v = 1
+    [ftl_attr_t] attrs_v = []
+    [string] vars_v = []
+}
+
+pub type ftl_problem_t = struct {
+    string tag_v = ''
+    string text_v = ''
+    bool has_line_v = false
+    int line_v = 1
+}
+
+pub type ftl_parse_t = struct {
+    [ftl_message_t] messages_v = []
+    [ftl_problem_t] problems_v = []
+}
+
+pub type ftl_source_t = struct {
+    string tag_v = ''
+    [string] files_v = []
+    bool has_locale_v = false
+    core.locale_t locale_v = core.locale_t{}
+}
+
+pub type translations_t = struct {
+    [ftl_source_t] sources_v = []
+}
+
+pub type translation_language_t = struct {
+    string tag_v = ''
+    [ftl_message_t] messages_v = []
+    bool has_locale_v = false
+    core.locale_t locale_v = core.locale_t{}
+}
+
+pub type ftl_arg_t = struct {
+    string name_v = ''
+    bool is_num_v = false
+    int int_v = 0
+    f32 num_v = 0.0
+    string text_v = ''
+}
+
+pub type message_t = struct {
+    string id_v = ''
+    [ftl_arg_t] args_v = []
+}
+
+type i18n_state_t = struct {
+    bool installed_v = false
+    [translation_language_t] languages_v = []
+    int current_v = 0
+    int revision_v = 0
+}
+
+i18n_state_t g_i18n = i18n_state_t{}
+
+// ---------------------------------------------------------------------------
+// Small string helpers
+// ---------------------------------------------------------------------------
+
+fn ftl_lower(string s):string {
+    var out = ''
+    for int i = 0; i < s.len(); i += 1 {
+        var b = s[i] as int
+        if b >= 65 && b <= 90 {
+            out = out + fmt.sprintf('%c', (b + 32) as u8)
+        } else {
+            out = out + s.slice(i, i + 1)
+        }
+    }
+    return out
+}
+
+fn ftl_trim_left(string s):string {
+    var start = 0
+    for int guard = 0; guard < s.len() + 1; guard += 1 {
+        if start >= s.len() { break }
+        var b = s[start] as int
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            start += 1
+        } else {
+            break
+        }
+    }
+    return s.slice(start, s.len())
+}
+
+fn ftl_trim_right(string s):string {
+    var end = s.len()
+    for int guard = 0; guard < s.len() + 1; guard += 1 {
+        if end <= 0 { break }
+        var b = s[end - 1] as int
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    return s.slice(0, end)
+}
+
+fn ftl_trim(string s):string {
+    return ftl_trim_right(ftl_trim_left(s))
+}
+
+fn ftl_line_indented(string s):bool {
+    if s.len() == 0 { return false }
+    var b = s[0] as int
+    return b == 32 || b == 9
+}
+
+fn ftl_find_char(string s, int code, int start):int {
+    for int i = start; i < s.len(); i += 1 {
+        if (s[i] as int) == code { return i }
+    }
+    return -1
+}
+
+fn ftl_starts_with_char(string s, int code):bool {
+    if s.len() == 0 { return false }
+    return (s[0] as int) == code
+}
+
+fn ftl_truncate_at(string s, int code):string {
+    var idx = ftl_find_char(s, code, 0)
+    if idx < 0 { return s }
+    return s.slice(0, idx)
+}
+
+fn ftl_take_while_name(string s, int start):string {
+    var out = ''
+    var n = s.len()
+    var j = start
+    for int guard = 0; guard < n + 1; guard += 1 {
+        if j >= n { break }
+        var b = s[j] as int
+        var ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45
+        if !ok { break }
+        out = out + s.slice(j, j + 1)
+        j += 1
+    }
+    return out
+}
+
+fn ftl_add_unique([string] arr, string value):[string] {
+    var out = arr
+    var found = false
+    for int i = 0; i < out.len(); i += 1 {
+        if out[i] == value { found = true }
+    }
+    if !found { out.push(value) }
+    return out
+}
+
+fn ftl_scan_vars(string pattern):[string] {
+    [string] out = []
+    var n = pattern.len()
+    for int i = 0; i < n; i += 1 {
+        if (pattern[i] as int) == 36 {
+            var name = ftl_take_while_name(pattern, i + 1)
+            if name != '' {
+                out = ftl_add_unique(out, name)
+                i = i + name.len() + 1
+            }
+        }
+    }
+    return out
+}
+
+fn ftl_finalize_vars([string] vars):[string] {
+    [string] out = []
+    for int i = 0; i < vars.len(); i += 1 {
+        if vars[i] != '' { out.push(vars[i]) }
+    }
+    return out
+}
+
+fn ftl_count_braces(string pattern):int {
+    var depth = 0
+    var bad = false
+    for int i = 0; i < pattern.len(); i += 1 {
+        var b = pattern[i] as int
+        if b == 123 { depth += 1 }
+        if b == 125 {
+            depth -= 1
+            if depth < 0 { bad = true }
+        }
+    }
+    if bad || depth != 0 { return -1 }
+    return depth
+}
+
+fn ftl_problem(string tag, int line, string text):ftl_problem_t {
+    return ftl_problem_t{tag_v: tag, text_v: text, has_line_v: true, line_v: line}
+}
+
+// ---------------------------------------------------------------------------
+// Parser: line oriented, handles messages, `.attributes`, continuations,
+// blank lines, comments. Patterns keep their raw text for rendering.
+// ---------------------------------------------------------------------------
+
+fn ftl_finish_message(ftl_parse_t parse, string id, string pattern, int line, [ftl_attr_t] attrs):ftl_parse_t {
+    var out = parse
+    var msg = ftl_message_t{id_v: id, pattern_v: pattern, line_v: line, attrs_v: attrs}
+    msg.vars_v = ftl_finalize_vars(ftl_scan_vars(pattern))
+    if ftl_count_braces(pattern) < 0 {
+        out.problems_v.push(ftl_problem('', line, 'unbalanced placeable'))
+    }
+    for int i = 0; i < attrs.len(); i += 1 {
+        var at = attrs[i]
+        if ftl_count_braces(at.pattern_v) < 0 {
+            out.problems_v.push(ftl_problem('', line, 'unbalanced placeable in attribute'))
+        }
+    }
+    out.messages_v.push(msg)
+    return out
+}
+
+fn ftl_append_pattern(string base, string cont):string {
+    if base == '' { return cont }
+    return base + '\n' + cont
+}
+
+pub fn parse_ftl(string source):ftl_parse_t {
+    var parse = ftl_parse_t{}
+    var lines = source.split('\n')
+    var has_msg = false
+    var msg_id = ''
+    var msg_pattern = ''
+    var msg_line = 1
+    [ftl_attr_t] attrs = []
+    var has_attr = false
+    var attr_key = ''
+    var attr_pattern = ''
+    var attr_line = 1
+
+    for int li = 0; li < lines.len(); li += 1 {
+        var raw = lines[li]
+        var rn = raw.len()
+        if rn > 0 && (raw[rn - 1] as int) == 13 {
+            raw = raw.slice(0, rn - 1)
+        }
+        var line_no = li + 1
+        var trimmed = ftl_trim(raw)
+
+        if trimmed == '' {
+            if has_msg {
+                if has_attr {
+                    var at = ftl_attr_t{key_v: attr_key, pattern_v: attr_pattern, vars_v: ftl_finalize_vars(ftl_scan_vars(attr_pattern))}
+                    attrs.push(at)
+                    has_attr = false
+                }
+                parse = ftl_finish_message(parse, msg_id, msg_pattern, msg_line, attrs)
+                has_msg = false
+                msg_id = ''
+                msg_pattern = ''
+                attrs = []
+            }
+            continue
+        }
+        if ftl_starts_with_char(trimmed, 35) {
+            continue
+        }
+
+        var indented = ftl_line_indented(raw)
+        var eq_idx = ftl_find_char(trimmed, 61, 0)
+
+        if !indented && eq_idx > 0 {
+            if has_msg {
+                if has_attr {
+                    var at = ftl_attr_t{key_v: attr_key, pattern_v: attr_pattern, vars_v: ftl_finalize_vars(ftl_scan_vars(attr_pattern))}
+                    attrs.push(at)
+                    has_attr = false
+                }
+                parse = ftl_finish_message(parse, msg_id, msg_pattern, msg_line, attrs)
+                attrs = []
+                has_msg = false
+            }
+            var name = ftl_trim(trimmed.slice(0, eq_idx))
+            var value = ftl_trim_left(trimmed.slice(eq_idx + 1, trimmed.len()))
+            if name == '' {
+                parse.problems_v.push(ftl_problem('', line_no, 'message has no id'))
+                continue
+            }
+            has_msg = true
+            msg_id = name
+            msg_pattern = value
+            msg_line = line_no
+            continue
+        }
+
+        if ftl_starts_with_char(trimmed, 46) {
+            if !has_msg {
+                parse.problems_v.push(ftl_problem('', line_no, 'attribute without a message'))
+                continue
+            }
+            if eq_idx < 2 {
+                parse.problems_v.push(ftl_problem('', line_no, 'attribute has no id or value'))
+                continue
+            }
+            if has_attr {
+                var at = ftl_attr_t{key_v: attr_key, pattern_v: attr_pattern, vars_v: ftl_finalize_vars(ftl_scan_vars(attr_pattern))}
+                attrs.push(at)
+                has_attr = false
+            }
+            attr_key = ftl_trim(trimmed.slice(1, eq_idx))
+            attr_pattern = ftl_trim_left(trimmed.slice(eq_idx + 1, trimmed.len()))
+            attr_line = line_no
+            has_attr = attr_key != ''
+            if attr_key == '' {
+                parse.problems_v.push(ftl_problem('', line_no, 'attribute has no id'))
+            }
+            continue
+        }
+
+        // Continuation line.
+        if has_msg {
+            var cont = trimmed
+            if has_attr {
+                attr_pattern = ftl_append_pattern(attr_pattern, cont)
+            } else {
+                msg_pattern = ftl_append_pattern(msg_pattern, cont)
+            }
+        } else {
+            parse.problems_v.push(ftl_problem('', line_no, 'text outside a message'))
+        }
+    }
+
+    if has_msg {
+        if has_attr {
+            var at = ftl_attr_t{key_v: attr_key, pattern_v: attr_pattern, vars_v: ftl_finalize_vars(ftl_scan_vars(attr_pattern))}
+            attrs.push(at)
+        }
+        parse = ftl_finish_message(parse, msg_id, msg_pattern, msg_line, attrs)
+    }
+    return parse
+}
+
+fn ftl_merge_messages([ftl_message_t] base, [ftl_message_t] add):[ftl_message_t] {
+    var out = base
+    for int ai = 0; ai < add.len(); ai += 1 {
+        var m = add[ai]
+        var found = -1
+        for int bi = 0; bi < out.len(); bi += 1 {
+            if out[bi].id_v == m.id_v { found = bi }
+        }
+        if found >= 0 {
+            out[found] = m
+        } else {
+            out.push(m)
+        }
+    }
+    return out
+}
+
+fn ftl_source_messages(ftl_source_t src):[ftl_message_t] {
+    [ftl_message_t] msgs = []
+    for int fi = 0; fi < src.files_v.len(); fi += 1 {
+        var parsed = parse_ftl(src.files_v[fi])
+        msgs = ftl_merge_messages(msgs, parsed.messages_v)
+    }
+    return msgs
+}
+
+// ---------------------------------------------------------------------------
+// Translating a pattern
+// ---------------------------------------------------------------------------
+
+fn ftl_find_close(string s, int open):int {
+    var depth = 0
+    for int i = open; i < s.len(); i += 1 {
+        var b = s[i] as int
+        if b == 123 { depth += 1 }
+        if b == 125 {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+    }
+    return -1
+}
+
+fn ftl_find_arrow(string s):int {
+    for int i = 0; i < s.len() - 1; i += 1 {
+        if (s[i] as int) == 45 && (s[i + 1] as int) == 62 { return i }
+    }
+    return -1
+}
+
+fn ftl_arg_for([ftl_arg_t] args, string name):ftl_arg_t? {
+    for int i = 0; i < args.len(); i += 1 {
+        if args[i].name_v == name { return args[i] }
+    }
+    return null
+}
+
+fn ftl_num_text(ftl_arg_t arg):string {
+    if arg.is_num_v {
+        if arg.int_v as f32 == arg.num_v {
+            return fmt.sprintf('%d', arg.int_v)
+        }
+        return fmt.sprintf('%.2f', arg.num_v)
+    }
+    return arg.text_v
+}
+
+fn ftl_key_is_number(string key):int {
+    if key == '' { return 0 }
+    var all_digits = true
+    for int i = 0; i < key.len(); i += 1 {
+        var b = key[i] as int
+        if !(b >= 48 && b <= 57) { all_digits = false }
+    }
+    if all_digits { return 1 }
+    return 0
+}
+
+fn ftl_key_matches(string key, ftl_arg_t? arg):bool {
+    if arg is null { return false }
+    var a = arg as ftl_arg_t
+    var k = ftl_trim(key)
+    if a.is_num_v {
+        var k_num = ftl_key_is_number(k) == 1
+        if k_num {
+            var iv = k.to_int() catch e { -999999 }
+            if a.int_v as f32 == a.num_v { return iv == a.int_v }
+            return iv as f32 == a.num_v
+        }
+        if k == 'one' {
+            if a.int_v as f32 == a.num_v { return a.int_v == 1 || a.int_v == -1 }
+            return a.num_v == 1.0 || a.num_v == -1.0
+        }
+        return false
+    }
+    return k == a.text_v
+}
+
+fn ftl_render_placeable(string content, [ftl_arg_t] args, string original):string {
+    var arrow = ftl_find_arrow(content)
+    if arrow >= 0 {
+        var sel = ftl_trim(content.slice(0, arrow))
+        var name = sel
+        if ftl_starts_with_char(name, 36) { name = ftl_trim(name.slice(1, name.len())) }
+        var arg = ftl_arg_for(args, name)
+        var body = ftl_trim(content.slice(arrow + 2, content.len()))
+        // Render the selected variant with the same arguments: pass them via recursion.
+        [string] keys = []
+        [bool] stars = []
+        [string] vals = []
+        var n = body.len()
+        var i = 0
+        for int guard = 0; guard < n + 1; guard += 1 {
+            if i >= n { break }
+            var c0 = body[i] as int
+            if c0 == 32 || c0 == 9 || c0 == 10 || c0 == 13 { i += 1; continue }
+            var star = false
+            var marker = i
+            if c0 == 42 && i + 1 < n && (body[i + 1] as int) == 91 {
+                star = true
+                marker = i + 1
+            }
+            if (body[marker] as int) != 91 {
+                var j = i
+                for int g2 = 0; g2 < n + 1; g2 += 1 {
+                    if j >= n { break }
+                    var c = body[j] as int
+                    if c == 91 || (c == 42 && j + 1 < n && (body[j + 1] as int) == 91) { break }
+                    j += 1
+                }
+                i = j
+                continue
+            }
+            var close = ftl_find_char(body, 93, marker + 1)
+            if close < 0 { break }
+            var key = ftl_trim(body.slice(marker + 1, close))
+            var vstart = close + 1
+            var j = vstart
+            var depth = 0
+            for int g3 = 0; g3 < n + 1; g3 += 1 {
+                if j >= n { break }
+                var c = body[j] as int
+                if c == 123 { depth += 1 }
+                if c == 125 { depth -= 1 }
+                if depth == 0 && (c == 91 || (c == 42 && j + 1 < n && (body[j + 1] as int) == 91)) { break }
+                j += 1
+            }
+            keys.push(key)
+            stars.push(star)
+            vals.push(ftl_trim(body.slice(vstart, j)))
+            i = j
+        }
+        var chosen = -1
+        for int vi = 0; vi < keys.len(); vi += 1 {
+            if ftl_key_matches(keys[vi], arg) {
+                chosen = vi
+                break
+            }
+        }
+        if chosen < 0 {
+            for int vi = 0; vi < keys.len(); vi += 1 {
+                if stars[vi] { chosen = vi }
+            }
+        }
+        if chosen < 0 && vals.len() > 0 { chosen = vals.len() - 1 }
+        if chosen >= 0 {
+            return ftl_render(vals[chosen], args)
+        }
+        return original
+    }
+
+    // Variable reference: `$name`.
+    if ftl_starts_with_char(content, 36) {
+        var name = ftl_trim(content.slice(1, content.len()))
+        var arg = ftl_arg_for(args, name)
+        if !(arg is null) {
+            return ftl_num_text(arg as ftl_arg_t)
+        }
+    }
+    return original
+}
+
+fn ftl_render(string pattern, [ftl_arg_t] args):string {
+    var out = ''
+    var n = pattern.len()
+    var i = 0
+    for int guard = 0; guard < n + 1; guard += 1 {
+        if i >= n { break }
+        var next = i
+        var found = false
+        for int g2 = 0; g2 < n + 1; g2 += 1 {
+            if next >= n { break }
+            if (pattern[next] as int) == 123 {
+                found = true
+                break
+            }
+            next += 1
+        }
+        if !found {
+            out = out + pattern.slice(i, n)
+            break
+        }
+        if next > i {
+            out = out + pattern.slice(i, next)
+        }
+        var close = ftl_find_close(pattern, next)
+        if close < 0 {
+            out = out + '{'
+            i = next + 1
+            continue
+        }
+        var original = pattern.slice(next, close + 1)
+        var content = ftl_trim(pattern.slice(next + 1, close))
+        out = out + ftl_render_placeable(content, args, original)
+        i = close + 1
+    }
+    return out
+}
+
+// ---------------------------------------------------------------------------
+// Catalog lookup and global API
+// ---------------------------------------------------------------------------
+
+fn ftl_find_message([ftl_message_t] msgs, string id):ftl_message_t? {
+    for int step = 0; step < msgs.len(); step += 1 {
+        var idx = msgs.len() - 1 - step
+        if msgs[idx].id_v == id { return msgs[idx] }
+    }
+    return null
+}
+
+fn ftl_lookup_in_language(translation_language_t lang, string id, string attr, [ftl_arg_t] args):string? {
+    var msg = ftl_find_message(lang.messages_v, id)
+    if msg is null { return null }
+    var m = msg as ftl_message_t
+    var pattern = m.pattern_v
+    if attr != '' {
+        var has_attr = false
+        for int ai = 0; ai < m.attrs_v.len(); ai += 1 {
+            if m.attrs_v[ai].key_v == attr {
+                pattern = m.attrs_v[ai].pattern_v
+                has_attr = true
+            }
+        }
+        if !has_attr { return null }
+    }
+    return ftl_render(pattern, args)
+}
+
+fn ftl_lookup(string id, [ftl_arg_t] args):string {
+    if !g_i18n.installed_v { return id }
+    var dot = ftl_find_char(id, 46, 0)
+    var name = id
+    var attr = ''
+    if dot >= 0 {
+        name = id.slice(0, dot)
+        attr = id.slice(dot + 1, id.len())
+    }
+    var cur = g_i18n.current_v
+    if cur >= 0 && cur < g_i18n.languages_v.len() {
+        var found = ftl_lookup_in_language(g_i18n.languages_v[cur], name, attr, args)
+        if !(found is null) { return found as string }
+    }
+    if cur != 0 && g_i18n.languages_v.len() > 0 {
+        var src = g_i18n.languages_v[0]
+        var found = ftl_lookup_in_language(src, name, attr, args)
+        if !(found is null) { return found as string }
+    }
+    return id
+}
+
+pub fn translations_t.new():translations_t {
+    return translations_t{}
+}
+
+pub fn translations_t.tags(self):[string] {
+    [string] out = []
+    for int i = 0; i < self.sources_v.len(); i += 1 {
+        out.push(self.sources_v[i].tag_v)
+    }
+    return out
+}
+
+pub fn translations_t.add(self, string tag, string file):translations_t {
+    var out = self
+    var found = -1
+    var tag_l = ftl_lower(tag)
+    for int i = 0; i < out.sources_v.len(); i += 1 {
+        if ftl_lower(out.sources_v[i].tag_v) == tag_l { found = i }
+    }
+    if found >= 0 {
+        var src = out.sources_v[found]
+        src.files_v.push(file)
+        out.sources_v[found] = src
+    } else {
+        out.sources_v.push(ftl_source_t{tag_v: tag, files_v: [file]})
+    }
+    return out
+}
+
+pub fn translations_t.locale(self, string tag, core.locale_t locale):translations_t {
+    var out = self
+    var tag_l = ftl_lower(tag)
+    for int i = 0; i < out.sources_v.len(); i += 1 {
+        if ftl_lower(out.sources_v[i].tag_v) == tag_l {
+            var src = out.sources_v[i]
+            src.has_locale_v = true
+            src.locale_v = locale
+            out.sources_v[i] = src
+        }
+    }
+    return out
+}
+
+pub fn translations_t.check(self):[string] {
+    [string] problems = []
+    for int si = 0; si < self.sources_v.len(); si += 1 {
+        var src = self.sources_v[si]
+        for int fi = 0; fi < src.files_v.len(); fi += 1 {
+            var parsed = parse_ftl(src.files_v[fi])
+            for int pi = 0; pi < parsed.problems_v.len(); pi += 1 {
+                var p = parsed.problems_v[pi]
+                if p.has_line_v {
+                    problems.push(fmt.sprintf('%s: line %d: %s', p.tag_v + src.tag_v, p.line_v, p.text_v))
+                } else {
+                    problems.push(fmt.sprintf('%s: %s', src.tag_v, p.text_v))
+                }
+            }
+        }
+    }
+    if self.sources_v.len() <= 1 { return problems }
+    var source_tag = self.sources_v[0].tag_v
+    var source_msgs = ftl_source_messages(self.sources_v[0])
+
+    for int li = 1; li < self.sources_v.len(); li += 1 {
+        var tag = self.sources_v[li].tag_v
+        var msgs = ftl_source_messages(self.sources_v[li])
+        // Missing messages/attributes.
+        for int mi = 0; mi < source_msgs.len(); mi += 1 {
+            var sm = source_msgs[mi]
+            var found = false
+            for int oi = 0; oi < msgs.len(); oi += 1 {
+                if msgs[oi].id_v == sm.id_v { found = true }
+            }
+            if !found { problems.push(fmt.sprintf('%s: %s is missing', tag, sm.id_v)) }
+            for int ai = 0; ai < sm.attrs_v.len(); ai += 1 {
+                var attr_id = fmt.sprintf('%s.%s', sm.id_v, sm.attrs_v[ai].key_v)
+                var afound = false
+                for int oi = 0; oi < msgs.len(); oi += 1 {
+                    if msgs[oi].id_v == sm.id_v {
+                        for int oa = 0; oa < msgs[oi].attrs_v.len(); oa += 1 {
+                            if msgs[oi].attrs_v[oa].key_v == sm.attrs_v[ai].key_v { afound = true }
+                        }
+                    }
+                }
+                if !afound { problems.push(fmt.sprintf('%s: %s is missing', tag, attr_id)) }
+            }
+        }
+        // Extra messages/attributes.
+        for int oi = 0; oi < msgs.len(); oi += 1 {
+            var om = msgs[oi]
+            var found = false
+            for int mi = 0; mi < source_msgs.len(); mi += 1 {
+                if source_msgs[mi].id_v == om.id_v { found = true }
+            }
+            if !found { problems.push(fmt.sprintf('%s: %s is not in %s', tag, om.id_v, source_tag)) }
+            for int oa = 0; oa < om.attrs_v.len(); oa += 1 {
+                var attr_id = fmt.sprintf('%s.%s', om.id_v, om.attrs_v[oa].key_v)
+                var afound = false
+                for int mi = 0; mi < source_msgs.len(); mi += 1 {
+                    if source_msgs[mi].id_v == om.id_v {
+                        for int sa = 0; sa < source_msgs[mi].attrs_v.len(); sa += 1 {
+                            if source_msgs[mi].attrs_v[sa].key_v == om.attrs_v[oa].key_v { afound = true }
+                        }
+                    }
+                }
+                if !afound { problems.push(fmt.sprintf('%s: %s is not in %s', tag, attr_id, source_tag)) }
+            }
+        }
+        // Variables differ.
+        for int mi = 0; mi < source_msgs.len(); mi += 1 {
+            var sm = source_msgs[mi]
+            for int oi = 0; oi < msgs.len(); oi += 1 {
+                if msgs[oi].id_v == sm.id_v {
+                    var om = msgs[oi]
+                    if ftl_vars_sig(sm.vars_v) != ftl_vars_sig(om.vars_v) {
+                        problems.push(fmt.sprintf('%s: %s uses %s, %s uses %s', tag, sm.id_v, ftl_list_vars(om.vars_v), source_tag, ftl_list_vars(sm.vars_v)))
+                    }
+                    for int sa = 0; sa < sm.attrs_v.len(); sa += 1 {
+                        for int oa = 0; oa < om.attrs_v.len(); oa += 1 {
+                            if om.attrs_v[oa].key_v == sm.attrs_v[sa].key_v {
+                                var sv = sm.attrs_v[sa].vars_v
+                                var ov = om.attrs_v[oa].vars_v
+                                if ftl_vars_sig(sv) != ftl_vars_sig(ov) {
+                                    var aid = fmt.sprintf('%s.%s', sm.id_v, sm.attrs_v[sa].key_v)
+                                    problems.push(fmt.sprintf('%s: %s uses %s, %s uses %s', tag, aid, ftl_list_vars(ov), source_tag, ftl_list_vars(sv)))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return problems
+}
+
+fn ftl_sort_strings([string] arr):[string] {
+    var out = arr
+    for int i = 0; i < out.len(); i += 1 {
+        for int j = i + 1; j < out.len(); j += 1 {
+            if out[j] < out[i] {
+                var tmp = out[i]
+                out[i] = out[j]
+                out[j] = tmp
+            }
+        }
+    }
+    return out
+}
+
+fn ftl_vars_sig([string] vars):string {
+    var sorted = ftl_sort_strings(vars)
+    var sig = ''
+    for int i = 0; i < sorted.len(); i += 1 {
+        sig = sig + '$' + sorted[i] + ','
+    }
+    return sig
+}
+
+fn ftl_list_vars([string] vars):string {
+    var sorted = ftl_sort_strings(vars)
+    if sorted.len() == 0 { return 'no variables' }
+    var out = ''
+    for int i = 0; i < sorted.len(); i += 1 {
+        if i > 0 { out = out + ', ' }
+        out = out + '$' + sorted[i]
+    }
+    return out
+}
+
+fn ftl_tag_matches(string requested, string available):bool {
+    var r = ftl_lower(requested)
+    var a = ftl_lower(available)
+    if r == a { return true }
+    // Region-less requested tag matches a regional available tag, and the
+    // other way round for base language lookup.
+    var r_dash = ftl_find_char(r, 45, 0)
+    var a_dash = ftl_find_char(a, 45, 0)
+    var r_lang = r
+    if r_dash >= 0 { r_lang = r.slice(0, r_dash) }
+    var a_lang = a
+    if a_dash >= 0 { a_lang = a.slice(0, a_dash) }
+    if r_lang == a_lang && (r_dash < 0 || a_dash < 0) { return true }
+    return false
+}
+
+fn ftl_choose_index([translation_language_t] langs, [string] requested):int {
+    for int ri = 0; ri < requested.len(); ri += 1 {
+        for int li = 0; li < langs.len(); li += 1 {
+            if ftl_tag_matches(requested[ri], langs[li].tag_v) { return li }
+        }
+    }
+    return -1
+}
+
+// Headless Linux build: preferred language list is the default English unless
+// the app sets the language explicitly with set_language / Ui::set_language.
+pub fn preferred_languages():[string] {
+    return ['en-US']
+}
+
+pub fn translations_t.install(self) {
+    [translation_language_t] langs = []
+    for int si = 0; si < self.sources_v.len(); si += 1 {
+        var src = self.sources_v[si]
+        var lang = translation_language_t{
+            tag_v: src.tag_v,
+            messages_v: ftl_source_messages(src),
+            has_locale_v: src.has_locale_v,
+            locale_v: src.locale_v,
+        }
+        langs.push(lang)
+    }
+    g_i18n.languages_v = langs
+    g_i18n.installed_v = true
+    var chosen = ftl_choose_index(langs, preferred_languages())
+    if chosen < 0 { chosen = 0 }
+    g_i18n.current_v = chosen
+    g_i18n.revision_v += 1
+}
+
+pub fn language():string? {
+    if !g_i18n.installed_v { return null }
+    if g_i18n.current_v < 0 || g_i18n.current_v >= g_i18n.languages_v.len() { return null }
+    return g_i18n.languages_v[g_i18n.current_v].tag_v
+}
+
+pub fn languages():[string] {
+    [string] out = []
+    for int i = 0; i < g_i18n.languages_v.len(); i += 1 {
+        out.push(g_i18n.languages_v[i].tag_v)
+    }
+    return out
+}
+
+pub fn current_index():int {
+    if !g_i18n.installed_v { return -1 }
+    return g_i18n.current_v
+}
+
+pub fn revision():int {
+    return g_i18n.revision_v
+}
+
+pub fn set_language(string tag):bool {
+    if !g_i18n.installed_v { return false }
+    var idx = ftl_choose_index(g_i18n.languages_v, [tag])
+    if idx < 0 { return false }
+    if g_i18n.current_v != idx {
+        g_i18n.current_v = idx
+        g_i18n.revision_v += 1
+    }
+    return true
+}
+
+pub fn current_locale():core.locale_t? {
+    if !g_i18n.installed_v { return null }
+    if g_i18n.current_v < 0 || g_i18n.current_v >= g_i18n.languages_v.len() { return null }
+    var lang = g_i18n.languages_v[g_i18n.current_v]
+    if lang.has_locale_v { return lang.locale_v }
+    return core.locale_t.for_language(lang.tag_v)
+}
+
+pub fn locale_tag(string tag):core.locale_t? {
+    return core.locale_t.for_language(tag)
+}
+
+pub fn message(string id):message_t {
+    return message_t{id_v: id, args_v: []}
+}
+
+pub fn message_t.arg_text(self, string name, string text):message_t {
+    var out = self
+    var found = false
+    for int i = 0; i < out.args_v.len(); i += 1 {
+        if out.args_v[i].name_v == name {
+            var a = out.args_v[i]
+            a.is_num_v = false
+            a.text_v = text
+            out.args_v[i] = a
+            found = true
+        }
+    }
+    if !found {
+        out.args_v.push(ftl_arg_t{name_v: name, is_num_v: false, text_v: text})
+    }
+    return out
+}
+
+pub fn message_t.arg_int(self, string name, int value):message_t {
+    var out = self
+    var found = false
+    for int i = 0; i < out.args_v.len(); i += 1 {
+        if out.args_v[i].name_v == name {
+            var a = out.args_v[i]
+            a.is_num_v = true
+            a.int_v = value
+            a.num_v = value as f32
+            out.args_v[i] = a
+            found = true
+        }
+    }
+    if !found {
+        out.args_v.push(ftl_arg_t{name_v: name, is_num_v: true, int_v: value, num_v: value as f32})
+    }
+    return out
+}
+
+pub fn message_t.arg_num(self, string name, f32 value):message_t {
+    var out = self
+    var found = false
+    for int i = 0; i < out.args_v.len(); i += 1 {
+        if out.args_v[i].name_v == name {
+            var a = out.args_v[i]
+            a.is_num_v = true
+            a.int_v = value as int
+            a.num_v = value
+            out.args_v[i] = a
+            found = true
+        }
+    }
+    if !found {
+        out.args_v.push(ftl_arg_t{name_v: name, is_num_v: true, int_v: value as int, num_v: value})
+    }
+    return out
+}
+
+pub fn message_t.text(self):string {
+    return ftl_lookup(self.id_v, self.args_v)
+}
+
+pub fn message_t.display(self):string {
+    return self.text()
+}
+
+// Convenience one-call lookups, the Nax form of CPUI's `t!` macro.
+pub fn text(string id):string {
+    return ftl_lookup(id, [])
+}
+
+pub fn text_int(string id, string name, int value):string {
+    var m = message(id).arg_int(name, value)
+    return m.text()
+}
+
+pub fn text_arg(string id, string name, string value):string {
+    var m = message(id).arg_text(name, value)
+    return m.text()
+}

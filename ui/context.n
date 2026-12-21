@@ -52,6 +52,7 @@ pub type frame_output_t = struct {
     bool request_close_v = false
     bool hide_window_v = false
     [window_t] open_windows_v = []
+    [open_req_t] open_requests_v = []
 }
 
 pub fn frame_output_t.drawn(self):bool { return self.drawn_v }
@@ -100,6 +101,7 @@ pub fn frame_output_t.close_window(self):bool { return self.close_window_v }
 pub fn frame_output_t.request_close(self):bool { return self.request_close_v }
 pub fn frame_output_t.hide_window(self):bool { return self.hide_window_v }
 pub fn frame_output_t.open_windows(self):[window_t] { return self.open_windows_v }
+pub fn frame_output_t.open_requests(self):[open_req_t] { return self.open_requests_v }
 
 fn bit_i(bool on):int {
     if on { return 1 }
@@ -170,22 +172,54 @@ pub type context_t = struct {
     f32 zoom_v = 1.0
     f64 frame_time_v = 0.0
     context_state_t state_v = context_state_t{}
+    window_t window_v = window_t{}
+    [window_t] windows_v = []
+    [window_t] hidden_windows_v = []
     string last_title_v = ''
     bool profile_v = false
     bool inspect_v = false
     [node_t] last_nodes = []
 }
 
+fn context_text_scale_now(ptr<context_t> c):f32 {
+    if c.text_scale_v.system_v { return c.system_text_scale_v }
+    return c.text_scale_v.value
+}
+
+fn context_pick_theme(core.theme_t light, core.theme_t dark, core.appearance_t appearance, bool system_dark):core.theme_t {
+    if appearance == core.appearance_t.DARK {
+        return dark
+    }
+    if appearance == core.appearance_t.LIGHT {
+        return light
+    }
+    if system_dark {
+        return dark
+    }
+    return light
+}
+
+fn context_apply_theme(ptr<context_t> c) {
+    var base = context_pick_theme(c.theme_light_v, c.theme_dark_v, c.appearance_v, c.system_dark_v)
+    var scale = context_text_scale_now(c)
+    if scale <= 0.0 { scale = 1.0 }
+    c.theme_v = base.with_text_scale(scale)
+    c.state_v.theme_val = c.theme_v
+}
+
 pub fn context_t.new(core.theme_t theme):context_t {
     var c = context_t{}
-    c.theme_v = theme
-    c.theme_light_v = theme
-    c.theme_dark_v = theme
+    var base = theme.with_text_scale(1.0)
+    c.theme_light_v = base
+    c.theme_dark_v = base
+    c.theme_v = base
     c.locale_v = core.locale_t.en()
     c.text_scale_v = core.text_scale_t.system()
     c.system_text_scale_v = 1.0
     c.zoom_v = 1.0
-    c.state_v.theme_val = theme
+    c.window_v = window_t.main()
+    c.windows_v = [window_t.main()]
+    c.state_v.theme_val = base
     c.state_v.locale = 'en-US'
     c.state_v.text_scale = core.text_scale_t.system()
     return c
@@ -195,16 +229,40 @@ pub fn context_t.theme(self):core.theme_t {
     return self.theme_v
 }
 
+pub fn context_t.window(self):window_t {
+    return self.window_v
+}
+
+pub fn context_t.windows(self):[window_t] {
+    return self.windows_v
+}
+
+pub fn context_t.set_windows(*self, window_t window, [window_t] open) {
+    self.window_v = window
+    self.windows_v = open
+}
+
+pub fn context_t.hidden_windows(self):[window_t] {
+    return self.hidden_windows_v
+}
+
+pub fn context_t.is_window_open(self, window_t window):bool {
+    for int i = 0; i < self.windows_v.len(); i += 1 {
+        if self.windows_v[i].eq(window) { return true }
+    }
+    return false
+}
+
 pub fn context_t.set_theme(*self, core.theme_t theme) {
-    self.theme_v = theme
-    self.state_v.theme_val = theme
+    self.set_themes(theme, theme)
 }
 
 pub fn context_t.set_themes(*self, core.theme_t light, core.theme_t dark) {
-    self.theme_light_v = light
-    self.theme_dark_v = dark
-    self.theme_v = context_pick_theme(light, dark, self.appearance_v, self.system_dark_v)
-    self.state_v.theme_val = self.theme_v
+    // Kept at text scale 1; the context's text scale applies when shown.
+    self.theme_light_v = light.with_text_scale(1.0)
+    self.theme_dark_v = dark.with_text_scale(1.0)
+    context_apply_theme(self)
+    self.state_v.repaint_requested = true
 }
 
 pub fn context_t.appearance(self):core.appearance_t {
@@ -213,8 +271,8 @@ pub fn context_t.appearance(self):core.appearance_t {
 
 pub fn context_t.set_appearance(*self, core.appearance_t appearance) {
     self.appearance_v = appearance
-    self.theme_v = context_pick_theme(self.theme_light_v, self.theme_dark_v, appearance, self.system_dark_v)
-    self.state_v.theme_val = self.theme_v
+    context_apply_theme(self)
+    self.state_v.repaint_requested = true
 }
 
 pub fn context_t.system_dark(self):bool {
@@ -223,8 +281,8 @@ pub fn context_t.system_dark(self):bool {
 
 pub fn context_t.set_system_dark(*self, bool dark) {
     self.system_dark_v = dark
-    self.theme_v = context_pick_theme(self.theme_light_v, self.theme_dark_v, self.appearance_v, dark)
-    self.state_v.theme_val = self.theme_v
+    context_apply_theme(self)
+    self.state_v.repaint_requested = true
 }
 
 pub fn context_t.locale(self):core.locale_t {
@@ -241,9 +299,12 @@ pub fn context_t.zoom(self):f32 {
 }
 
 pub fn context_t.set_zoom(*self, f32 zoom) {
-    if zoom > 0.0 {
-        self.zoom_v = zoom
-    }
+    var z = zoom
+    if z < 0.5 { z = 0.5 }
+    if z > 3.0 { z = 3.0 }
+    self.zoom_v = z
+    self.state_v.zoom_val = z
+    self.state_v.repaint_requested = true
 }
 
 pub fn context_t.text_scale(self):core.text_scale_t {
@@ -253,11 +314,15 @@ pub fn context_t.text_scale(self):core.text_scale_t {
 pub fn context_t.set_text_scale(*self, core.text_scale_t scale) {
     self.text_scale_v = scale
     self.state_v.text_scale = scale
+    context_apply_theme(self)
+    self.state_v.repaint_requested = true
 }
 
 pub fn context_t.set_system_text_scale(*self, f32 scale) {
     if scale > 0.0 {
         self.system_text_scale_v = scale
+        context_apply_theme(self)
+        self.state_v.repaint_requested = true
     }
 }
 
@@ -273,17 +338,12 @@ pub fn context_t.request_repaint(*self) {
     self.state_v.repaint_requested = true
 }
 
-fn context_pick_theme(core.theme_t light, core.theme_t dark, core.appearance_t appearance, bool system_dark):core.theme_t {
-    if appearance == core.appearance_t.DARK {
-        return dark
+fn context_remove_window(ptr<context_t> c, window_t window) {
+    [window_t] kept = []
+    for int i = 0; i < c.windows_v.len(); i += 1 {
+        if !c.windows_v[i].eq(window) { kept.push(c.windows_v[i]) }
     }
-    if appearance == core.appearance_t.LIGHT {
-        return light
-    }
-    if system_dark {
-        return dark
-    }
-    return light
+    c.windows_v = kept
 }
 
 fn context_rect_changed(core.rect_t a, core.rect_t b):bool {
@@ -364,8 +424,15 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
     u.theme_val = self.theme_v
     u.inp = &self.input
     u.state_p = &self.state_v
-    u.width_logical = target.logical_w_v as f32
-    u.height_logical = target.logical_h_v as f32
+    u.ctx_p = self
+    u.window_v = self.window_v
+    var zoom = self.zoom_v
+    if zoom < 0.5 { zoom = 0.5 }
+    if zoom > 3.0 { zoom = 3.0 }
+    var lw = (target.logical_w_v as f32) / zoom
+    var lh = (target.logical_h_v as f32) / zoom
+    u.width_logical = lw
+    u.height_logical = lh
     u.scale_v = target.scale_v
     u.elapsed_v = self.input.time
     u.locale_p = &self.locale_v
@@ -391,6 +458,20 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
     }
 
     app.ui(&u)
+    // ui.set_zoom() called during the build applies immediately: recompute the
+    // logical viewport and root rect before layout and rasterization.
+    var zoom_after = self.zoom_v
+    if zoom_after < 0.5 { zoom_after = 0.5 }
+    if zoom_after > 3.0 { zoom_after = 3.0 }
+    if zoom_after != zoom {
+        zoom = zoom_after
+        lw = (target.logical_w_v as f32) / zoom
+        lh = (target.logical_h_v as f32) / zoom
+        u.width_logical = lw
+        u.height_logical = lh
+        u.nodes[0].rect = core.rect_t.new(0.0, 0.0, lw, lh)
+        u.nodes[0].content = u.nodes[0].rect
+    }
     // Finalize regular widgets first; deferred overlays are appended and
     // finalized afterwards so popups are topmost for hit-testing/press capture.
     ui_finalize_all(&u)
@@ -488,7 +569,7 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
         // Nothing changed: keep the existing pixels and snapshot untouched.
         target.dirty = false
     } else {
-        var fr = core.frame_t.new(cv, target.scale_v, target.logical_w_v as f32, target.logical_h_v as f32, self.theme_v)
+        var fr = core.frame_t.new(cv, target.scale_v * zoom, u.width_logical, u.height_logical, self.theme_v)
         if full {
             var full_phys = core.rect_t.new(0.0, 0.0, cv.width_v as f32, cv.height_v as f32)
             if !target.transparent {
@@ -502,7 +583,7 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
         } else {
             for int di = 0; di < dirty.len(); di += 1 {
                 var dr = dirty[di]
-                var sc = target.scale_v
+                var sc = target.scale_v * zoom
                 var dr_phys = core.rect_t.new(dr.x * sc, dr.y * sc, dr.w * sc, dr.h * sc)
                 if !target.transparent {
                     cv.fill_rect(dr_phys, self.theme_v.background)
@@ -636,6 +717,18 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
         out.window_maximized_v = st.maximize_val
         st.maximize_set = false
     }
+    if st.has_window_pos_request {
+        out.has_window_pos_v = true
+        out.window_x_v = st.window_pos_x
+        out.window_y_v = st.window_pos_y
+        st.has_window_pos_request = false
+    }
+    if st.has_window_size_request {
+        out.has_window_size_v = true
+        out.window_w_v = st.window_resize_w
+        out.window_h_v = st.window_resize_h
+        st.has_window_size_request = false
+    }
     out.minimize_window_v = st.minimize_requested
     st.minimize_requested = false
     out.focus_window_v = st.focus_window_requested
@@ -644,9 +737,37 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
     st.drag_window = false
     out.quit_v = st.quit_requested
     st.quit_requested = false
+    out.close_window_v = st.close_window_requested
+    st.close_window_requested = false
+    out.request_close_v = st.request_close_requested
+    st.request_close_requested = false
+    out.hide_window_v = st.hide_window_requested
+    st.hide_window_requested = false
 
-    for int i = 0; i < self.state_v.pending_open.len(); i += 1 {
-        out.open_windows_v.push(self.state_v.pending_open[i].window)
+    // Open requests are emitted like CPUI's FrameOutput::open_windows. The
+    // headless context also updates its own window list so the next frame's
+    // Ui::is_window_open() sees newly opened windows.
+    for int i = 0; i < st.pending_open.len(); i += 1 {
+        var req = st.pending_open[i]
+        out.open_windows_v.push(req.window)
+        out.open_requests_v.push(req)
+        var exists = false
+        for int wi = 0; wi < self.windows_v.len(); wi += 1 {
+            if self.windows_v[wi].eq(req.window) { exists = true }
+        }
+        if !exists { self.windows_v.push(req.window) }
+    }
+    st.pending_open = []
+    if out.close_window_v {
+        context_remove_window(self, self.window_v)
+    }
+    if out.request_close_v {
+        if app.close_requested(self.window_v) {
+            context_remove_window(self, self.window_v)
+        }
+    }
+    if out.hide_window_v {
+        self.hidden_windows_v.push(self.window_v)
     }
     return out
 }
