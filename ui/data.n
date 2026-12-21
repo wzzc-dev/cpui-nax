@@ -1,0 +1,3911 @@
+mod ui
+
+import fmt
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// Data widgets and interaction-heavy components (phase 3):
+// virtualized List / KeyedList, Table, Select, Combobox, Calendar / DatePicker,
+// ColorPicker, Tree, ToggleGroup. Nax adaptations are documented in CHANGELOG.md.
+// ---------------------------------------------------------------------------
+
+// --- shared array helpers ---------------------------------------------------
+
+fn arr_has_string([string] arr, string val):bool {
+    for int i = 0; i < arr.len(); i += 1 {
+        if arr[i] == val { return true }
+    }
+    return false
+}
+
+fn arr_has_int([int] arr, int val):bool {
+    for int i = 0; i < arr.len(); i += 1 {
+        if arr[i] == val { return true }
+    }
+    return false
+}
+
+fn arr_remove_string([string] arr, string val):[string] {
+    [string] out = []
+    for int i = 0; i < arr.len(); i += 1 {
+        if arr[i] != val { out.push(arr[i]) }
+    }
+    return out
+}
+
+fn arr_remove_int([int] arr, int val):[int] {
+    [int] out = []
+    for int i = 0; i < arr.len(); i += 1 {
+        if arr[i] != val { out.push(arr[i]) }
+    }
+    return out
+}
+
+fn arr_copy_int([int] arr):[int] {
+    [int] out = []
+    for int i = 0; i < arr.len(); i += 1 {
+        out.push(arr[i])
+    }
+    return out
+}
+
+fn arr_copy_f32([f32] arr):[f32] {
+    [f32] out = []
+    for int i = 0; i < arr.len(); i += 1 {
+        out.push(arr[i])
+    }
+    return out
+}
+
+fn arr_copy_string([string] arr):[string] {
+    [string] out = []
+    for int i = 0; i < arr.len(); i += 1 {
+        out.push(arr[i])
+    }
+    return out
+}
+
+// Case-insensitive ASCII fold used for combobox filtering.
+fn fold_lower(string s):string {
+    var letters = 'abcdefghijklmnopqrstuvwxyz'
+    var out = ''
+    for int i = 0; i < s.len(); i += 1 {
+        var c = s[i] as int
+        if c >= 97 && c <= 122 {
+            var idx = c - 97
+            out = out + core.s_sub(letters, idx, idx + 1)
+        } else if c >= 65 && c <= 90 {
+            var idx2 = c - 65
+            out = out + core.s_sub(letters, idx2, idx2 + 1)
+        } else {
+            out = out + core.s_sub(s, i, i + 1)
+        }
+    }
+    return out
+}
+
+fn lower_has(string hay, string needle):bool {
+    var h = fold_lower(hay)
+    var n = fold_lower(needle)
+    if n == '' { return true }
+    var hl = h.len()
+    var nl = n.len()
+    if nl > hl { return false }
+    for int i = 0; i <= hl - nl; i += 1 {
+        if core.s_sub(h, i, i + nl) == n { return true }
+    }
+    return false
+}
+
+// --- scroll state -----------------------------------------------------------
+
+pub type scroll_setup_t = struct {
+    core.scrollbar_show_t show = core.scrollbar_show_t.AUTO
+    bool gutter = false
+    int snap = 0
+    bool smooth = false
+}
+
+pub type scroll_metrics_t = struct {
+    f32 content_h_v = 0.0
+    f32 viewport_h_v = 0.0
+    f32 offset_v = 0.0
+    f32 max_offset_v = 0.0
+}
+
+pub fn scroll_metrics_t.content_height(self):f32 { return self.content_h_v }
+pub fn scroll_metrics_t.viewport_height(self):f32 { return self.viewport_h_v }
+pub fn scroll_metrics_t.offset(self):f32 { return self.offset_v }
+pub fn scroll_metrics_t.max_offset(self):f32 { return self.max_offset_v }
+
+pub type top_row_t = struct {
+    int row_v = 0
+    f32 offset_v = 0.0
+}
+
+pub fn top_row_t.row(self):int { return self.row_v }
+pub fn top_row_t.offset(self):f32 { return self.offset_v }
+
+fn scroll_ensure(ptr<context_state_t> st, int id):int {
+    for int i = 0; i < st.scroll_ids.len(); i += 1 {
+        if st.scroll_ids[i] == id { return i }
+    }
+    var idx = st.scroll_ids.len()
+    st.scroll_ids.push(id)
+    st.scroll_offsets.push(0.0)
+    st.scroll_limits.push(0.0)
+    st.scroll_row_hs.push(28.0)
+    st.scroll_contents.push(0.0)
+    st.scroll_views.push(0.0)
+    return idx
+}
+
+fn scroll_find(ptr<context_state_t> st, int id):int {
+    for int i = 0; i < st.scroll_ids.len(); i += 1 {
+        if st.scroll_ids[i] == id { return i }
+    }
+    return -1
+}
+
+fn scroll_get_offset(ptr<ui_t> ui, int id):f32 {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = scroll_find(st, id)
+    if i < 0 { return 0.0 }
+    return st.scroll_offsets[i]
+}
+
+fn scroll_get_limit(ptr<ui_t> ui, int id):f32 {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = scroll_find(st, id)
+    if i < 0 { return 0.0 }
+    return st.scroll_limits[i]
+}
+
+fn scroll_get_row_h(ptr<ui_t> ui, int id):f32 {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = scroll_find(st, id)
+    if i < 0 { return 28.0 }
+    return st.scroll_row_hs[i]
+}
+
+fn scroll_set_offset_internal(ptr<ui_t> ui, int id, f32 off):f32 {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = scroll_ensure(st, id)
+    var lo = 0.0 as f32
+    var hi = st.scroll_limits[i]
+    var out = off
+    if out < lo { out = lo }
+    if out > hi { out = hi }
+    st.scroll_offsets[i] = out
+    return out
+}
+
+pub fn ui_t.scroll_offset(*self, response_t resp):f32 {
+    return scroll_get_offset(self, resp.id())
+}
+
+pub fn ui_t.scroll_offset_x(*self, response_t resp):f32 {
+    return 0.0
+}
+
+pub fn ui_t.scroll_metrics(*self, response_t resp):scroll_metrics_t {
+    var st = self.state_p as ptr<context_state_t>
+    var i = scroll_find(st, resp.id())
+    if i < 0 { return scroll_metrics_t{} }
+    var view = st.scroll_views[i]
+    if view <= 0.0 { view = resp.rect().h }
+    return scroll_metrics_t{
+        content_h_v: st.scroll_contents[i],
+        viewport_h_v: view,
+        offset_v: st.scroll_offsets[i],
+        max_offset_v: st.scroll_limits[i],
+    }
+}
+
+pub fn ui_t.scroll_viewport(*self, response_t resp):core.rect_t {
+    var st = self.state_p as ptr<context_state_t>
+    var id = resp.id()
+    if id >= 0 && id < st.prev_rects.len() {
+        return st.prev_rects[id]
+    }
+    return resp.rect()
+}
+
+pub fn ui_t.is_scrolled_to_end(*self, response_t resp):bool {
+    var off = scroll_get_offset(self, resp.id())
+    var lim = scroll_get_limit(self, resp.id())
+    return off >= lim - 1.0
+}
+
+pub fn ui_t.scroll_to_end(*self, response_t resp) {
+    scroll_set_offset_internal(self, resp.id(), scroll_get_limit(self, resp.id()))
+}
+
+pub fn ui_t.set_scroll_offset(*self, response_t resp, f32 offset) {
+    scroll_set_offset_internal(self, resp.id(), offset)
+}
+
+pub fn ui_t.set_scroll_offset_x(*self, response_t resp, f32 offset) {
+    // Horizontal scroll state is not tracked in the phase-3 headless list adapter.
+}
+
+pub fn ui_t.set_top_row(*self, response_t resp, int row, f32 offset) {
+    var rh = scroll_get_row_h(self, resp.id())
+    scroll_set_offset_internal(self, resp.id(), row as f32 * rh + offset)
+}
+
+pub fn ui_t.top_row(*self, response_t resp):top_row_t {
+    var id = resp.id()
+    var rh = scroll_get_row_h(self, id)
+    var lim = scroll_get_limit(self, id)
+    var off = scroll_get_offset(self, id)
+    if off > lim { off = lim }
+    var rh2 = rh
+    if rh2 < 1.0 { rh2 = 1.0 }
+    var row = (off / rh2) as int
+    var top = off - row as f32 * rh2
+    if top < 0.0 { top = 0.0 }
+    return top_row_t{row_v: row, offset_v: top}
+}
+
+pub fn ui_t.scroll_to_row(*self, response_t resp, int row) {
+    var id = resp.id()
+    var rh = scroll_get_row_h(self, id)
+    scroll_set_offset_internal(self, id, row as f32 * rh)
+}
+
+// --- virtual List / KeyedList ----------------------------------------------
+
+pub type list_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    int rows = 0
+    f32 row_h = 28.0
+}
+
+pub type keyed_list_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    int rows = 0
+    f32 row_h = 28.0
+    key_fn_t? key_fn = null
+}
+
+fn list_ui(list_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+fn keyed_ui(keyed_list_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+fn list_no_key(int row):string {
+    return ''
+}
+
+fn list_view_h(ptr<ui_t> ui, int idx):f32 {
+    var st = ui.state_p as ptr<context_state_t>
+    if idx >= 0 && idx < st.prev_rects.len() && st.prev_rects[idx].h > 0.0 {
+        return st.prev_rects[idx].h
+    }
+    var n = ui.nodes[idx]
+    var sz = n.style.sizing_h
+    if sz.kind == core.SIZING_FIXED { return sz.value }
+    if sz.kind == core.SIZING_FILL || sz.kind == core.SIZING_GROW {
+        var ah = ui.available_height()
+        if ah > 0.0 { return ah }
+        return 240.0
+    }
+    return 240.0
+}
+
+fn list_prev_rect(ptr<ui_t> ui, int idx):core.rect_t {
+    var st = ui.state_p as ptr<context_state_t>
+    if idx >= 0 && idx < st.prev_rects.len() {
+        return st.prev_rects[idx]
+    }
+    return core.rect_t{}
+}
+
+fn list_build(ptr<ui_t> ui, int idx, int rows, f32 row_h, bool stick, key_fn_t kfn, fn(ptr<ui_t>, int):void cb):response_t {
+    if row_h < 1.0 { row_h = 1.0 }
+    var st = ui.state_p as ptr<context_state_t>
+    var sidx = scroll_ensure(st, idx)
+    var old_content = st.scroll_contents[sidx]
+    var old_limit = st.scroll_limits[sidx]
+    var view = list_view_h(ui, idx)
+    var content = rows as f32 * row_h
+    var max_off = content - view
+    if max_off < 0.0 { max_off = 0.0 }
+    var off = st.scroll_offsets[sidx]
+    if stick {
+        if old_content <= 0.0 && rows > 0 {
+            off = max_off
+        } else if off >= old_limit - 1.0 {
+            off = max_off
+        }
+    }
+    if off < 0.0 { off = 0.0 }
+    if off > max_off { off = max_off }
+
+    var inp = ui.inp_ptr()
+    var prev = list_prev_rect(ui, idx)
+    var has_prev = prev.w > 0.0 && prev.h > 0.0
+    var cur_node = ui.nodes[idx]
+    var n_show = cur_node.scrollbar_v
+
+    if has_prev && inp.has_pointer {
+        var px = inp.pointer.x
+        var py = inp.pointer.y
+        var inside = px >= prev.x && px <= prev.right() && py >= prev.y && py <= prev.bottom()
+        if inside && inp.scroll != 0.0 {
+            off = off + inp.scroll
+        }
+        // Simple scrollbar thumb drag along the right edge.
+        if inside && inp.down && n_show != core.scrollbar_show_t.NEVER && px >= prev.right() - 14.0 {
+            var track = prev.h - 16.0
+            if track > 1.0 {
+                var ratio = (py - prev.y - 8.0) / track
+                if ratio < 0.0 { ratio = 0.0 }
+                if ratio > 1.0 { ratio = 1.0 }
+                off = ratio * max_off
+            }
+        }
+    }
+    if st.focused_id == idx {
+        var page = view
+        if page < row_h * 3.0 { page = row_h * 3.0 }
+        if inp.key_pressed(core.key_t.ARROW_DOWN) { off = off + row_h }
+        if inp.key_pressed(core.key_t.ARROW_UP) { off = off - row_h }
+        if inp.key_pressed(core.key_t.PAGE_DOWN) { off = off + page }
+        if inp.key_pressed(core.key_t.PAGE_UP) { off = off - page }
+        if inp.key_pressed(core.key_t.HOME) { off = 0.0 }
+        if inp.key_pressed(core.key_t.END) { off = max_off }
+    }
+    if off < 0.0 { off = 0.0 }
+    if off > max_off { off = max_off }
+
+    st.scroll_offsets[sidx] = off
+    st.scroll_limits[sidx] = max_off
+    st.scroll_row_hs[sidx] = row_h
+    st.scroll_contents[sidx] = content
+    st.scroll_views[sidx] = view
+
+    var nd = ui.nodes[idx]
+    nd.scroll_offset_v = off
+    nd.scroll_content_v = content
+    nd.scroll_view_v = view
+    nd.scroll_row_h_v = row_h
+    ui.nodes[idx] = nd
+    // Finalize the scroll container before its virtual rows. Rows are added
+    // afterwards so a pressed row/child wins over the container's press.
+    var list_resp = ui_node_response(ui, idx)
+
+    if rows > 0 && view > 0.0 {
+        var start = (off / row_h) as int
+        if start < 0 { start = 0 }
+        if start > rows { start = rows }
+        var end = ((off + view) / row_h) as int + 1
+        if end < start + 1 { end = start + 1 }
+        if end > rows { end = rows }
+
+        var gutter_w = 0.0 as f32
+        if nd.scroll_gutter_v { gutter_w = 12.0 }
+        var right_inset = gutter_w
+
+        var prev_parent = ui.parent
+        var row_clip = prev
+        for int i = start; i < end; i += 1 {
+            var rn = node_t{}
+            rn.kind = node_kind_t.BOX
+            rn.style = core.style_t.row().absolute().left(0.0).right(right_inset).top(i as f32 * row_h - off).h(row_h).items_center().gap(8.0).px(8.0)
+            rn.key_v = kfn(i)
+            if has_prev {
+                rn.hit_clipped_v = true
+                rn.hit_clip_v = row_clip
+            }
+            var widx = ui_add_child_at(ui, idx, rn)
+            ui.parent = widx
+            cb(ui, i)
+            ui.parent = prev_parent
+        }
+    }
+    return list_resp
+}
+
+pub fn ui_t.list(*self, int rows):list_t {
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    var rh = self.theme_val.row_height
+    self.nodes[idx].style = core.style_t.column().w_fill().h(240.0).overflow_hidden().gap_y(0.0)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].scroll_row_h_v = rh
+    self.nodes[idx].scrollbar_v = core.scrollbar_show_t.AUTO
+    return list_t{ui_p: self, idx: idx, rows: rows, row_h: rh}
+}
+
+pub fn list_t.row_height(self, f32 height):list_t {
+    var out = self
+    var u = list_ui(out)
+    var h = height
+    if h < 1.0 { h = 1.0 }
+    out.row_h = h
+    u.nodes[out.idx].scroll_row_h_v = h
+    return out
+}
+
+pub fn list_t.estimated_row_height(self, f32 height):list_t {
+    return self.row_height(height)
+}
+
+pub fn list_t.w(self, f32 width):list_t {
+    var out = self
+    var u = list_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.w(width)
+    return out
+}
+
+pub fn list_t.w_fill(self):list_t {
+    var out = self
+    var u = list_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.w_fill()
+    return out
+}
+
+pub fn list_t.h(self, f32 height):list_t {
+    var out = self
+    var u = list_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.h(height)
+    return out
+}
+
+pub fn list_t.h_fill(self):list_t {
+    var out = self
+    var u = list_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.h_fill()
+    return out
+}
+
+pub fn list_t.fill(self):list_t {
+    var out = self
+    var u = list_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.fill()
+    return out
+}
+
+pub fn list_t.bordered(self):list_t {
+    var out = self
+    var u = list_ui(out)
+    var t = u.theme_val
+    u.nodes[out.idx].style = u.nodes[out.idx].style.border(1.0, t.border)
+    return out
+}
+
+pub fn list_t.rounded_md(self):list_t {
+    var out = self
+    var u = list_ui(out)
+    var t = u.theme_val
+    u.nodes[out.idx].style = u.nodes[out.idx].style.rounded(t.radius)
+    return out
+}
+
+pub fn list_t.style(self, core.style_t style):list_t {
+    var out = self
+    var u = list_ui(out)
+    var st = style
+    st.overflow_hidden_v = true
+    u.nodes[out.idx].style = st
+    return out
+}
+
+pub fn list_t.stick_to_end(self):list_t {
+    var out = self
+    var u = list_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.stick_to_end()
+    return out
+}
+
+pub fn list_t.scrollbar(self, core.scrollbar_show_t show):list_t {
+    var out = self
+    var u = list_ui(out)
+    u.nodes[out.idx].scrollbar_v = show
+    u.nodes[out.idx].style = u.nodes[out.idx].style.scrollbar(show)
+    return out
+}
+
+pub fn list_t.scrollbar_gutter(self):list_t {
+    var out = self
+    var u = list_ui(out)
+    u.nodes[out.idx].scroll_gutter_v = true
+    return out
+}
+
+pub fn list_t.snap_start(self):list_t {
+    var out = self
+    var u = list_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.snap_start()
+    return out
+}
+
+pub fn list_t.snap_center(self):list_t {
+    var out = self
+    var u = list_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.snap_center()
+    return out
+}
+
+pub fn list_t.snap_end(self):list_t {
+    var out = self
+    var u = list_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.snap_end()
+    return out
+}
+
+pub fn list_t.scroll_smooth(self):list_t {
+    var out = self
+    var u = list_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.scroll_smooth()
+    return out
+}
+
+pub fn list_t.show(self, fn(ptr<ui_t>, int):void cb):response_t {
+    var u = list_ui(self)
+    var st = u.state_p as ptr<context_state_t>
+    var stick = u.nodes[self.idx].style.stick_to_end_v
+    return list_build(u, self.idx, self.rows, self.row_h, stick, list_no_key as key_fn_t, cb)
+}
+
+pub fn list_t.row_key(self, fn(int):string key):keyed_list_t {
+    return keyed_list_t{
+        ui_p: self.ui_p,
+        idx: self.idx,
+        rows: self.rows,
+        row_h: self.row_h,
+        key_fn: key as key_fn_t,
+    }
+}
+
+pub fn keyed_list_t.show(self, fn(ptr<ui_t>, int):void cb):response_t {
+    var u = keyed_ui(self)
+    var stick = u.nodes[self.idx].style.stick_to_end_v
+    var kf = list_no_key as key_fn_t
+    if !(self.key_fn is null) { kf = self.key_fn as key_fn_t }
+    return list_build(u, self.idx, self.rows, self.row_h, stick, kf, cb)
+}
+
+// --- Table ------------------------------------------------------------------
+
+pub type table_column_t = struct {
+    string title_v = ''
+    f32 width_v = 0.0
+    bool fill_v = true
+    core.text_align_t align_v = core.text_align_t.START
+    bool sortable_v = false
+    bool resizable_v = false
+}
+
+pub fn table_column_t.new(string title):table_column_t {
+    return table_column_t{title_v: title, width_v: 0.0, fill_v: true, align_v: core.text_align_t.START, sortable_v: false, resizable_v: false}
+}
+
+pub fn table_column_t.w(self, f32 width):table_column_t {
+    var out = self
+    out.width_v = width
+    out.fill_v = false
+    return out
+}
+
+pub fn table_column_t.w_fill(self):table_column_t {
+    var out = self
+    out.fill_v = true
+    out.width_v = 0.0
+    return out
+}
+
+pub fn table_column_t.align(self, core.text_align_t align):table_column_t {
+    var out = self
+    out.align_v = align
+    return out
+}
+
+pub fn table_column_t.sortable(self):table_column_t {
+    var out = self
+    out.sortable_v = true
+    return out
+}
+
+pub fn table_column_t.resizable(self):table_column_t {
+    var out = self
+    out.resizable_v = true
+    return out
+}
+
+pub type sort_direction_t = enum {
+    ASCENDING,
+    DESCENDING,
+}
+
+pub type sort_t = struct {
+    int column_v = -1
+    sort_direction_t direction_v = sort_direction_t.ASCENDING
+}
+
+pub fn sort_t.ascending(int column):sort_t {
+    return sort_t{column_v: column, direction_v: sort_direction_t.ASCENDING}
+}
+
+pub fn sort_t.descending(int column):sort_t {
+    return sort_t{column_v: column, direction_v: sort_direction_t.DESCENDING}
+}
+
+pub fn sort_t.none():sort_t {
+    return sort_t{column_v: -1, direction_v: sort_direction_t.ASCENDING}
+}
+
+pub fn sort_t.column(self):int { return self.column_v }
+pub fn sort_t.direction(self):sort_direction_t { return self.direction_v }
+pub fn sort_t.is_sorted(self):bool { return self.column_v >= 0 }
+pub fn sort_t.is_descending(self):bool {
+    if self.column_v < 0 { return false }
+    return self.direction_v == sort_direction_t.DESCENDING
+}
+
+fn sort_dir_code(ptr<sort_t>? p):int {
+    if p is null { return 0 }
+    var s = p as ptr<sort_t>
+    var sv = *s
+    if sv.column_v < 0 { return 0 }
+    if sv.direction_v == sort_direction_t.DESCENDING { return 2 }
+    return 1
+}
+
+fn table_dir_code(ptr<ui_t> ui, int table_id, int col):int {
+    var st = ui.state_p as ptr<context_state_t>
+    var idx = -1
+    for int i = 0; i < st.table_ids.len(); i += 1 {
+        if st.table_ids[i] == table_id { idx = i }
+    }
+    if idx < 0 { return 0 }
+    if st.table_sort_cols[idx] != col { return 0 }
+    return st.table_sort_dirs[idx]
+}
+
+pub type table_response_t = struct {
+    response_t resp_val = response_t{}
+    int activated_v = -1
+    bool changed_v = false
+    int hovered_v = -1
+    bool sort_changed_v = false
+}
+
+pub fn table_response_t.response(*self):response_t {
+    return self.resp_val
+}
+
+pub fn table_response_t.activated(self):int {
+    return self.activated_v
+}
+
+pub fn table_response_t.changed(self):bool {
+    return self.changed_v
+}
+
+pub fn table_response_t.hovered(self):int {
+    return self.hovered_v
+}
+
+pub fn table_response_t.sort_changed(self):bool {
+    return self.sort_changed_v
+}
+
+pub type table_row_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    int parent_idx = -1
+    [f32] widths = []
+    [int] aligns = []
+    int cell_idx = 0
+    bool selected_v = false
+    bool muted_v = false
+    string tooltip_v = ''
+}
+
+fn align_from_code(int code):core.text_align_t {
+    if code == 1 { return core.text_align_t.CENTER }
+    if code == 2 { return core.text_align_t.END }
+    return core.text_align_t.START
+}
+
+fn align_code(core.text_align_t a):int {
+    if a == core.text_align_t.CENTER { return 1 }
+    if a == core.text_align_t.END { return 2 }
+    return 0
+}
+
+pub fn table_row_t.text(*self, string text):text_t {
+    var u = self.ui_p as ptr<ui_t>
+    var width = 0.0 as f32
+    if self.cell_idx >= 0 && self.cell_idx < self.widths.len() {
+        width = self.widths[self.cell_idx]
+    }
+    var align = core.text_align_t.START
+    if self.cell_idx >= 0 && self.cell_idx < self.aligns.len() {
+        align = align_from_code(self.aligns[self.cell_idx])
+    }
+    var nd = node_t{}
+    nd.kind = node_kind_t.TEXT
+    nd.text = text
+    nd.align_v = align
+    nd.muted_v = self.muted_v
+    nd.style = core.style_t.row().w(width).h_sizing(core.sizing_t.fit()).px(10.0)
+    var nidx = ui_add_child_at(u, self.idx, nd)
+    self.cell_idx = self.cell_idx + 1
+    return text_t.new(u, nidx)
+}
+
+pub fn table_row_t.cell(*self, fn(ptr<ui_t>):void cb) {
+    var u = self.ui_p as ptr<ui_t>
+    var width = 0.0 as f32
+    if self.cell_idx >= 0 && self.cell_idx < self.widths.len() {
+        width = self.widths[self.cell_idx]
+    }
+    var nd = node_t{}
+    nd.kind = node_kind_t.BOX
+    nd.style = core.style_t.row().w(width).h_fill().items_center().px(8.0).gap(6.0)
+    var cidx = ui_add_child_at(u, self.idx, nd)
+    var prev_parent = u.parent
+    u.parent = cidx
+    cb(u)
+    u.parent = prev_parent
+    self.cell_idx = self.cell_idx + 1
+}
+
+pub fn table_row_t.tooltip(*self, string text) {
+    self.tooltip_v = text
+    var u = self.ui_p as ptr<ui_t>
+    if self.idx >= 0 && self.idx < u.nodes.len() {
+        u.nodes[self.idx].placeholder = text
+    }
+}
+
+fn table_state_ensure(ptr<context_state_t> st, int id):int {
+    for int i = 0; i < st.table_ids.len(); i += 1 {
+        if st.table_ids[i] == id { return i }
+    }
+    var idx = st.table_ids.len()
+    st.table_ids.push(id)
+    st.table_selected_rows.push(-1)
+    st.table_sort_cols.push(-1)
+    st.table_sort_dirs.push(0)
+    return idx
+}
+
+pub type table_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    [table_column_t] columns = []
+    int rows = 0
+    f32 row_h = 28.0
+    ptr<int>? selected_bound = null
+    ptr<[int]>? selection_bound = null
+    ptr<sort_t>? sort_bound = null
+    ptr<[f32]>? columns_bound = null
+    bool gutter_v = false
+    core.scrollbar_show_t show_v = core.scrollbar_show_t.AUTO
+    bool sortable_v = false
+}
+
+fn table_ui(table_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+fn table_widths(table_t b, ptr<ui_t> ui):[f32] {
+    var ncols = b.columns.len()
+    var widths = [0.0 as f32]
+    [f32] out = []
+    if ncols == 0 { return out }
+    var table_w = 600.0 as f32
+    var st = ui.state_p as ptr<context_state_t>
+    if b.idx >= 0 && b.idx < st.prev_rects.len() && st.prev_rects[b.idx].w > 0.0 {
+        table_w = st.prev_rects[b.idx].w
+    } else {
+        var sz = ui.nodes[b.idx].style.sizing_w
+        if sz.kind == core.SIZING_FIXED {
+            table_w = sz.value
+        } else {
+            table_w = ui.width_logical - 40.0
+        }
+    }
+    var gutter = 0.0 as f32
+    if b.gutter_v { gutter = 12.0 }
+    var avail = table_w - gutter - 6.0
+    if avail < 60.0 { avail = 60.0 }
+    var fill_count = 0
+    var fixed_total = 0.0 as f32
+    for int c = 0; c < ncols; c += 1 {
+        var col = b.columns[c]
+        if col.fill_v { fill_count += 1 } else { fixed_total += col.width_v }
+    }
+    var fill_w = 40.0 as f32
+    if fill_count > 0 {
+        fill_w = (avail - fixed_total) / fill_count as f32
+        if fill_w < 40.0 { fill_w = 40.0 }
+    }
+    var bound = [0.0 as f32]
+    var has_bound = false
+    if !(b.columns_bound is null) {
+        var cp = b.columns_bound as ptr<[f32]>
+        bound = *cp
+        has_bound = bound.len() == ncols
+    }
+    for int c = 0; c < ncols; c += 1 {
+        var col = b.columns[c]
+        var w = fill_w
+        if !col.fill_v { w = col.width_v }
+        if has_bound && bound[c] >= 0.0 {
+            w = bound[c]
+        }
+        out.push(w)
+    }
+    return out
+}
+
+fn table_is_selected(table_t b, ptr<ui_t> ui, int row):bool {
+    if !(b.selection_bound is null) {
+        var ap = b.selection_bound as ptr<[int]>
+        return arr_has_int(*ap, row)
+    }
+    if !(b.selected_bound is null) {
+        var sp = b.selected_bound as ptr<int>
+        return (*sp) == row
+    }
+    var st = ui.state_p as ptr<context_state_t>
+    var idx = table_state_ensure(st, b.idx)
+    return st.table_selected_rows[idx] == row
+}
+
+fn table_write_selection(table_t b, ptr<ui_t> ui, int row, int cidx) {
+    var inp = ui.inp_ptr()
+    var changed = false
+    var st = ui.state_p as ptr<context_state_t>
+    var sidx = table_state_ensure(st, b.idx)
+
+    if !(b.selection_bound is null) {
+        var ap = b.selection_bound as ptr<[int]>
+        var arr = *ap
+        var is_sel = arr_has_int(arr, row)
+        if inp.shift {
+            if !is_sel { arr.push(row) }
+        } else if inp.command {
+            if is_sel {
+                arr = arr_remove_int(arr, row)
+            } else {
+                arr.push(row)
+            }
+        } else {
+            [int] only = []
+            only.push(row)
+            arr = only
+        }
+        *ap = arr
+        changed = true
+    } else if !(b.selected_bound is null) {
+        var sp = b.selected_bound as ptr<int>
+        if (*sp) != row {
+            *sp = row
+            changed = true
+        }
+    } else {
+        if st.table_selected_rows[sidx] != row {
+            st.table_selected_rows[sidx] = row
+            changed = true
+        }
+    }
+    if !(b.selected_bound is null) {
+        var sp2 = b.selected_bound as ptr<int>
+        if (*sp2) != row {
+            *sp2 = row
+            changed = true
+        }
+    }
+    st.table_selected_rows[sidx] = row
+    if changed { cidx = cidx }
+}
+
+pub fn ui_t.table(*self, [table_column_t] columns, int rows):table_t {
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    var rh = self.theme_val.row_height
+    var header_h = rh + 4.0
+    var body_rows = rows as f32 * rh
+    var total = header_h + body_rows
+    if total > 240.0 { total = 240.0 }
+    self.nodes[idx].style = core.style_t.column().w_fill().h(total).overflow_hidden().gap_y(0.0)
+    return table_t{
+        ui_p: self,
+        idx: idx,
+        columns: columns,
+        rows: rows,
+        row_h: rh,
+        gutter_v: false,
+        show_v: core.scrollbar_show_t.AUTO,
+    }
+}
+
+pub fn table_t.row_height(self, f32 height):table_t {
+    var out = self
+    var u = table_ui(out)
+    var h = height
+    if h < 1.0 { h = 1.0 }
+    out.row_h = h
+    u.nodes[out.idx].scroll_row_h_v = h
+    return out
+}
+
+pub fn table_t.h(self, f32 height):table_t {
+    var out = self
+    var u = table_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.h(height)
+    return out
+}
+
+pub fn table_t.h_fill(self):table_t {
+    var out = self
+    var u = table_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.h_fill()
+    return out
+}
+
+pub fn table_t.w(self, f32 width):table_t {
+    var out = self
+    var u = table_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.w(width)
+    return out
+}
+
+pub fn table_t.scrollbar(self, core.scrollbar_show_t show):table_t {
+    var out = self
+    out.show_v = show
+    var u = table_ui(out)
+    u.nodes[out.idx].scrollbar_v = show
+    u.nodes[out.idx].style = u.nodes[out.idx].style.scrollbar(show)
+    return out
+}
+
+pub fn table_t.scrollbar_gutter(self):table_t {
+    var out = self
+    out.gutter_v = true
+    var u = table_ui(out)
+    u.nodes[out.idx].scroll_gutter_v = true
+    return out
+}
+
+pub fn table_t.snap_start(self):table_t {
+    var out = self
+    var u = table_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.snap_start()
+    return out
+}
+
+pub fn table_t.snap_center(self):table_t {
+    var out = self
+    var u = table_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.snap_center()
+    return out
+}
+
+pub fn table_t.snap_end(self):table_t {
+    var out = self
+    var u = table_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.snap_end()
+    return out
+}
+
+pub fn table_t.selected(self, ptr<int> row):table_t {
+    var out = self
+    out.selected_bound = row
+    return out
+}
+
+pub fn table_t.selection(self, ptr<[int]> rows):table_t {
+    var out = self
+    out.selection_bound = rows
+    return out
+}
+
+pub fn table_t.sort(self, ptr<sort_t> sort):table_t {
+    var out = self
+    out.sort_bound = sort
+    return out
+}
+
+pub fn table_t.column_widths(self, ptr<[f32]> widths):table_t {
+    var out = self
+    out.columns_bound = widths
+    return out
+}
+
+pub fn table_t.show(self, fn(ptr<table_row_t>, int):void cb):table_response_t {
+    var u = table_ui(self)
+    var st = u.state_p as ptr<context_state_t>
+    var inp = u.inp_ptr()
+    var theme = u.theme_val
+    var idx = self.idx
+    var rh = self.row_h
+    if rh < 1.0 { rh = 1.0 }
+    var header_h = rh + 4.0
+    var widths = table_widths(self, u)
+    if !(self.columns_bound is null) {
+        var cp0 = self.columns_bound as ptr<[f32]>
+        *cp0 = widths
+    }
+    var ncols = self.columns.len()
+    var gutter = 0.0 as f32
+    if self.gutter_v { gutter = 12.0 }
+
+    // Header row.
+    var hstyle = core.style_t.row().w_fill().h(header_h).items_center().pr(gutter).gap_x(0.0)
+    hstyle = hstyle.bg(theme.muted)
+    var hrow = node_t{}
+    hrow.kind = node_kind_t.BOX
+    hrow.style = hstyle
+    var hidx = ui_add_child_at(u, idx, hrow)
+
+    [int] hdr_idxs = []
+    var sort_changed = false
+    var sortable_present = false
+    for int c = 0; c < ncols; c += 1 {
+        var col = self.columns[c]
+        var hnd = node_t{}
+        hnd.kind = node_kind_t.BUTTON
+        hnd.text = col.title_v
+        hnd.column_idx_v = c
+        hnd.button_variant_v = 3
+        hnd.icon_only_v = false
+        hnd.value_v = col.title_v
+        hnd.align_v = col.align_v
+        hnd.interactive_v = col.sortable_v
+        hnd.focusable_v = col.sortable_v
+        hnd.disabled_v = !col.sortable_v
+        if col.sortable_v { sortable_present = true }
+        var w = 0.0 as f32
+        if c < widths.len() { w = widths[c] }
+        hnd.style = core.style_t.row().w(w).h(header_h).px(8.0)
+        var hn = ui_add_child_at(u, hidx, hnd)
+        hdr_idxs.push(hn)
+        if col.sortable_v {
+            var hr = ui_node_response(u, hn)
+            if hr.clicked() || hr.secondary_clicked() {
+                var cur_col = -1
+                var cur_dir = 1
+                if !(self.sort_bound is null) {
+                    var sp = self.sort_bound as ptr<sort_t>
+                    cur_col = (*sp).column_v
+                    cur_dir = sort_dir_code(self.sort_bound)
+                } else {
+                    var si = table_state_ensure(st, idx)
+                    cur_col = st.table_sort_cols[si]
+                    cur_dir = st.table_sort_dirs[si]
+                }
+                var new_col = c
+                var new_dir = 1
+                if cur_col == c {
+                    if cur_dir == 1 {
+                        new_dir = 2
+                    } else {
+                        new_col = -1
+                        new_dir = 0
+                    }
+                }
+                if !(self.sort_bound is null) {
+                    var sp2 = self.sort_bound as ptr<sort_t>
+                    if new_col < 0 {
+                        *sp2 = sort_t.none()
+                    } else if new_dir == 2 {
+                        *sp2 = sort_t.descending(new_col)
+                    } else {
+                        *sp2 = sort_t.ascending(new_col)
+                    }
+                } else {
+                    var si2 = table_state_ensure(st, idx)
+                    st.table_sort_cols[si2] = new_col
+                    st.table_sort_dirs[si2] = new_dir
+                }
+                sort_changed = true
+                var si3 = table_state_ensure(st, idx)
+                if new_col < 0 {
+                    st.table_sort_cols[si3] = -1
+                    st.table_sort_dirs[si3] = 0
+                } else {
+                    st.table_sort_cols[si3] = new_col
+                    st.table_sort_dirs[si3] = new_dir
+                }
+            }
+        }
+    }
+    // Reflect sort direction on header nodes for painting.
+    var cur_sort_col = -1
+    var cur_sort_dir = 0
+    if !(self.sort_bound is null) {
+        var sp = self.sort_bound as ptr<sort_t>
+        var sv = *sp
+        cur_sort_col = sv.column_v
+        if sv.direction_v == sort_direction_t.DESCENDING {
+            cur_sort_dir = 2
+        } else if sv.column_v >= 0 {
+            cur_sort_dir = 1
+        }
+    }
+    var si_extra = table_state_ensure(st, idx)
+    if cur_sort_col < 0 && st.table_sort_cols[si_extra] >= 0 && self.sort_bound is null {
+        cur_sort_col = st.table_sort_cols[si_extra]
+        cur_sort_dir = st.table_sort_dirs[si_extra]
+    }
+    for int hk = 0; hk < hdr_idxs.len(); hk += 1 {
+        var hnidx = hdr_idxs[hk]
+        var hn = u.nodes[hnidx]
+        var c2 = hn.column_idx_v
+        var tone = 0
+        if cur_sort_col == c2 && cur_sort_dir > 0 { tone = cur_sort_dir }
+        hn.tone_v = tone
+        u.nodes[hnidx] = hn
+    }
+
+    // Body container scrolls the virtualized rows.
+    var body = node_t{}
+    body.kind = node_kind_t.BOX
+    body.style = core.style_t.column().w_fill().h_fill().overflow_hidden().gap_y(0.0)
+    body.scrollbar_v = self.show_v
+    body.scroll_gutter_v = self.gutter_v
+    var bidx = ui_add_child_at(u, idx, body)
+
+    // Set up body scroll state.
+    var sidx = scroll_ensure(st, bidx)
+    var view = list_view_h(u, bidx)
+    if view <= 0.0 {
+        view = 200.0
+    }
+    var content = self.rows as f32 * rh
+    var max_off = content - view
+    if max_off < 0.0 { max_off = 0.0 }
+    var off = st.scroll_offsets[sidx]
+    var prev_body = list_prev_rect(u, bidx)
+    var has_prev = prev_body.w > 0.0 && prev_body.h > 0.0
+    if has_prev && inp.has_pointer {
+        var px = inp.pointer.x
+        var py = inp.pointer.y
+        var inside = px >= prev_body.x && px <= prev_body.right() && py >= prev_body.y && py <= prev_body.bottom()
+        if inside && inp.scroll != 0.0 { off = off + inp.scroll }
+        if inside && inp.down && self.show_v != core.scrollbar_show_t.NEVER && px >= prev_body.right() - 14.0 {
+            var track = prev_body.h - 16.0
+            if track > 1.0 {
+                var ratio = (py - prev_body.y - 8.0) / track
+                if ratio < 0.0 { ratio = 0.0 }
+                if ratio > 1.0 { ratio = 1.0 }
+                off = ratio * max_off
+            }
+        }
+    }
+    if st.focused_id == idx {
+        var page = view
+        if page < rh * 3.0 { page = rh * 3.0 }
+        if inp.key_pressed(core.key_t.ARROW_DOWN) { off = off + rh }
+        if inp.key_pressed(core.key_t.ARROW_UP) { off = off - rh }
+        if inp.key_pressed(core.key_t.PAGE_DOWN) { off = off + page }
+        if inp.key_pressed(core.key_t.PAGE_UP) { off = off - page }
+        if inp.key_pressed(core.key_t.HOME) { off = 0.0 }
+        if inp.key_pressed(core.key_t.END) { off = max_off }
+    }
+    if off < 0.0 { off = 0.0 }
+    if off > max_off { off = max_off }
+    st.scroll_offsets[sidx] = off
+    st.scroll_limits[sidx] = max_off
+    st.scroll_row_hs[sidx] = rh
+    st.scroll_contents[sidx] = content
+    st.scroll_views[sidx] = view
+    var bn = u.nodes[bidx]
+    bn.scroll_offset_v = off
+    bn.scroll_content_v = content
+    bn.scroll_view_v = view
+    bn.scroll_row_h_v = rh
+    u.nodes[bidx] = bn
+
+    // Build virtualized rows.
+    var activated = -1
+    var changed = false
+    var hovered = -1
+    var prev_parent = u.parent
+    if self.rows > 0 {
+        var start = (off / rh) as int
+        if start < 0 { start = 0 }
+        if start > self.rows { start = self.rows }
+        var end = ((off + view) / rh) as int + 1
+        if end < start + 1 { end = start + 1 }
+        if end > self.rows { end = self.rows }
+        for int i = start; i < end; i += 1 {
+            var selected = table_is_selected(self, u, i)
+            var row_style = core.style_t.row().absolute().left(0.0).right(gutter).top(i as f32 * rh - off).h(rh).items_center().gap_x(0.0).px(4.0)
+            if selected {
+                row_style = row_style.bg(theme.selection)
+            }
+            var rn = node_t{}
+            rn.kind = node_kind_t.BOX
+            rn.style = row_style
+            rn.interactive_v = true
+            rn.focusable_v = true
+            rn.selected_v = selected
+            if has_prev {
+                rn.hit_clipped_v = true
+                rn.hit_clip_v = prev_body
+            }
+            var widx = ui_add_child_at(u, bidx, rn)
+            [int] aligns = []
+            for int c = 0; c < self.columns.len(); c += 1 {
+                aligns.push(align_code(self.columns[c].align_v))
+            }
+            var row = table_row_t{
+                ui_p: u,
+                idx: widx,
+                parent_idx: widx,
+                widths: widths,
+                aligns: aligns,
+                cell_idx: 0,
+                selected_v: selected,
+                muted_v: false,
+                tooltip_v: '',
+            }
+            u.parent = widx
+            cb(&row, i)
+            u.parent = prev_parent
+
+            var wr = ui_node_response(u, widx)
+            var is_hover = wr.hovered()
+            if is_hover { hovered = i }
+            var clicked = wr.clicked() || wr.secondary_clicked()
+            var dbl = wr.double_clicked()
+            var enter_key = false
+            if st.focused_id == widx && inp.key_pressed(core.key_t.ENTER) {
+                enter_key = true
+            }
+            if clicked || enter_key {
+                table_write_selection(self, u, i, 0)
+                changed = true
+                var newly_sel = table_is_selected(self, u, i)
+                var wn = u.nodes[widx]
+                wn.selected_v = newly_sel
+                if newly_sel {
+                    wn.style = wn.style.bg(theme.selection)
+                } else {
+                    wn.style = core.style_t.row().absolute().left(0.0).right(gutter).top(i as f32 * rh - off).h(rh).items_center().gap_x(0.0).px(4.0)
+                    if is_hover { wn.style = wn.style.bg(theme.muted) }
+                }
+                u.nodes[widx] = wn
+            } else if is_hover && !selected {
+                var wn2 = u.nodes[widx]
+                wn2.style = wn2.style.bg(theme.muted)
+                u.nodes[widx] = wn2
+            }
+            if dbl || enter_key { activated = i }
+        }
+    }
+
+    var resp = ui_node_response(u, idx)
+    var prev_table = list_prev_rect(u, idx)
+    if prev_table.w > 0.0 && inp.has_pointer {
+        resp.hovered_v = prev_table.contains(inp.pointer.x, inp.pointer.y)
+    }
+    var tr = table_response_t{
+        resp_val: resp,
+        activated_v: activated,
+        changed_v: changed,
+        hovered_v: hovered,
+        sort_changed_v: sort_changed,
+    }
+    return tr
+}
+
+// --- overlay state helpers --------------------------------------------------
+
+fn overlay_index(ptr<ui_t> ui, int trigger_id):int {
+    var st = ui.state_p as ptr<context_state_t>
+    for int i = 0; i < st.overlay_ids.len(); i += 1 {
+        if st.overlay_ids[i] == trigger_id { return i }
+    }
+    var idx = st.overlay_ids.len()
+    st.overlay_ids.push(trigger_id)
+    st.overlay_flags.push(0)
+    st.overlay_panel_ids.push(-1)
+    st.overlay_changed_pend.push(0)
+    st.overlay_closed_pend.push(0)
+    return idx
+}
+
+fn overlay_find(ptr<ui_t> ui, int trigger_id):int {
+    var st = ui.state_p as ptr<context_state_t>
+    for int i = 0; i < st.overlay_ids.len(); i += 1 {
+        if st.overlay_ids[i] == trigger_id { return i }
+    }
+    return -1
+}
+
+fn overlay_is_open(ptr<ui_t> ui, int trigger_id):bool {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = overlay_find(ui, trigger_id)
+    if i < 0 { return false }
+    return st.overlay_flags[i] != 0
+}
+
+fn overlay_set_open(ptr<ui_t> ui, int trigger_id, bool open) {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = overlay_index(ui, trigger_id)
+    if open { st.overlay_flags[i] = 1 } else { st.overlay_flags[i] = 0 }
+}
+
+fn overlay_panel_id(ptr<ui_t> ui, int trigger_id):int {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = overlay_find(ui, trigger_id)
+    if i < 0 { return -1 }
+    return st.overlay_panel_ids[i]
+}
+
+fn overlay_record_panel(ptr<ui_t> ui, int trigger_id, int panel_idx) {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = overlay_index(ui, trigger_id)
+    st.overlay_panel_ids[i] = panel_idx
+}
+
+fn overlay_mark_changed(ptr<ui_t> ui, int trigger_id) {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = overlay_index(ui, trigger_id)
+    st.overlay_changed_pend[i] = 1
+}
+
+fn overlay_mark_closed(ptr<ui_t> ui, int trigger_id) {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = overlay_index(ui, trigger_id)
+    st.overlay_closed_pend[i] = 1
+}
+
+fn overlay_take_changed(ptr<ui_t> ui, int trigger_id):bool {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = overlay_find(ui, trigger_id)
+    if i < 0 { return false }
+    if st.overlay_changed_pend[i] != 0 {
+        st.overlay_changed_pend[i] = 0
+        return true
+    }
+    return false
+}
+
+fn overlay_take_closed(ptr<ui_t> ui, int trigger_id):bool {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = overlay_find(ui, trigger_id)
+    if i < 0 { return false }
+    if st.overlay_closed_pend[i] != 0 {
+        st.overlay_closed_pend[i] = 0
+        return true
+    }
+    return false
+}
+
+fn popup_panel_style(ptr<ui_t> ui, f32 pad, f32 gap):core.style_t {
+    var theme = ui.theme_val
+    var sty = core.style_t.column().p(pad).gap_y(gap).rounded(theme.radius).bg(theme.surface).border(1.0, theme.border)
+    sty.overflow_hidden_v = true
+    return sty
+}
+
+fn overlay_prev_panel_rect(ptr<ui_t> ui, int trigger_id):core.rect_t {
+    var st = ui.state_p as ptr<context_state_t>
+    var pid = overlay_panel_id(ui, trigger_id)
+    if pid >= 0 && pid < st.prev_rects.len() && st.prev_rects[pid].w > 0.0 {
+        return st.prev_rects[pid]
+    }
+    return core.rect_t{}
+}
+
+fn ui_add_overlay_panel(ptr<ui_t> ui, core.rect_t anchor, f32 width, core.style_t base_style):int {
+    var theme = ui.theme_val
+    var sty = base_style.column().w_fill().p(6.0).gap_y(4.0).rounded(theme.radius).bg(theme.surface).border(1.0, theme.border)
+    // Absolute panel anchored to the root's top-left; root coordinates equal logical window
+    // coordinates, so an anchor rect can be used directly.
+    sty = sty.absolute().left(anchor.x).top(anchor.y).w(width)
+    sty.overflow_hidden_v = true
+    var nd = node_t{}
+    nd.kind = node_kind_t.BOX
+    nd.style = sty
+    nd.overlay_owner_v = 1
+    return ui_add_child_at(ui, 0, nd)
+}
+
+fn clamped_panel_top(ptr<ui_t> ui, f32 desired_top, f32 estimated_h):f32 {
+    var top = desired_top
+    var limit = ui.height_logical - estimated_h - 4.0
+    if limit < 0.0 { limit = 0.0 }
+    if top > limit { top = limit }
+    if top < 0.0 { top = 0.0 }
+    return top
+}
+
+fn overlay_point_in_rect(core.rect_t r, ptr<core.input_t>? inp):bool {
+    if r.w <= 0.0 || r.h <= 0.0 { return false }
+    if inp is null { return false }
+    var ip = inp as ptr<core.input_t>
+    if !ip.has_pointer { return false }
+    return r.contains(ip.pointer.x, ip.pointer.y)
+}
+
+fn select_option_h(ptr<ui_t> ui, bool small):f32 {
+    if small { return ui.theme_val.control_height_sm }
+    return ui.theme_val.row_height
+}
+
+// --- Select -----------------------------------------------------------------
+
+pub type option_t = struct {
+    string value = ''
+    string label = ''
+}
+
+pub fn option_t.new(string value, string label):option_t {
+    return option_t{value: value, label: label}
+}
+
+fn select_find_label([option_t] options, string val):string {
+    for int i = 0; i < options.len(); i += 1 {
+        if options[i].value == val { return options[i].label }
+    }
+    return ''
+}
+
+fn select_is_disabled(ptr<ui_t> ui, int idx, string val):bool {
+    var n = ui.nodes[idx]
+    return arr_has_string(n.disabled_values_v, val)
+}
+
+pub type select_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    ptr<string>? bound = null
+    [option_t] options = []
+    bool small_v = false
+    bool large_v = false
+}
+
+fn sel_widget_ui(select_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+fn select_trigger_h(ptr<ui_t> ui, int idx):f32 {
+    var n = ui.nodes[idx]
+    var t = ui.theme_val
+    if n.small_v { return t.control_height_sm }
+    if n.large_v { return t.control_height_lg }
+    return t.control_height
+}
+
+fn select_click_outside(ptr<ui_t> ui, int idx, core.rect_t trigger_rect):bool {
+    var inp = ui.inp_ptr()
+    if !inp.has_pointer { return false }
+    if !(inp.pressed || inp.released) { return false }
+    var px = inp.pointer.x
+    var py = inp.pointer.y
+    if trigger_rect.w > 0.0 && trigger_rect.contains(px, py) { return false }
+    var panel_rect = overlay_prev_panel_rect(ui, idx)
+    if panel_rect.w > 0.0 && panel_rect.contains(px, py) { return false }
+    return true
+}
+
+fn ensure_select(select_t b) {
+    var ui = sel_widget_ui(b)
+    var idx = b.idx
+    var st = ui.state_p as ptr<context_state_t>
+    var inp = ui.inp_ptr()
+    var n0 = ui.nodes[idx]
+
+    // Current label from bound value.
+    var cur_val = ''
+    if !(b.bound is null) {
+        var sp = b.bound as ptr<string>
+        cur_val = *sp
+    }
+    var label = select_find_label(b.options, cur_val)
+    var nd0 = ui.nodes[idx]
+    nd0.text = label
+    nd0.input_value_v = label
+    ui.nodes[idx] = nd0
+
+    var r = ui_node_response(ui, idx)
+    var open = overlay_is_open(ui, idx)
+    var changed = overlay_take_changed(ui, idx)
+    var closed_flag = overlay_take_closed(ui, idx)
+
+    // Keyboard activation of the trigger.
+    var kb_activate = false
+    if st.focused_id == idx && !ui.nodes[idx].disabled_v {
+        if inp.key_pressed(core.key_t.ENTER) || inp.key_pressed(core.key_t.SPACE) {
+            kb_activate = true
+        }
+    }
+    var trigger_clicked = r.clicked() || kb_activate
+    if trigger_clicked {
+        open = !open
+        overlay_set_open(ui, idx, open)
+    }
+    if st.focused_id == idx && open && inp.key_pressed(core.key_t.ESCAPE) {
+        open = false
+        overlay_set_open(ui, idx, false)
+    }
+    if open && select_click_outside(ui, idx, r.rect()) {
+        open = false
+        overlay_set_open(ui, idx, false)
+    }
+
+    // Closed arrow keys step through enabled options.
+    if st.focused_id == idx && !open && !trigger_clicked && b.options.len() > 0 {
+        var step = 0
+        if inp.key_pressed(core.key_t.ARROW_DOWN) { step += 1 }
+        if inp.key_pressed(core.key_t.ARROW_UP) { step -= 1 }
+        if step != 0 {
+            var cur_idx = -1
+            for int i = 0; i < b.options.len(); i += 1 {
+                if b.options[i].value == cur_val { cur_idx = i }
+            }
+            var count = b.options.len()
+            var next = cur_idx
+            if next < 0 {
+                if step > 0 { next = 0 } else { next = count - 1 }
+            } else {
+                next = next + step
+                if next < 0 { next = count - 1 }
+                if next >= count { next = 0 }
+            }
+            var enabled_found = !select_is_disabled(ui, idx, b.options[next].value)
+            var try_next = next
+            for int t = 0; t < count; t += 1 {
+                if enabled_found { break }
+                try_next = try_next + step
+                if try_next < 0 { try_next = count - 1 }
+                if try_next >= count { try_next = 0 }
+                if !select_is_disabled(ui, idx, b.options[try_next].value) {
+                    enabled_found = true
+                    next = try_next
+                }
+            }
+            if enabled_found {
+                var newv = b.options[next].value
+                if !(b.bound is null) {
+                    var sp = b.bound as ptr<string>
+                    if (*sp) != newv {
+                        *sp = newv
+                        changed = true
+                    }
+                }
+                label = b.options[next].label
+                ui.nodes[idx].text = label
+                ui.nodes[idx].input_value_v = label
+            }
+        }
+    }
+
+    if open {
+        var tr = r.rect()
+        if tr.w <= 0.0 { tr = list_prev_rect(ui, idx) }
+        var panel_w = tr.w
+        if panel_w < 180.0 { panel_w = 180.0 }
+        if panel_w > 420.0 { panel_w = 420.0 }
+        var opt_h = select_option_h(ui, b.small_v)
+        var pad = 12.0 as f32
+        var est_h = b.options.len() as f32 * (opt_h + 4.0) + pad
+        var top = tr.bottom() + 4.0
+        var anchor = core.rect_t.new(tr.x, top, panel_w, est_h)
+        if tr.h <= 0.0 {
+            anchor = core.rect_t.new(8.0, 8.0, panel_w, est_h)
+        } else {
+            anchor.y = clamped_panel_top(ui, top, est_h)
+            if anchor.y < tr.bottom() + 2.0 {
+                anchor.y = tr.y - est_h - 4.0
+                if anchor.y < 4.0 { anchor.y = 4.0 }
+            }
+        }
+        // The option list is queued and built after the regular widget tree so
+        // opening/closing this popup never shifts node indices of later widgets.
+        ov_queue_panel(ui, idx, idx, core.rect_t.new(anchor.x, anchor.y, panel_w, est_h), panel_w, est_h, popup_side_t.BOTTOM, popup_align_t.START, popup_panel_style(ui, 6.0, 2.0), 'select-options', true, true, true, fn(ptr<ui_t> pui) {
+            var pn = pui.parent
+            var cur_val2 = ''
+            if !(b.bound is null) {
+                var sp0 = b.bound as ptr<string>
+                cur_val2 = *sp0
+            }
+            var closed_by_pick = false
+            for int i = 0; i < b.options.len(); i += 1 {
+                var opt = b.options[i]
+                var dis = select_is_disabled(pui, idx, opt.value)
+                var ond = node_t{}
+                ond.kind = node_kind_t.OPTION
+                ond.label = opt.label
+                ond.text = opt.label
+                ond.value_v = opt.value
+                ond.item_idx_v = i
+                ond.selected_v = (opt.value == cur_val2)
+                ond.disabled_v = dis
+                ond.interactive_v = !dis
+                ond.focusable_v = !dis
+                ond.style = core.style_t.row().w_fill().h(opt_h).items_center().px(10.0).gap(6.0)
+                var oidx = ui_add_child_at(pui, pn, ond)
+                var orr = ui_node_response(pui, oidx)
+                if orr.clicked() && !dis {
+                    if !(b.bound is null) {
+                        var sp2 = b.bound as ptr<string>
+                        *sp2 = opt.value
+                    }
+                    var tn = pui.nodes[idx]
+                    tn.text = opt.label
+                    tn.input_value_v = opt.label
+                    pui.nodes[idx] = tn
+                    closed_by_pick = true
+                }
+            }
+            if closed_by_pick {
+                overlay_set_open(pui, idx, false)
+                overlay_record_panel(pui, idx, -1)
+                overlay_mark_changed(pui, idx)
+                overlay_mark_closed(pui, idx)
+            }
+        })
+    }
+
+    if changed {
+        r.changed_v = true
+    }
+    if closed_flag {
+        r.closed_v = true
+    }
+    ui.nodes[idx].resp_v = r
+}
+
+// Nax reserves the identifier `select`; cpui Ui::select is exposed as Ui::select_menu.
+pub fn ui_t.select_menu(*self, ptr<string> value, [option_t] options):select_t {
+    var idx = ui_add_common_node(self, node_kind_t.SELECT)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].string_bound = value
+    self.nodes[idx].style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit()).px(10.0).gap(6.0)
+    self.nodes[idx].label = select_find_label(options, *value)
+    self.nodes[idx].text = self.nodes[idx].label
+    self.nodes[idx].input_value_v = self.nodes[idx].label
+    return select_t{ui_p: self, idx: idx, bound: value, options: options}
+}
+
+pub fn select_t.disabled_options(self, [string] values):select_t {
+    var u = sel_widget_ui(self)
+    u.nodes[self.idx].disabled_values_v = values
+    return self
+}
+
+pub fn select_t.w(self, f32 width):select_t {
+    var u = sel_widget_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w(width)
+    return self
+}
+
+pub fn select_t.w_fill(self):select_t {
+    var u = sel_widget_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w_fill()
+    return self
+}
+
+pub fn select_t.small(self):select_t {
+    var out = self
+    out.small_v = true
+    var u = sel_widget_ui(out)
+    u.nodes[out.idx].small_v = true
+    return out
+}
+
+pub fn select_t.large(self):select_t {
+    var out = self
+    out.large_v = true
+    var u = sel_widget_ui(out)
+    u.nodes[out.idx].large_v = true
+    return out
+}
+
+pub fn select_t.response(self):response_t {
+    ensure_select(self)
+    return ui_node_response(sel_widget_ui(self), self.idx)
+}
+
+pub fn select_t.changed(self):bool {
+    return self.response().changed()
+}
+
+pub fn select_t.clicked(self):bool {
+    return self.response().clicked()
+}
+
+pub fn select_t.hovered(self):bool {
+    return self.response().hovered()
+}
+
+// --- Combobox / multi combobox ---------------------------------------------
+
+fn combo_state_index(ptr<ui_t> ui, int id):int {
+    var st = ui.state_p as ptr<context_state_t>
+    for int i = 0; i < st.combo_ids.len(); i += 1 {
+        if st.combo_ids[i] == id { return i }
+    }
+    var idx = st.combo_ids.len()
+    st.combo_ids.push(id)
+    st.combo_queries.push('')
+    st.combo_highlights.push(-1)
+    return idx
+}
+
+fn combo_query_get(ptr<ui_t> ui, int id):string {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = combo_state_index(ui, id)
+    return st.combo_queries[i]
+}
+
+fn combo_query_set(ptr<ui_t> ui, int id, string q) {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = combo_state_index(ui, id)
+    st.combo_queries[i] = q
+}
+
+fn combo_highlight_get(ptr<ui_t> ui, int id):int {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = combo_state_index(ui, id)
+    return st.combo_highlights[i]
+}
+
+fn combo_highlight_set(ptr<ui_t> ui, int id, int h) {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = combo_state_index(ui, id)
+    st.combo_highlights[i] = h
+}
+
+fn combo_label_for([option_t] options, string val):string {
+    for int i = 0; i < options.len(); i += 1 {
+        if options[i].value == val { return options[i].label }
+    }
+    return val
+}
+
+fn combo_disabled(ptr<ui_t> ui, int idx, string val):bool {
+    var n = ui.nodes[idx]
+    return arr_has_string(n.disabled_values_v, val)
+}
+
+fn combo_chip_h(ptr<ui_t> ui, bool small):f32 {
+    if small { return 20.0 as f32 }
+    return 24.0 as f32
+}
+
+fn combo_chip_rects(ptr<ui_t> ui, core.rect_t r, ptr<[string]>? vals, [option_t] options, bool small):[core.rect_t] {
+    [core.rect_t] out = []
+    if vals is null { return out }
+    var vp = vals as ptr<[string]>
+    var arr = *vp
+    var t = ui.theme_val
+    var font = core.font_t.ui(t.font_size_sm)
+    if !small { font = core.font_t.ui(t.font_size) }
+    var chip_h = combo_chip_h(ui, small)
+    var start_x = r.x + 10.0
+    var max_x = r.right() - 10.0
+    var top = r.y + 5.0
+    // Chips are laid left to right, wrapping to new rows inside the trigger rect.
+    var cur_x = start_x
+    var cur_y = top
+    if r.h <= chip_h + 8.0 {
+        cur_y = r.y + (r.h - chip_h) * 0.5
+    }
+    for int i = 0; i < arr.len(); i += 1 {
+        var lab = combo_label_for(options, arr[i])
+        var tw = core.text_measure_width(font, lab)
+        var cw = tw + 26.0
+        if cw > max_x - start_x { cw = max_x - start_x }
+        if cur_x + cw > max_x && cur_x > start_x {
+            cur_x = start_x
+            cur_y = cur_y + chip_h + 4.0
+        }
+        out.push(core.rect_t.new(cur_x, cur_y, cw, chip_h))
+        cur_x = cur_x + cw + 4.0
+    }
+    return out
+}
+
+fn combo_rows_for(ptr<ui_t> ui, int idx, f32 avail_w):int {
+    var n = ui.nodes[idx]
+    if !n.multi_v { return 1 }
+    if n.multi_bound is null { return 1 }
+    var vp = n.multi_bound as ptr<[string]>
+    var arr = *vp
+    var t = ui.theme_val
+    var font = core.font_t.ui(t.font_size_sm)
+    if !n.small_v { font = core.font_t.ui(t.font_size) }
+    var chip_h = 24.0 as f32
+    if n.small_v { chip_h = 20.0 }
+    var max_w = avail_w - 20.0
+    if max_w < 40.0 { max_w = 40.0 }
+    var used = 0.0 as f32
+    var rows = 1
+    for int i = 0; i < arr.len(); i += 1 {
+        var lab = arr[i]
+        // Options labels are resolved by the caller's bound lookup approximation: use value text.
+        var tw = core.text_measure_width(font, lab)
+        var cw = tw + 26.0
+        if cw > max_w { cw = max_w }
+        if used + cw > max_w && used > 0.0 {
+            rows += 1
+            used = 0.0
+            // A wrapped chip still occupies its row.
+        }
+        used = used + cw + 4.0
+    }
+    return rows
+}
+
+pub type combobox_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    ptr<string>? single_bound = null
+    ptr<[string]>? multi_bound = null
+    [option_t] options = []
+    bool multi_v = false
+    bool small_v = false
+    bool large_v = false
+    ptr<string>? created_bound = null
+}
+
+fn combo_widget_ui(combobox_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+fn combo_trigger_h(ptr<ui_t> ui, int idx):f32 {
+    var n = ui.nodes[idx]
+    var t = ui.theme_val
+    if n.small_v { return t.control_height_sm }
+    if n.large_v { return t.control_height_lg }
+    return t.control_height
+}
+
+fn combo_current_value(combobox_t b):string {
+    if !(b.single_bound is null) {
+        var sp = b.single_bound as ptr<string>
+        return *sp
+    }
+    return ''
+}
+
+fn combo_apply_single(combobox_t b, string val):bool {
+    if b.single_bound is null { return false }
+    var sp = b.single_bound as ptr<string>
+    if (*sp) == val { return false }
+    *sp = val
+    return true
+}
+
+fn combo_toggle_multi(combobox_t b, string val):bool {
+    if b.multi_bound is null { return false }
+    var ap = b.multi_bound as ptr<[string]>
+    var arr = *ap
+    if arr_has_string(arr, val) {
+        arr = arr_remove_string(arr, val)
+        *ap = arr
+        return true
+    }
+    arr.push(val)
+    *ap = arr
+    return true
+}
+
+fn ensure_combobox(combobox_t b) {
+    var ui = combo_widget_ui(b)
+    var idx = b.idx
+    var st = ui.state_p as ptr<context_state_t>
+    var inp = ui.inp_ptr()
+    var t = ui.theme_val
+    var opt_h = select_option_h(ui, b.small_v)
+
+    // Trigger label text depends on bound and typed query state.
+    var open = overlay_is_open(ui, idx)
+    var query = combo_query_get(ui, idx)
+    var current = combo_current_value(b)
+    var cur_label = ''
+    if !b.multi_v && !(b.single_bound is null) {
+        var sp = b.single_bound as ptr<string>
+        cur_label = select_find_label(b.options, *sp)
+        if cur_label == '' { cur_label = *sp }
+    }
+    var display_text = cur_label
+    if open && query != '' { display_text = query }
+    if !open && query != '' {
+        // A closed combobox shows the chosen option, not the typed filter.
+        query = ''
+        combo_query_set(ui, idx, '')
+    }
+    var nd = ui.nodes[idx]
+    nd.text = display_text
+    nd.input_value_v = display_text
+    if b.multi_v {
+        var joined = ''
+        if !(b.multi_bound is null) {
+            var mp0 = b.multi_bound as ptr<[string]>
+            var mvals = *mp0
+            for int mj = 0; mj < mvals.len(); mj += 1 {
+                if mj > 0 { joined = joined + '|' }
+                joined = joined + combo_label_for(b.options, mvals[mj])
+            }
+        }
+        nd.label = joined
+    } else {
+        nd.label = cur_label
+    }
+    ui.nodes[idx] = nd
+
+    var r = ui_node_response(ui, idx)
+    var changed = overlay_take_changed(ui, idx)
+    var closed_pending = overlay_take_closed(ui, idx)
+    var consumed_click = false
+
+    // Chip removal in a multi combobox (clicking a chip's x area or the chip itself).
+    if b.multi_v && !(b.multi_bound is null) && r.clicked() && inp.has_pointer {
+        var prev = r.rect()
+        if prev.w > 0.0 {
+            var chips = combo_chip_rects(ui, prev, b.multi_bound, b.options, b.small_v)
+            var px = inp.pointer.x
+            var py = inp.pointer.y
+            for int ci = 0; ci < chips.len(); ci += 1 {
+                if chips[ci].contains(px, py) {
+                    var vp = b.multi_bound as ptr<[string]>
+                    var arr = *vp
+                    if ci < arr.len() {
+                        var val = arr[ci]
+                        if !combo_disabled(ui, idx, val) {
+                            var out = arr_remove_string(arr, val)
+                            *vp = out
+                            changed = true
+                        }
+                    }
+                    consumed_click = true
+                }
+            }
+        }
+    }
+
+    // Keyboard handling while focused.
+    if st.focused_id == idx && !ui.nodes[idx].disabled_v {
+        // Typing opens the list and filters.
+        if inp.text != '' {
+            query = query + inp.text
+            combo_query_set(ui, idx, query)
+            open = true
+            overlay_set_open(ui, idx, true)
+            combo_highlight_set(ui, idx, -1)
+        }
+        if inp.key_pressed(core.key_t.BACKSPACE) {
+            if query.len() > 0 {
+                var qlen = query.len()
+                var bch = query[qlen - 1] as int
+                var cut = qlen - 1
+                if cut > 0 && bch >= 0x80 && bch < 0xC0 { cut -= 1 }
+                query = core.s_sub(query, 0, cut)
+                combo_query_set(ui, idx, query)
+                open = true
+                overlay_set_open(ui, idx, true)
+            } else if b.multi_v && !(b.multi_bound is null) {
+                var vp2 = b.multi_bound as ptr<[string]>
+                var arr2 = *vp2
+                if arr2.len() > 0 {
+                    var last = arr2[arr2.len() - 1]
+                    if !combo_disabled(ui, idx, last) {
+                        var out2 = arr_remove_string(arr2, last)
+                        *vp2 = out2
+                        changed = true
+                    }
+                }
+            }
+        }
+        if inp.key_pressed(core.key_t.ESCAPE) && open {
+            open = false
+            overlay_set_open(ui, idx, false)
+            query = ''
+            combo_query_set(ui, idx, '')
+            combo_highlight_set(ui, idx, -1)
+        }
+    }
+
+    var trigger_clicked = r.clicked()
+    if trigger_clicked && !consumed_click {
+        open = !open
+        overlay_set_open(ui, idx, open)
+        if !open {
+            query = ''
+            combo_query_set(ui, idx, '')
+            combo_highlight_set(ui, idx, -1)
+        } else {
+            query = ''
+            combo_query_set(ui, idx, '')
+            combo_highlight_set(ui, idx, -1)
+        }
+    }
+    // Focused Enter when closed opens the list; when open chooses.
+    if st.focused_id == idx && !ui.nodes[idx].disabled_v && inp.key_pressed(core.key_t.ENTER) && !open && query == '' {
+        // Typing this frame also sets open above; otherwise Enter opens the list.
+        if inp.text == '' {
+            open = true
+            overlay_set_open(ui, idx, true)
+        } else {
+            open = true
+        }
+    }
+    if open && select_click_outside(ui, idx, r.rect()) {
+        open = false
+        overlay_set_open(ui, idx, false)
+        query = ''
+        combo_query_set(ui, idx, '')
+        combo_highlight_set(ui, idx, -1)
+    }
+
+    var closed_by_pick = false
+    var created_now = false
+    var did_action = false
+
+    if open {
+        // Collect filtered matches.
+        [int] matches = []
+        var needle = query
+        for int i = 0; i < b.options.len(); i += 1 {
+            if needle == '' || lower_has(b.options[i].label, needle) {
+                matches.push(i)
+            }
+        }
+        var has_exact = false
+        if needle != '' {
+            var nl = fold_lower(needle)
+            for int mi = 0; mi < matches.len(); mi += 1 {
+                var oi = matches[mi]
+                if fold_lower(b.options[oi].label) == nl {
+                    has_exact = true
+                }
+            }
+        }
+        var can_create = false
+        if !(b.created_bound is null) && needle != '' && !has_exact {
+            can_create = true
+        }
+        var total_items = matches.len()
+        if can_create { total_items += 1 }
+        var highlight = combo_highlight_get(ui, idx)
+        if highlight >= total_items { highlight = total_items - 1 }
+        if highlight < 0 && total_items > 0 { highlight = -1 }
+
+        // Arrows move the highlighted match, skipping disabled options.
+        var arrow_step = 0
+        if st.focused_id == idx {
+            if inp.key_pressed(core.key_t.ARROW_DOWN) { arrow_step += 1 }
+            if inp.key_pressed(core.key_t.ARROW_UP) { arrow_step -= 1 }
+        }
+        if arrow_step != 0 && total_items > 0 {
+            var started = highlight
+            if started < 0 {
+                if arrow_step > 0 { started = 0 } else { started = total_items - 1 }
+                highlight = started
+            } else {
+                var next_h = highlight + arrow_step
+                if next_h < 0 { next_h = total_items - 1 }
+                if next_h >= total_items { next_h = 0 }
+                var walk = next_h
+                for int tries = 0; tries < total_items; tries += 1 {
+                    if walk == matches.len() {
+                        break
+                    }
+                    var oi2 = matches[walk]
+                    if !combo_disabled(ui, idx, b.options[oi2].value) { break }
+                    walk = walk + arrow_step
+                    if walk < 0 { walk = matches.len() - 1 }
+                    if walk >= matches.len() { walk = 0 }
+                }
+                highlight = walk
+            }
+            combo_highlight_set(ui, idx, highlight)
+        }
+
+        // Enter activates the highlighted item (or the first match / create row).
+        if st.focused_id == idx && inp.key_pressed(core.key_t.ENTER) && total_items > 0 {
+            var pick_h = highlight
+            if pick_h < 0 { pick_h = 0 }
+            // Skip disabled matches from the default first position.
+            if pick_h < matches.len() {
+                var tries2 = 0
+                var ph = pick_h
+                for int t2 = 0; t2 < matches.len(); t2 += 1 {
+                    var oi3 = matches[ph]
+                    if !combo_disabled(ui, idx, b.options[oi3].value) { pick_h = ph; break }
+                    ph = ph + 1
+                    if ph >= matches.len() { ph = 0 }
+                    tries2 += 1
+                }
+                if tries2 < matches.len() {
+                    var opt2 = b.options[matches[pick_h]]
+                    if b.multi_v {
+                        if combo_toggle_multi(b, opt2.value) { changed = true; did_action = true }
+                        combo_query_set(ui, idx, '')
+                        combo_highlight_set(ui, idx, -1)
+                    } else {
+                        if combo_apply_single(b, opt2.value) { changed = true }
+                        closed_by_pick = true
+                        did_action = true
+                        query = ''
+                        combo_query_set(ui, idx, '')
+                        combo_highlight_set(ui, idx, -1)
+                    }
+                }
+            } else if can_create && !(b.created_bound is null) {
+                var cp = b.created_bound as ptr<string>
+                *cp = query
+                created_now = true
+                changed = true
+                did_action = true
+                query = ''
+                combo_query_set(ui, idx, '')
+                combo_highlight_set(ui, idx, -1)
+                if !b.multi_v { closed_by_pick = true }
+            }
+        }
+
+        if closed_by_pick {
+            overlay_set_open(ui, idx, false)
+            overlay_record_panel(ui, idx, -1)
+        } else {
+            // Anchor panel below the trigger. The option rows are built in the
+            // deferred overlay pass so node indices of regular widgets stay stable.
+            var tr = r.rect()
+            if tr.w <= 0.0 { tr = list_prev_rect(ui, idx) }
+            var panel_w = tr.w
+            if panel_w < 220.0 { panel_w = 220.0 }
+            if panel_w > 420.0 { panel_w = 420.0 }
+            var item_count = matches.len()
+            if can_create { item_count += 1 }
+            var pad = 12.0 as f32
+            var est_h = item_count as f32 * (opt_h + 4.0) + pad
+            var desired_top = tr.bottom() + 4.0
+            var anchor_y = desired_top
+            if tr.h > 0.0 {
+                anchor_y = clamped_panel_top(ui, desired_top, est_h)
+                if anchor_y < tr.bottom() + 2.0 {
+                    anchor_y = tr.y - est_h - 4.0
+                    if anchor_y < 4.0 { anchor_y = 4.0 }
+                }
+            } else {
+                anchor_y = 8.0
+            }
+            var anchor_x = tr.x
+            if tr.w <= 0.0 { anchor_x = 8.0 }
+            ov_queue_panel(ui, idx, idx, core.rect_t.new(anchor_x, anchor_y, panel_w, est_h), panel_w, est_h, popup_side_t.BOTTOM, popup_align_t.START, popup_panel_style(ui, 6.0, 2.0), 'combobox-options', true, true, true, fn(ptr<ui_t> pui) {
+                var pn = pui.parent
+                var changed_now = false
+                var closed_now = false
+                var qnow = query
+                for int pos = 0; pos < matches.len(); pos += 1 {
+                    var oi4 = matches[pos]
+                    var opt = b.options[oi4]
+                    var dis = combo_disabled(pui, idx, opt.value)
+                    var is_selected = false
+                    if b.multi_v && !(b.multi_bound is null) {
+                        var vp = b.multi_bound as ptr<[string]>
+                        is_selected = arr_has_string(*vp, opt.value)
+                    } else if !(b.single_bound is null) {
+                        var sp = b.single_bound as ptr<string>
+                        is_selected = (*sp) == opt.value
+                    }
+                    var ond = node_t{}
+                    ond.kind = node_kind_t.OPTION
+                    ond.label = opt.label
+                    ond.text = opt.label
+                    ond.value_v = opt.value
+                    ond.item_idx_v = pos
+                    ond.selected_v = is_selected
+                    ond.disabled_v = dis
+                    ond.interactive_v = !dis
+                    ond.focusable_v = !dis
+                    ond.active_item_v = (pos == highlight)
+                    ond.style = core.style_t.row().w_fill().h(opt_h).items_center().px(10.0).gap(6.0)
+                    var oidx = ui_add_child_at(pui, pn, ond)
+                    var orr = ui_node_response(pui, oidx)
+                    if orr.clicked() && !dis {
+                        if b.multi_v {
+                            if combo_toggle_multi(b, opt.value) { changed_now = true }
+                            combo_query_set(pui, idx, '')
+                            combo_highlight_set(pui, idx, -1)
+                        } else {
+                            if combo_apply_single(b, opt.value) { changed_now = true }
+                            closed_now = true
+                            combo_query_set(pui, idx, '')
+                            combo_highlight_set(pui, idx, -1)
+                        }
+                    }
+                }
+                if can_create && !(b.created_bound is null) {
+                    var cnd = node_t{}
+                    cnd.kind = node_kind_t.OPTION
+                    cnd.label = 'Create: ' + qnow
+                    cnd.text = cnd.label
+                    cnd.value_v = qnow
+                    cnd.item_idx_v = matches.len()
+                    cnd.selected_v = false
+                    cnd.active_item_v = (highlight == matches.len())
+                    cnd.interactive_v = true
+                    cnd.focusable_v = true
+                    cnd.style = core.style_t.row().w_fill().h(opt_h).items_center().px(10.0).gap(6.0)
+                    var cidx = ui_add_child_at(pui, pn, cnd)
+                    var crr = ui_node_response(pui, cidx)
+                    if crr.clicked() {
+                        var cp2 = b.created_bound as ptr<string>
+                        *cp2 = qnow
+                        changed_now = true
+                        combo_query_set(pui, idx, '')
+                        combo_highlight_set(pui, idx, -1)
+                        if !b.multi_v { closed_now = true }
+                    }
+                }
+                // Refresh trigger text from the possibly updated bound value.
+                var tn = pui.nodes[idx]
+                if !b.multi_v && !(b.single_bound is null) {
+                    var sp4 = b.single_bound as ptr<string>
+                    var nlab = select_find_label(b.options, *sp4)
+                    if nlab == '' { nlab = *sp4 }
+                    tn.text = nlab
+                    tn.input_value_v = nlab
+                    tn.label = nlab
+                } else if b.multi_v && !(b.multi_bound is null) {
+                    var mp4 = b.multi_bound as ptr<[string]>
+                    var mvals4 = *mp4
+                    var joined4 = ''
+                    for int mj4 = 0; mj4 < mvals4.len(); mj4 += 1 {
+                        if mj4 > 0 { joined4 = joined4 + '|' }
+                        joined4 = joined4 + combo_label_for(b.options, mvals4[mj4])
+                    }
+                    tn.label = joined4
+                }
+                pui.nodes[idx] = tn
+                if changed_now { overlay_mark_changed(pui, idx) }
+                if closed_now {
+                    overlay_set_open(pui, idx, false)
+                    overlay_record_panel(pui, idx, -1)
+                    overlay_mark_closed(pui, idx)
+                }
+            })
+        }
+    }
+
+    // Update trigger text if the chosen value changed this frame.
+    var new_label = ''
+    if !b.multi_v && !(b.single_bound is null) {
+        var sp3 = b.single_bound as ptr<string>
+        new_label = select_find_label(b.options, *sp3)
+        if new_label == '' { new_label = *sp3 }
+    }
+    var display2 = new_label
+    if open && query != '' && !closed_by_pick { display2 = query }
+    if closed_by_pick || !open && query == '' { display2 = new_label }
+    ui.nodes[idx].text = display2
+    ui.nodes[idx].input_value_v = display2
+    if b.multi_v {
+        var joined2 = ''
+        if !(b.multi_bound is null) {
+            var mp2 = b.multi_bound as ptr<[string]>
+            var mvals2 = *mp2
+            for int mj2 = 0; mj2 < mvals2.len(); mj2 += 1 {
+                if mj2 > 0 { joined2 = joined2 + '|' }
+                joined2 = joined2 + combo_label_for(b.options, mvals2[mj2])
+            }
+        }
+        ui.nodes[idx].label = joined2
+    } else {
+        ui.nodes[idx].label = new_label
+    }
+
+    if changed { r.changed_v = true }
+    if closed_by_pick || closed_pending { r.closed_v = true }
+    ui.nodes[idx].resp_v = r
+}
+
+pub fn ui_t.combobox(*self, ptr<string> value, [option_t] options):combobox_t {
+    var idx = ui_add_common_node(self, node_kind_t.COMBOBOX)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].string_bound = value
+    self.nodes[idx].combo_mode_v = 1
+    self.nodes[idx].style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit()).px(10.0).gap(6.0)
+    return combobox_t{ui_p: self, idx: idx, single_bound: value, options: options, multi_v: false}
+}
+
+pub fn ui_t.multi_combobox(*self, ptr<[string]> values, [option_t] options):combobox_t {
+    var idx = ui_add_common_node(self, node_kind_t.COMBOBOX)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].multi_bound = values
+    self.nodes[idx].multi_v = true
+    self.nodes[idx].combo_mode_v = 2
+    self.nodes[idx].style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit()).px(10.0).gap_x(4.0)
+    return combobox_t{ui_p: self, idx: idx, multi_bound: values, options: options, multi_v: true}
+}
+
+pub fn combobox_t.creatable(self, ptr<string> created):combobox_t {
+    var out = self
+    out.created_bound = created
+    return out
+}
+
+pub fn combobox_t.disabled_options(self, [string] values):combobox_t {
+    var u = combo_widget_ui(self)
+    u.nodes[self.idx].disabled_values_v = values
+    return self
+}
+
+pub fn combobox_t.placeholder(self, string text):combobox_t {
+    var u = combo_widget_ui(self)
+    u.nodes[self.idx].placeholder = text
+    return self
+}
+
+pub fn combobox_t.w(self, f32 width):combobox_t {
+    var u = combo_widget_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w(width)
+    return self
+}
+
+pub fn combobox_t.w_fill(self):combobox_t {
+    var u = combo_widget_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w_fill()
+    return self
+}
+
+pub fn combobox_t.small(self):combobox_t {
+    var out = self
+    out.small_v = true
+    var u = combo_widget_ui(out)
+    u.nodes[out.idx].small_v = true
+    return out
+}
+
+pub fn combobox_t.large(self):combobox_t {
+    var out = self
+    out.large_v = true
+    var u = combo_widget_ui(out)
+    u.nodes[out.idx].large_v = true
+    return out
+}
+
+pub fn combobox_t.response(self):response_t {
+    ensure_combobox(self)
+    return ui_node_response(combo_widget_ui(self), self.idx)
+}
+
+pub fn combobox_t.changed(self):bool {
+    return self.response().changed()
+}
+
+pub fn combobox_t.clicked(self):bool {
+    return self.response().clicked()
+}
+
+pub fn combobox_t.hovered(self):bool {
+    return self.response().hovered()
+}
+
+pub fn combobox_t.closed(self):bool {
+    return self.response().closed()
+}
+
+// --- Calendar / date picker / date range -----------------------------------
+
+fn arr_has_date([core.date_t] arr, core.date_t d):bool {
+    if !d.is_valid() { return false }
+    for int i = 0; i < arr.len(); i += 1 {
+        if arr[i].is_valid() && d.compare(arr[i]) == 0 { return true }
+    }
+    return false
+}
+
+fn cal_state_index(ptr<ui_t> ui, int id, core.date_t seed):int {
+    var st = ui.state_p as ptr<context_state_t>
+    for int i = 0; i < st.cal_ids.len(); i += 1 {
+        if st.cal_ids[i] == id { return i }
+    }
+    var y = 2026
+    var m = 12
+    var d = seed
+    if !d.is_valid() { d = core.date_t.today() }
+    if d.is_valid() {
+        y = d.year_v
+        m = d.month_v
+    }
+    var idx = st.cal_ids.len()
+    st.cal_ids.push(id)
+    st.cal_years.push(y)
+    st.cal_months.push(m)
+    return idx
+}
+
+fn cal_state_find(ptr<ui_t> ui, int id):int {
+    var st = ui.state_p as ptr<context_state_t>
+    for int i = 0; i < st.cal_ids.len(); i += 1 {
+        if st.cal_ids[i] == id { return i }
+    }
+    return -1
+}
+
+fn cal_get_year(ptr<ui_t> ui, int id):int {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = cal_state_find(ui, id)
+    if i < 0 { return 2026 }
+    return st.cal_years[i]
+}
+
+fn cal_get_month(ptr<ui_t> ui, int id):int {
+    var st = ui.state_p as ptr<context_state_t>
+    var i = cal_state_find(ui, id)
+    if i < 0 { return 12 }
+    return st.cal_months[i]
+}
+
+fn cal_set_month(ptr<ui_t> ui, int id, int year, int month):bool {
+    var y = year
+    var m = month
+    if m < 1 { m = 12; y = y - 1 }
+    if m > 12 { m = 1; y = y + 1 }
+    if y < 1 { y = 1 }
+    if y > 9999 { y = 9999 }
+    var st = ui.state_p as ptr<context_state_t>
+    var i = cal_state_index(ui, id, core.date_t.invalid())
+    var changed = st.cal_years[i] != y || st.cal_months[i] != m
+    st.cal_years[i] = y
+    st.cal_months[i] = m
+    return changed
+}
+
+pub fn cal_day_disabled(ptr<ui_t> ui, int day_idx):bool {
+    var dn = ui.nodes[day_idx]
+    if dn.cal_outside_v { return false }
+    var owner = dn.cal_owner_v
+    if owner < 0 || owner >= ui.nodes.len() { return dn.disabled_v }
+    var on = ui.nodes[owner]
+    var date = dn.date_v
+    if !date.is_valid() { return true }
+    if arr_has_string(on.disabled_values_v, date.format()) { return true }
+    if arr_has_date(on.disabled_dates_v, date) { return true }
+    for int i = 0; i < on.disabled_weekdays_v.len(); i += 1 {
+        if on.disabled_weekdays_v[i] == date.weekday() { return true }
+    }
+    if on.min_date_v.is_valid() && date.compare(on.min_date_v) < 0 { return true }
+    if on.max_date_v.is_valid() && date.compare(on.max_date_v) > 0 { return true }
+    return false
+}
+
+fn cal_day_apply(ptr<ui_t> ui, int day_idx):bool {
+    if cal_day_disabled(ui, day_idx) { return false }
+    var dn = ui.nodes[day_idx]
+    var date = dn.date_v
+    if !date.is_valid() { return false }
+    var changed = false
+    if !(dn.date_bound is null) {
+        var dp = dn.date_bound as ptr<core.date_t>
+        var old = *dp
+        if !old.is_valid() || old.compare(date) != 0 {
+            *dp = date
+            changed = true
+        }
+    } else if !(dn.range_bound is null) {
+        var rp = dn.range_bound as ptr<core.date_range_t>
+        var rg = *rp
+        var ns = rg.start()
+        var ne = rg.end()
+        if !rg.is_valid() {
+            ns = date
+            ne = date
+        } else if ns.compare(ne) == 0 {
+            if date.compare(ns) >= 0 {
+                ns = ns
+                ne = date
+            } else {
+                ns = date
+                ne = ne
+            }
+        } else {
+            ns = date
+            ne = date
+        }
+        var nrg = core.date_range_t.new(ns, ne)
+        *rp = nrg
+        changed = true
+    }
+    return changed
+}
+
+fn cal_refresh_day(ptr<ui_t> ui, int day_idx) {
+    var dn = ui.nodes[day_idx]
+    var date = dn.date_v
+    var today = core.date_t.today()
+    var start = false
+    var end = false
+    var in_range = false
+    if !(dn.date_bound is null) {
+        var dp = dn.date_bound as ptr<core.date_t>
+        var dv = *dp
+        start = dv.is_valid() && dv.compare(date) == 0
+        end = start
+    } else if !(dn.range_bound is null) {
+        var rp = dn.range_bound as ptr<core.date_range_t>
+        var rg = *rp
+        if rg.is_valid() {
+            start = date.compare(rg.start()) == 0 && date.compare(rg.end()) != 0
+            end = date.compare(rg.end()) == 0 && date.compare(rg.start()) != 0
+            if rg.start().compare(rg.end()) == 0 {
+                start = date.compare(rg.start()) == 0
+                end = start
+            }
+            in_range = rg.contains(date)
+        }
+    }
+    var dis = cal_day_disabled(ui, day_idx)
+    dn.cal_start_v = start
+    dn.cal_end_v = end
+    dn.cal_in_range_v = in_range
+    dn.cal_today_v = date.is_valid() && today.is_valid() && date.compare(today) == 0
+    dn.disabled_v = dis
+    ui.nodes[day_idx] = dn
+}
+
+pub type calendar_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    ptr<core.date_t>? date_bound = null
+    ptr<core.date_range_t>? range_bound = null
+    bool range_v = false
+    [core.date_t] disabled_dates_v = []
+    [int] disabled_weekdays_v = []
+    core.date_t min_date_v = core.date_t{}
+    core.date_t max_date_v = core.date_t{}
+    bool small_v = false
+}
+
+fn cal_widget_ui(calendar_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+fn calendar_seed(calendar_t b):core.date_t {
+    if !(b.date_bound is null) {
+        var dp = b.date_bound as ptr<core.date_t>
+        return *dp
+    }
+    if !(b.range_bound is null) {
+        var rp = b.range_bound as ptr<core.date_range_t>
+        var rg = *rp
+        if rg.is_valid() { return rg.start() }
+    }
+    return core.date_t.today()
+}
+
+fn add_text_node(ptr<ui_t> ui, int parent_idx, string text, bool muted, f32 size, core.text_align_t align, core.style_t style_base):int {
+    var nd = node_t{}
+    nd.kind = node_kind_t.TEXT
+    nd.text = text
+    nd.muted_v = muted
+    nd.text_size_v = size
+    nd.align_v = align
+    nd.style = style_base
+    return ui_add_child_at(ui, parent_idx, nd)
+}
+
+fn calendar_ensure(calendar_t b) {
+    var ui = cal_widget_ui(b)
+    var idx = b.idx
+    var t = ui.theme_val
+    var inp = ui.inp_ptr()
+    var st = ui.state_p as ptr<context_state_t>
+    if ui.nodes[idx].children.len() > 0 {
+        return
+    }
+    // Copy builder flags onto the calendar container so days can consult them.
+    var cn = ui.nodes[idx]
+    cn.disabled_dates_v = b.disabled_dates_v
+    cn.disabled_weekdays_v = b.disabled_weekdays_v
+    cn.min_date_v = b.min_date_v
+    cn.max_date_v = b.max_date_v
+    cn.cal_range_v = b.range_v
+    if !(b.date_bound is null) { cn.date_bound = b.date_bound }
+    if !(b.range_bound is null) { cn.range_bound = b.range_bound }
+    ui.nodes[idx] = cn
+
+    var seed = calendar_seed(b)
+    var si = cal_state_index(ui, idx, seed)
+    var year = cal_get_year(ui, idx)
+    var month = cal_get_month(ui, idx)
+
+    // Navigation row: previous month, title, next month.
+    var nav = node_t{}
+    nav.kind = node_kind_t.BOX
+    nav.style = core.style_t.row().w_fill().h(t.control_height_sm).items_center().gap_x(4.0)
+    var nav_idx = ui_add_child_at(ui, idx, nav)
+
+    var prev_btn = node_t{}
+    prev_btn.kind = node_kind_t.BUTTON
+    prev_btn.text = '<'
+    prev_btn.button_variant_v = 3
+    prev_btn.small_v = true
+    prev_btn.interactive_v = true
+    prev_btn.focusable_v = true
+    prev_btn.style = core.style_t.row().w(t.control_height_sm).h(t.control_height_sm).px(0.0).gap(0.0)
+    var pidx = ui_add_child_at(ui, nav_idx, prev_btn)
+
+    var title_text = fmt.sprintf('%d-%02d', year, month)
+    var tstyle = core.style_t.row().w_fill().h_sizing(core.sizing_t.fit())
+    var tidx = add_text_node(ui, nav_idx, title_text, false, t.font_size, core.text_align_t.CENTER, tstyle)
+    ui.nodes[tidx].weight_v = core.font_weight_t.SEMIBOLD
+
+    var next_btn = node_t{}
+    next_btn.kind = node_kind_t.BUTTON
+    next_btn.text = '>'
+    next_btn.button_variant_v = 3
+    next_btn.small_v = true
+    next_btn.interactive_v = true
+    next_btn.focusable_v = true
+    next_btn.style = core.style_t.row().w(t.control_height_sm).h(t.control_height_sm).px(0.0).gap(0.0)
+    var nidx = ui_add_child_at(ui, nav_idx, next_btn)
+
+    var month_changed = false
+    var pr = ui_node_response(ui, pidx)
+    if pr.clicked() || (st.focused_id == pidx && (inp.key_pressed(core.key_t.ENTER) || inp.key_pressed(core.key_t.SPACE))) {
+        var base = core.date_t.new(year, month, 1)
+        var prevm = base.add_months(-1)
+        if cal_set_month(ui, idx, prevm.year(), prevm.month()) { month_changed = true }
+    }
+    var nr = ui_node_response(ui, nidx)
+    if nr.clicked() || (st.focused_id == nidx && (inp.key_pressed(core.key_t.ENTER) || inp.key_pressed(core.key_t.SPACE))) {
+        var base2 = core.date_t.new(year, month, 1)
+        var nextm = base2.add_months(1)
+        if cal_set_month(ui, idx, nextm.year(), nextm.month()) { month_changed = true }
+    }
+    if month_changed {
+        year = cal_get_year(ui, idx)
+        month = cal_get_month(ui, idx)
+        ui.nodes[tidx].text = fmt.sprintf('%d-%02d', year, month)
+    }
+
+    // Weekday header row (Monday first).
+    var weekdays = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']
+    var wdrow = node_t{}
+    wdrow.kind = node_kind_t.BOX
+    wdrow.style = core.style_t.row().w_fill().h_sizing(core.sizing_t.fit()).gap_x(2.0).items_center()
+    var wdidx = ui_add_child_at(ui, idx, wdrow)
+    for int wd = 0; wd < 7; wd += 1 {
+        var wnd = node_t{}
+        wnd.kind = node_kind_t.TEXT
+        wnd.text = weekdays[wd]
+        wnd.muted_v = true
+        wnd.text_size_v = -2.0
+        wnd.align_v = core.text_align_t.CENTER
+        wnd.style = core.style_t.row().w_fill().h_sizing(core.sizing_t.fit())
+        ui_add_child_at(ui, wdidx, wnd)
+    }
+
+    // Day grid: weeks of seven CALENDAR_DAY nodes.
+    var first = core.date_t.new(year, month, 1)
+    var lead = first.weekday()
+    var dim = core.date_days_in_month(year, month)
+    var cells = lead + dim
+    var rows = (cells + 6) / 7
+    var total_cells = rows * 7
+    var grid_start = first.add_days(-lead)
+    [int] day_idxs = []
+    for int wk = 0; wk < rows; wk += 1 {
+        var wrow = node_t{}
+        wrow.kind = node_kind_t.BOX
+        wrow.style = core.style_t.row().w_fill().h(32.0).gap_x(2.0).items_center()
+        var widx = ui_add_child_at(ui, idx, wrow)
+        for int dow = 0; dow < 7; dow += 1 {
+            var cell_i = wk * 7 + dow
+            var date = grid_start.add_days(cell_i)
+            var dnd = node_t{}
+            dnd.kind = node_kind_t.CALENDAR_DAY
+            dnd.text = fmt.sprintf('%d', date.day())
+            dnd.label = date.format()
+            dnd.value_v = date.format()
+            dnd.date_v = date
+            dnd.cal_owner_v = idx
+            dnd.date_bound = b.date_bound
+            dnd.range_bound = b.range_bound
+            dnd.cal_range_v = b.range_v
+            dnd.cal_outside_v = date.year() != year || date.month() != month
+            dnd.interactive_v = true
+            dnd.focusable_v = true
+            dnd.style = core.style_t.row().w_fill().h(32.0).items_center().gap_x(0.0)
+            var didx = ui_add_child_at(ui, widx, dnd)
+            day_idxs.push(didx)
+        }
+    }
+
+    // Finalize each day against the previous frame layout, then refresh flags from the
+    // (possibly updated) bound pointers so paint reflects this frame's selection.
+    var any_clicked = false
+    var any_changed = false
+    for int k = 0; k < day_idxs.len(); k += 1 {
+        var di = day_idxs[k]
+        var dr = ui_node_response(ui, di)
+        if cal_day_disabled(ui, di) {
+            // Disabled days never report activation.
+            var dn = ui.nodes[di]
+            if dr.clicked() || dr.pressed() || dr.focus_ring() {
+                dr.clicked_v = false
+                dr.pressed_v = false
+                dr.released_v = false
+                ui.nodes[di].resp_v = dr
+            }
+        } else {
+            if dr.clicked() { any_clicked = true }
+            if dr.changed() { any_changed = true }
+        }
+    }
+    for int k2 = 0; k2 < day_idxs.len(); k2 += 1 {
+        cal_refresh_day(ui, day_idxs[k2])
+    }
+    for int k3 = 0; k3 < day_idxs.len(); k3 += 1 {
+        var di2 = day_idxs[k3]
+        var dr2 = ui.nodes[di2].resp_v
+        if cal_day_disabled(ui, di2) {
+            dr2.clicked_v = false
+            dr2.pressed_v = false
+            dr2.released_v = false
+            dr2.changed_v = false
+            ui.nodes[di2].resp_v = dr2
+        }
+    }
+
+    var cr = ui_node_response(ui, idx)
+    cr.changed_v = any_changed || month_changed
+    cr.clicked_v = any_clicked
+    var prev = list_prev_rect(ui, idx)
+    if prev.w > 0.0 && inp.has_pointer {
+        cr.hovered_v = prev.contains(inp.pointer.x, inp.pointer.y)
+    }
+    ui.nodes[idx].resp_v = cr
+    ui.nodes[idx].focusable_v = false
+}
+
+pub fn ui_t.calendar(*self, ptr<core.date_t> value):calendar_t {
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    self.nodes[idx].style = core.style_t.column().w(280.0).gap_y(4.0).overflow_hidden()
+    return calendar_t{
+        ui_p: self,
+        idx: idx,
+        date_bound: value,
+        range_bound: null,
+        range_v: false,
+    }
+}
+
+pub fn ui_t.calendar_range(*self, ptr<core.date_range_t> value):calendar_t {
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    self.nodes[idx].style = core.style_t.column().w(280.0).gap_y(4.0).overflow_hidden()
+    return calendar_t{
+        ui_p: self,
+        idx: idx,
+        date_bound: null,
+        range_bound: value,
+        range_v: true,
+    }
+}
+
+pub fn calendar_t.disabled_dates(self, [core.date_t] dates):calendar_t {
+    var out = self
+    out.disabled_dates_v = dates
+    return out
+}
+
+pub fn calendar_t.disabled_weekdays(self, [int] weekdays):calendar_t {
+    var out = self
+    out.disabled_weekdays_v = weekdays
+    return out
+}
+
+pub fn calendar_t.min(self, core.date_t date):calendar_t {
+    var out = self
+    out.min_date_v = date
+    return out
+}
+
+pub fn calendar_t.max(self, core.date_t date):calendar_t {
+    var out = self
+    out.max_date_v = date
+    return out
+}
+
+pub fn calendar_t.w(self, f32 width):calendar_t {
+    var out = self
+    var u = cal_widget_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.w(width)
+    return out
+}
+
+pub fn calendar_t.w_fill(self):calendar_t {
+    var out = self
+    var u = cal_widget_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.w_fill()
+    return out
+}
+
+pub fn calendar_t.response(self):response_t {
+    calendar_ensure(self)
+    return ui_node_response(cal_widget_ui(self), self.idx)
+}
+
+pub fn calendar_t.changed(self):bool {
+    return self.response().changed()
+}
+
+pub fn calendar_t.clicked(self):bool {
+    return self.response().clicked()
+}
+
+pub fn calendar_t.hovered(self):bool {
+    return self.response().hovered()
+}
+
+// --- Date picker / date range picker ----------------------------------------
+
+pub type date_picker_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    ptr<core.date_t>? date_bound = null
+    ptr<core.date_range_t>? range_bound = null
+    bool range_v = false
+    [core.date_t] disabled_dates_v = []
+    [int] disabled_weekdays_v = []
+    core.date_t min_date_v = core.date_t{}
+    core.date_t max_date_v = core.date_t{}
+}
+
+fn dp_widget_ui(date_picker_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+fn dp_show_text(date_picker_t b):string {
+    if !b.range_v && !(b.date_bound is null) {
+        var dp = b.date_bound as ptr<core.date_t>
+        var dv = *dp
+        if dv.is_valid() { return dv.format() }
+        return ''
+    }
+    if b.range_v && !(b.range_bound is null) {
+        var rp = b.range_bound as ptr<core.date_range_t>
+        var rg = *rp
+        if rg.is_valid() { return rg.format() }
+        return ''
+    }
+    return ''
+}
+
+fn dp_click_outside(ptr<ui_t> ui, int idx, core.rect_t trigger_rect):bool {
+    return select_click_outside(ui, idx, trigger_rect)
+}
+
+fn ensure_date_picker(date_picker_t b) {
+    var ui = dp_widget_ui(b)
+    var idx = b.idx
+    var st = ui.state_p as ptr<context_state_t>
+    var inp = ui.inp_ptr()
+    var display = dp_show_text(b)
+    var nd = ui.nodes[idx]
+    nd.text = display
+    nd.input_value_v = display
+    nd.label = display
+    ui.nodes[idx] = nd
+
+    var r = ui_node_response(ui, idx)
+    var open = overlay_is_open(ui, idx)
+    var changed = overlay_take_changed(ui, idx)
+    var closed_flag = overlay_take_closed(ui, idx)
+
+    var kb_activate = false
+    if st.focused_id == idx && !ui.nodes[idx].disabled_v {
+        if inp.key_pressed(core.key_t.ENTER) || inp.key_pressed(core.key_t.SPACE) {
+            kb_activate = true
+        }
+    }
+    if r.clicked() || kb_activate {
+        open = !open
+        overlay_set_open(ui, idx, open)
+    }
+    if open && inp.key_pressed(core.key_t.ESCAPE) {
+        open = false
+        overlay_set_open(ui, idx, false)
+    }
+    if open && dp_click_outside(ui, idx, r.rect()) {
+        open = false
+        overlay_set_open(ui, idx, false)
+    }
+
+    if open {
+        var tr = r.rect()
+        if tr.w <= 0.0 { tr = list_prev_rect(ui, idx) }
+        var panel_w = tr.w
+        if panel_w < 292.0 { panel_w = 292.0 }
+        if panel_w > 340.0 { panel_w = 340.0 }
+        var est_h = 306.0 as f32
+        var desired_top = tr.bottom() + 4.0
+        var anchor_y = desired_top
+        var anchor_x = tr.x
+        if tr.h > 0.0 {
+            anchor_y = clamped_panel_top(ui, desired_top, est_h)
+            if anchor_y < tr.bottom() + 2.0 {
+                anchor_y = tr.y - est_h - 4.0
+                if anchor_y < 4.0 { anchor_y = 4.0 }
+            }
+        } else {
+            anchor_y = 8.0
+            anchor_x = 8.0
+        }
+        // Date calendar popup is built in the deferred overlay pass so node
+        // indices of regular widgets stay stable across open/close frames.
+        ov_queue_panel(ui, idx, idx, core.rect_t.new(anchor_x, anchor_y, panel_w, est_h), panel_w, est_h, popup_side_t.BOTTOM, popup_align_t.START, popup_panel_style(ui, 6.0, 4.0), 'date-picker-panel', true, true, true, fn(ptr<ui_t> pui) {
+            var pn = pui.parent
+            var calb = calendar_t{ui_p: pui, idx: -1}
+            if b.range_v {
+                var rp2 = b.range_bound as ptr<core.date_range_t>
+                calb = pui.calendar_range(rp2)
+            } else {
+                var dp2 = b.date_bound as ptr<core.date_t>
+                calb = pui.calendar(dp2)
+            }
+            calb = calb.disabled_dates(b.disabled_dates_v)
+            calb = calb.disabled_weekdays(b.disabled_weekdays_v)
+            calb = calb.min(b.min_date_v)
+            calb = calb.max(b.max_date_v)
+            calb = calb.w(280.0)
+            calendar_ensure(calb)
+            var cal_resp = ui_node_response(pui, calb.idx)
+            if cal_resp.changed() {
+                var tn = pui.nodes[idx]
+                tn.text = dp_show_text(b)
+                tn.input_value_v = tn.text
+                tn.label = tn.text
+                pui.nodes[idx] = tn
+                overlay_mark_changed(pui, idx)
+                var close_now = false
+                if !b.range_v {
+                    close_now = true
+                } else if !(b.range_bound is null) {
+                    var rp3 = b.range_bound as ptr<core.date_range_t>
+                    var rg = *rp3
+                    if rg.is_valid() && rg.start().compare(rg.end()) != 0 {
+                        close_now = true
+                    }
+                }
+                if close_now {
+                    overlay_set_open(pui, idx, false)
+                    overlay_record_panel(pui, idx, -1)
+                    overlay_mark_closed(pui, idx)
+                }
+            }
+        })
+    }
+
+    if changed { r.changed_v = true }
+    if closed_flag { r.closed_v = true }
+    ui.nodes[idx].resp_v = r
+}
+
+pub fn ui_t.date_picker(*self, ptr<core.date_t> value):date_picker_t {
+    var idx = ui_add_common_node(self, node_kind_t.SELECT)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].date_bound = value
+    self.nodes[idx].icon_name = 'calendar'
+    self.nodes[idx].style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit()).px(10.0).gap(6.0)
+    return date_picker_t{ui_p: self, idx: idx, date_bound: value, range_v: false}
+}
+
+pub fn ui_t.date_range_picker(*self, ptr<core.date_range_t> value):date_picker_t {
+    var idx = ui_add_common_node(self, node_kind_t.SELECT)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].range_bound = value
+    self.nodes[idx].icon_name = 'calendar'
+    self.nodes[idx].style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit()).px(10.0).gap(6.0)
+    return date_picker_t{ui_p: self, idx: idx, range_bound: value, range_v: true}
+}
+
+pub fn date_picker_t.placeholder(self, string text):date_picker_t {
+    var u = dp_widget_ui(self)
+    u.nodes[self.idx].placeholder = text
+    return self
+}
+
+pub fn date_picker_t.w(self, f32 width):date_picker_t {
+    var u = dp_widget_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w(width)
+    return self
+}
+
+pub fn date_picker_t.w_fill(self):date_picker_t {
+    var u = dp_widget_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w_fill()
+    return self
+}
+
+pub fn date_picker_t.disabled_dates(self, [core.date_t] dates):date_picker_t {
+    var out = self
+    out.disabled_dates_v = dates
+    return out
+}
+
+pub fn date_picker_t.disabled_weekdays(self, [int] weekdays):date_picker_t {
+    var out = self
+    out.disabled_weekdays_v = weekdays
+    return out
+}
+
+pub fn date_picker_t.min(self, core.date_t date):date_picker_t {
+    var out = self
+    out.min_date_v = date
+    return out
+}
+
+pub fn date_picker_t.max(self, core.date_t date):date_picker_t {
+    var out = self
+    out.max_date_v = date
+    return out
+}
+
+pub fn date_picker_t.response(self):response_t {
+    ensure_date_picker(self)
+    return ui_node_response(dp_widget_ui(self), self.idx)
+}
+
+pub fn date_picker_t.changed(self):bool {
+    return self.response().changed()
+}
+
+pub fn date_picker_t.clicked(self):bool {
+    return self.response().clicked()
+}
+
+pub fn date_picker_t.hovered(self):bool {
+    return self.response().hovered()
+}
+
+pub fn date_picker_t.closed(self):bool {
+    return self.response().closed()
+}
+
+// --- Color picker -----------------------------------------------------------
+
+fn hex_digit_char(int v):string {
+    return core.s_sub('0123456789abcdef', v & 15, (v & 15) + 1)
+}
+
+fn hex_byte_str(int v):string {
+    return hex_digit_char(v >> 4) + hex_digit_char(v)
+}
+
+fn color_hex_display(core.color_t c, bool with_alpha):string {
+    var out = c.hex_string()
+    if with_alpha {
+        out = out + hex_byte_str(c.a as int)
+    }
+    return out
+}
+
+fn color_channel_get(core.color_t c, int ch):f32 {
+    if ch == 0 { return c.r as f32 / 255.0 }
+    if ch == 1 { return c.g as f32 / 255.0 }
+    if ch == 2 { return c.b as f32 / 255.0 }
+    return c.a as f32 / 255.0
+}
+
+fn color_channel_set(core.color_t c, int ch, f32 t):core.color_t {
+    var k = t
+    if k < 0.0 { k = 0.0 }
+    if k > 1.0 { k = 1.0 }
+    var b = (k * 255.0 + 0.5) as u8
+    var out = c
+    if ch == 0 {
+        out.r = b
+    } else if ch == 1 {
+        out.g = b
+    } else if ch == 2 {
+        out.b = b
+    } else {
+        out.a = b
+    }
+    return out
+}
+
+fn color_channel_from_pointer(core.rect_t r, f32 px):f32 {
+    var inner = r.inset(3.0, 0.0)
+    var t = (px - inner.x) / inner.w
+    if t < 0.0 { t = 0.0 }
+    if t > 1.0 { t = 1.0 }
+    return t
+}
+
+fn color_eq(core.color_t a, core.color_t b):bool {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a
+}
+
+pub type color_picker_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    ptr<core.color_t>? bound = null
+    bool alpha_v = false
+    [core.color_t] preset_colors_v = []
+}
+
+fn cp_widget_ui(color_picker_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+fn ensure_color_picker(color_picker_t b) {
+    var ui = cp_widget_ui(b)
+    var idx = b.idx
+    var st = ui.state_p as ptr<context_state_t>
+    var inp = ui.inp_ptr()
+    var t = ui.theme_val
+    var cp = b.bound as ptr<core.color_t>
+    var cur = *cp
+    var nd0 = ui.nodes[idx]
+    nd0.color_bound = cp
+    nd0.alpha_v = b.alpha_v
+    nd0.preset_colors_v = b.preset_colors_v
+    nd0.text = color_hex_display(cur, b.alpha_v)
+    nd0.input_value_v = nd0.text
+    ui.nodes[idx] = nd0
+
+    var r = ui_node_response(ui, idx)
+    var open = overlay_is_open(ui, idx)
+    var changed = overlay_take_changed(ui, idx)
+    var closed_flag = overlay_take_closed(ui, idx)
+
+    var kb_activate = false
+    if st.focused_id == idx && !ui.nodes[idx].disabled_v {
+        if inp.key_pressed(core.key_t.ENTER) || inp.key_pressed(core.key_t.SPACE) {
+            kb_activate = true
+        }
+    }
+    if r.clicked() || kb_activate {
+        open = !open
+        overlay_set_open(ui, idx, open)
+    }
+    if open && inp.key_pressed(core.key_t.ESCAPE) {
+        open = false
+        overlay_set_open(ui, idx, false)
+    }
+    if open && select_click_outside(ui, idx, r.rect()) {
+        open = false
+        overlay_set_open(ui, idx, false)
+    }
+
+    if open {
+        var tr = r.rect()
+        if tr.w <= 0.0 { tr = list_prev_rect(ui, idx) }
+        var panel_w = 264.0 as f32
+        var channels = 4
+        if !b.alpha_v { channels = 3 }
+        var extra = 0.0 as f32
+        if b.preset_colors_v.len() > 0 { extra = 30.0 }
+        var est_h = 54.0 as f32 + (channels as f32) * 26.0 as f32 + 26.0 as f32 + extra
+        est_h = est_h + 4.0 as f32
+        var desired_top = tr.bottom() + 4.0
+        var anchor_y = desired_top
+        var anchor_x = tr.x
+        if tr.h > 0.0 {
+            anchor_y = clamped_panel_top(ui, desired_top, est_h)
+            if anchor_y < tr.bottom() + 2.0 {
+                anchor_y = tr.y - est_h - 4.0
+                if anchor_y < 4.0 { anchor_y = 4.0 }
+            }
+        } else {
+            anchor_y = 8.0
+            anchor_x = 8.0
+        }
+        // Color picker popup is built in the deferred overlay pass.
+        ov_queue_panel(ui, idx, idx, core.rect_t.new(anchor_x, anchor_y, panel_w, est_h), panel_w, est_h, popup_side_t.BOTTOM, popup_align_t.START, popup_panel_style(ui, 8.0, 6.0), 'color-picker-panel', true, true, true, fn(ptr<ui_t> pui) {
+            var pn = pui.parent
+            var old_color = *cp
+            var cur_now = *cp
+            var channels_now = channels
+            // Header: swatch + hex code display.
+            var hrow = node_t{}
+            hrow.kind = node_kind_t.BOX
+            hrow.style = core.style_t.row().w_fill().h(24.0).items_center().gap_x(8.0)
+            var hrow_idx = ui_add_child_at(pui, pn, hrow)
+
+            var sw = node_t{}
+            sw.kind = node_kind_t.BOX
+            sw.color_bound = cp
+            sw.alpha_v = b.alpha_v
+            sw.style = core.style_t.row().w(24.0).h(24.0).rounded(6.0).bg(cur_now)
+            var sw_idx = ui_add_child_at(pui, hrow_idx, sw)
+
+            var hex_text = color_hex_display(cur_now, b.alpha_v)
+            var ht = node_t{}
+            ht.kind = node_kind_t.TEXT
+            ht.text = hex_text
+            ht.style = core.style_t.row().w_fill().h_sizing(core.sizing_t.fit()).mono()
+            var ht_idx = ui_add_child_at(pui, hrow_idx, ht)
+
+            // Channel sliders: R, G, B, and A when .alpha() was requested.
+            for int ch = 0; ch < channels_now; ch += 1 {
+                var row = node_t{}
+                row.kind = node_kind_t.BOX
+                row.style = core.style_t.row().w_fill().h(20.0).items_center().gap_x(6.0)
+                var ridx = ui_add_child_at(pui, pn, row)
+
+                var lbl = 'R'
+                if ch == 1 {
+                    lbl = 'G'
+                } else if ch == 2 {
+                    lbl = 'B'
+                } else if ch == 3 {
+                    lbl = 'A'
+                }
+                var lnd = node_t{}
+                lnd.kind = node_kind_t.TEXT
+                lnd.text = lbl
+                lnd.muted_v = true
+                lnd.text_size_v = -2.0
+                lnd.style = core.style_t.row().w(14.0).h_sizing(core.sizing_t.fit())
+                ui_add_child_at(pui, ridx, lnd)
+
+                var cch = node_t{}
+                cch.kind = node_kind_t.COLOR_CHANNEL
+                cch.color_bound = cp
+                cch.color_channel_v = ch
+                cch.interactive_v = true
+                cch.focusable_v = true
+                cch.style = core.style_t.row().w_fill().h(20.0)
+                var chidx = ui_add_child_at(pui, ridx, cch)
+                ui_node_response(pui, chidx)
+            }
+
+            // Presets.
+            if b.preset_colors_v.len() > 0 {
+                var prow = node_t{}
+                prow.kind = node_kind_t.BOX
+                prow.style = core.style_t.row().w_fill().h(24.0).items_center().gap_x(6.0)
+                var pridx = ui_add_child_at(pui, pn, prow)
+                for int pi = 0; pi < b.preset_colors_v.len(); pi += 1 {
+                    var pcol = b.preset_colors_v[pi]
+                    var pnd = node_t{}
+                    pnd.kind = node_kind_t.COLOR_PRESET
+                    pnd.color_bound = cp
+                    pnd.color_v = pcol
+                    pnd.interactive_v = true
+                    pnd.focusable_v = true
+                    pnd.style = core.style_t.row().w(22.0).h(22.0)
+                    var pidx = ui_add_child_at(pui, pridx, pnd)
+                    var prr = ui_node_response(pui, pidx)
+                    if prr.clicked() {
+                        *cp = pcol
+                    }
+                }
+            }
+            var now_color = *cp
+            ui.nodes[sw_idx].style = ui.nodes[sw_idx].style.bg(now_color)
+            ui.nodes[sw_idx].color_v = now_color
+            var ht_new = ui.nodes[ht_idx]
+            ht_new.text = color_hex_display(now_color, b.alpha_v)
+            ui.nodes[ht_idx] = ht_new
+            var tn = pui.nodes[idx]
+            tn.text = color_hex_display(now_color, b.alpha_v)
+            tn.input_value_v = tn.text
+            pui.nodes[idx] = tn
+            if !color_eq(old_color, now_color) {
+                overlay_mark_changed(pui, idx)
+            }
+        })
+    } else {
+        ui.nodes[idx].text = color_hex_display(*cp, b.alpha_v)
+        ui.nodes[idx].input_value_v = ui.nodes[idx].text
+    }
+
+    if changed { r.changed_v = true }
+    if closed_flag { r.closed_v = true }
+    ui.nodes[idx].resp_v = r
+}
+
+pub fn ui_t.color_picker(*self, ptr<core.color_t> value):color_picker_t {
+    var idx = ui_add_common_node(self, node_kind_t.COLOR_PICKER)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].color_bound = value
+    self.nodes[idx].style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit()).px(10.0).gap(6.0)
+    return color_picker_t{ui_p: self, idx: idx, bound: value}
+}
+
+pub fn color_picker_t.alpha(self):color_picker_t {
+    var out = self
+    out.alpha_v = true
+    var u = cp_widget_ui(out)
+    u.nodes[out.idx].alpha_v = true
+    return out
+}
+
+pub fn color_picker_t.presets(self, [core.color_t] colors):color_picker_t {
+    var out = self
+    out.preset_colors_v = colors
+    var u = cp_widget_ui(out)
+    u.nodes[out.idx].preset_colors_v = colors
+    return out
+}
+
+pub fn color_picker_t.w(self, f32 width):color_picker_t {
+    var u = cp_widget_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w(width)
+    return self
+}
+
+pub fn color_picker_t.w_fill(self):color_picker_t {
+    var u = cp_widget_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w_fill()
+    return self
+}
+
+pub fn color_picker_t.response(self):response_t {
+    ensure_color_picker(self)
+    return ui_node_response(cp_widget_ui(self), self.idx)
+}
+
+pub fn color_picker_t.changed(self):bool {
+    return self.response().changed()
+}
+
+pub fn color_picker_t.clicked(self):bool {
+    return self.response().clicked()
+}
+
+pub fn color_picker_t.hovered(self):bool {
+    return self.response().hovered()
+}
+
+pub fn color_picker_t.closed(self):bool {
+    return self.response().closed()
+}
+
+// --- Tree -------------------------------------------------------------------
+
+pub type tree_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    ptr<string>? selected_bound = null
+    ptr<[string]>? selection_bound = null
+    ptr<[string]>? expanded_bound = null
+    f32 row_h = 28.0
+}
+
+pub type tree_ui_t = struct {
+    ptr<ui_t>? ui_p = null
+    int owner_idx = -1
+    int depth = 0
+    f32 row_h = 28.0
+    ptr<string>? selected = null
+    ptr<[string]>? selection = null
+    ptr<[string]>? expanded = null
+}
+
+pub type tree_item_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    int owner_idx = -1
+    int depth = 0
+    f32 row_h = 28.0
+}
+
+fn tree_widget_ui(tree_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+fn tree_state_lookup(ptr<ui_t> ui, int owner, string key):int {
+    var st = ui.state_p as ptr<context_state_t>
+    for int i = 0; i < st.tree_owner_ids.len(); i += 1 {
+        if st.tree_owner_ids[i] == owner && st.tree_open_keys[i] == key {
+            return i
+        }
+    }
+    return -1
+}
+
+fn tree_state_ensure(ptr<ui_t> ui, int owner, string key, bool def):int {
+    var st = ui.state_p as ptr<context_state_t>
+    var found = tree_state_lookup(ui, owner, key)
+    if found >= 0 { return found }
+    var idx = st.tree_owner_ids.len()
+    st.tree_owner_ids.push(owner)
+    st.tree_open_keys.push(key)
+    st.tree_open_values.push(def)
+    return idx
+}
+
+fn tree_open_get(ptr<ui_t> ui, node_t n):bool {
+    if !(n.expanded_bound is null) {
+        var ep = n.expanded_bound as ptr<[string]>
+        return arr_has_string(*ep, n.key_v)
+    }
+    var si = tree_state_lookup(ui, n.tree_owner_v, n.key_v)
+    if si < 0 { return n.tree_open_v }
+    var st = ui.state_p as ptr<context_state_t>
+    return st.tree_open_values[si]
+}
+
+fn tree_open_set(ptr<ui_t> ui, int idx, bool open):bool {
+    var n = ui.nodes[idx]
+    if !(n.expanded_bound is null) {
+        var ep = n.expanded_bound as ptr<[string]>
+        var arr = *ep
+        if open {
+            if !arr_has_string(arr, n.key_v) {
+                arr.push(n.key_v)
+                *ep = arr
+            }
+        } else {
+            var out = arr_remove_string(arr, n.key_v)
+            *ep = out
+        }
+    } else {
+        var si = tree_state_ensure(ui, n.tree_owner_v, n.key_v, open)
+        var st = ui.state_p as ptr<context_state_t>
+        st.tree_open_values[si] = open
+    }
+    n.tree_open_v = open
+    ui.nodes[idx] = n
+    return true
+}
+
+fn tree_toggle_item(ptr<ui_t> ui, int idx):bool {
+    var n = ui.nodes[idx]
+    if !n.has_children_v { return false }
+    var cur = tree_open_get(ui, n)
+    return tree_open_set(ui, idx, !cur)
+}
+
+fn tree_is_selected(ptr<ui_t> ui, node_t n):bool {
+    if !(n.selection_bound is null) {
+        var sp = n.selection_bound as ptr<[string]>
+        return arr_has_string(*sp, n.key_v)
+    }
+    if !(n.string_bound is null) {
+        var ssp = n.string_bound as ptr<string>
+        return (*ssp) == n.key_v
+    }
+    return n.selected_v
+}
+
+fn tree_select_item(ptr<ui_t> ui, int idx):bool {
+    var n = ui.nodes[idx]
+    if !(n.selection_bound is null) {
+        var mp = n.selection_bound as ptr<[string]>
+        var arr = *mp
+        if arr_has_string(arr, n.key_v) {
+            var out = arr_remove_string(arr, n.key_v)
+            *mp = out
+        } else {
+            arr.push(n.key_v)
+            *mp = arr
+        }
+        return true
+    }
+    if !(n.string_bound is null) {
+        var sp = n.string_bound as ptr<string>
+        var old = *sp
+        if old != n.key_v {
+            *sp = n.key_v
+            return true
+        }
+        n.selected_v = true
+        ui.nodes[idx] = n
+    }
+    return false
+}
+
+fn tree_prepare_item(ptr<ui_t> ui, int idx) {
+    var n = ui.nodes[idx]
+    if !(n.expanded_bound is null) {
+        n.tree_open_v = tree_open_get(ui, n)
+    } else {
+        var si = tree_state_lookup(ui, n.tree_owner_v, n.key_v)
+        if si < 0 {
+            var def = n.open_v
+            si = tree_state_ensure(ui, n.tree_owner_v, n.key_v, def)
+        }
+        var st = ui.state_p as ptr<context_state_t>
+        n.tree_open_v = st.tree_open_values[si]
+    }
+    ui.nodes[idx] = n
+}
+
+pub fn ui_t.tree(*self, ptr<string> selected):tree_t {
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    self.nodes[idx].style = core.style_t.column().w_fill().gap_y(0.0).px(0.0)
+    return tree_t{ui_p: self, idx: idx, selected_bound: selected, selection_bound: null, expanded_bound: null, row_h: self.theme_val.row_height}
+}
+
+pub fn tree_t.selection(self, ptr<[string]> values):tree_t {
+    var out = self
+    out.selection_bound = values
+    return out
+}
+
+pub fn tree_t.expanded(self, ptr<[string]> keys):tree_t {
+    var out = self
+    out.expanded_bound = keys
+    return out
+}
+
+pub fn tree_t.row_height(self, f32 height):tree_t {
+    return self
+}
+
+pub fn tree_t.w_fill(self):tree_t {
+    var u = tree_widget_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w_fill()
+    return self
+}
+
+pub fn tree_t.bordered(self):tree_t {
+    var u = tree_widget_ui(self)
+    var theme = u.theme_val
+    u.nodes[self.idx].style = u.nodes[self.idx].style.border(1.0, theme.border)
+    return self
+}
+
+pub fn tree_t.rounded_md(self):tree_t {
+    var u = tree_widget_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.rounded(u.theme_val.radius)
+    return self
+}
+
+pub fn tree_t.children(self, fn(ptr<tree_ui_t>):void cb):tree_t {
+    var tui = tree_ui_t{
+        ui_p: self.ui_p,
+        owner_idx: self.idx,
+        depth: 0,
+        row_h: self.row_h,
+        selected: self.selected_bound,
+        selection: self.selection_bound,
+        expanded: self.expanded_bound,
+    }
+    cb(&tui)
+    return self
+}
+
+pub fn tree_ui_t.item(self, string key, string label):tree_item_t {
+    var u = self.ui_p as ptr<ui_t>
+    var nd = node_t{}
+    nd.kind = node_kind_t.TREE_ITEM
+    nd.key_v = key
+    nd.text = label
+    nd.label = label
+    nd.depth_v = self.depth
+    nd.tree_owner_v = self.owner_idx
+    nd.string_bound = self.selected
+    nd.selection_bound = self.selection
+    nd.expanded_bound = self.expanded
+    nd.interactive_v = true
+    nd.focusable_v = true
+    nd.style = core.style_t.row().w_fill().h(self.row_h).items_center().gap_x(4.0).px(4.0)
+    var idx = ui_add_child_at(u, self.owner_idx, nd)
+    return tree_item_t{ui_p: u, idx: idx, owner_idx: self.owner_idx, depth: self.depth, row_h: self.row_h}
+}
+
+pub fn tree_item_t.ui(self):ptr<ui_t> {
+    return self.ui_p as ptr<ui_t>
+}
+
+pub fn tree_item_t.icon(self, string name):tree_item_t {
+    var u = self.ui()
+    u.nodes[self.idx].icon_name = name
+    return self
+}
+
+pub fn tree_item_t.default_open(self, bool open):tree_item_t {
+    var u = self.ui()
+    var nd = u.nodes[self.idx]
+    nd.open_v = open
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn tree_item_t.disabled(self, bool on):tree_item_t {
+    var u = self.ui()
+    var nd = u.nodes[self.idx]
+    nd.disabled_v = on
+    nd.interactive_v = !on
+    nd.focusable_v = !on
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn tree_item_t.show(self):response_t {
+    var u = self.ui()
+    tree_prepare_item(u, self.idx)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn tree_item_t.children(self, fn(ptr<tree_ui_t>):void cb):response_t {
+    var u = self.ui()
+    var nd = u.nodes[self.idx]
+    nd.has_children_v = true
+    u.nodes[self.idx] = nd
+    tree_prepare_item(u, self.idx)
+    var r = ui_node_response(u, self.idx)
+    var open = tree_open_get(u, u.nodes[self.idx])
+    nd = u.nodes[self.idx]
+    nd.tree_open_v = open
+    u.nodes[self.idx] = nd
+    if open {
+        var child_ui = tree_ui_t{
+            ui_p: u,
+            owner_idx: self.owner_idx,
+            depth: self.depth + 1,
+            row_h: self.row_h,
+            selected: u.nodes[self.idx].string_bound,
+            selection: u.nodes[self.idx].selection_bound,
+            expanded: u.nodes[self.idx].expanded_bound,
+        }
+        cb(&child_ui)
+    }
+    return ui_node_response(u, self.idx)
+}
+
+pub fn tree_item_t.response(self):response_t {
+    return self.show()
+}
+
+pub fn tree_item_t.clicked(self):bool {
+    return self.show().clicked()
+}
+
+// --- ToggleGroup ------------------------------------------------------------
+
+pub type toggle_group_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+    ptr<string>? bound = null
+    ptr<[string]>? multi_bound = null
+    bool outline_v = false
+    bool small_v = false
+    bool large_v = false
+    string aria_label_v = ''
+    string aria_description_v = ''
+}
+
+pub type toggle_group_ui_t = struct {
+    ptr<ui_t>? ui_p = null
+    int owner_idx = -1
+    bool outline_v = false
+    bool small_v = false
+    bool large_v = false
+}
+
+pub type toggle_item_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+fn tg_widget_ui(toggle_group_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+fn toggle_item_h(node_t n, core.theme_t theme):f32 {
+    if n.small_v { return theme.control_height_sm }
+    if n.large_v { return theme.control_height_lg }
+    return theme.control_height
+}
+
+fn toggle_is_selected(node_t n):bool {
+    if !(n.multi_bound is null) {
+        var mp = n.multi_bound as ptr<[string]>
+        return arr_has_string(*mp, n.value_v)
+    }
+    if !(n.string_bound is null) {
+        var sp = n.string_bound as ptr<string>
+        return (*sp) == n.value_v
+    }
+    return n.selected_v
+}
+
+fn toggle_group_apply(ptr<ui_t> ui, int idx):bool {
+    var n = ui.nodes[idx]
+    if n.disabled_v { return false }
+    if !(n.multi_bound is null) {
+        var mp = n.multi_bound as ptr<[string]>
+        var arr = *mp
+        if arr_has_string(arr, n.value_v) {
+            var out = arr_remove_string(arr, n.value_v)
+            *mp = out
+        } else {
+            arr.push(n.value_v)
+            *mp = arr
+        }
+        return true
+    }
+    if !(n.string_bound is null) {
+        var sp = n.string_bound as ptr<string>
+        var old = *sp
+        var nv = n.value_v
+        if old == nv {
+            nv = ''
+        }
+        if old != nv {
+            *sp = nv
+            return true
+        }
+        return false
+    }
+    n.selected_v = !n.selected_v
+    ui.nodes[idx] = n
+    return true
+}
+
+fn toggle_group_step(ptr<ui_t> ui, int idx, int dir):bool {
+    var n = ui.nodes[idx]
+    if n.parent_idx < 0 || n.parent_idx >= ui.nodes.len() { return false }
+    var owner = ui.nodes[n.parent_idx]
+    var siblings = owner.children
+    var pos = -1
+    for int i = 0; i < siblings.len(); i += 1 {
+        if siblings[i] == idx { pos = i }
+    }
+    if pos < 0 { return false }
+    var count = siblings.len()
+    var step_i = pos
+    for int t = 0; t < count; t += 1 {
+        step_i = step_i + dir
+        if step_i < 0 { step_i = count - 1 }
+        if step_i >= count { step_i = 0 }
+        var cidx = siblings[step_i]
+        var cn = ui.nodes[cidx]
+        if cn.kind == node_kind_t.TOGGLE_GROUP_ITEM && !cn.disabled_v {
+            if !(n.multi_bound is null) {
+                return false
+            }
+            if !(n.string_bound is null) {
+                var sp = n.string_bound as ptr<string>
+                var old = *sp
+                var nv = cn.value_v
+                ui.nodes[idx] = n
+                if old != nv {
+                    *sp = nv
+                    return true
+                }
+                return false
+            }
+            return false
+        }
+    }
+    return false
+}
+
+pub fn ui_t.toggle_group(*self, ptr<string> value):toggle_group_t {
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    self.nodes[idx].style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit()).items_center().gap_x(4.0)
+    self.nodes[idx].string_bound = value
+    return toggle_group_t{ui_p: self, idx: idx, bound: value, multi_bound: null}
+}
+
+pub fn ui_t.multi_toggle_group(*self, ptr<[string]> values):toggle_group_t {
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    self.nodes[idx].style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit()).items_center().gap_x(4.0)
+    self.nodes[idx].multi_bound = values
+    return toggle_group_t{ui_p: self, idx: idx, bound: null, multi_bound: values}
+}
+
+pub fn toggle_group_t.outline(self):toggle_group_t {
+    var out = self
+    out.outline_v = true
+    return out
+}
+
+pub fn toggle_group_t.small(self):toggle_group_t {
+    var out = self
+    out.small_v = true
+    return out
+}
+
+pub fn toggle_group_t.large(self):toggle_group_t {
+    var out = self
+    out.large_v = true
+    return out
+}
+
+pub fn toggle_group_t.aria_label(self, string label):toggle_group_t {
+    var out = self
+    out.aria_label_v = label
+    return out
+}
+
+pub fn toggle_group_t.aria_description(self, string text):toggle_group_t {
+    var out = self
+    out.aria_description_v = text
+    return out
+}
+
+pub fn toggle_group_t.w_fill(self):toggle_group_t {
+    var u = tg_widget_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w_fill()
+    return self
+}
+
+pub fn toggle_group_t.children(self, fn(ptr<toggle_group_ui_t>):void cb):bool {
+    var u = tg_widget_ui(self)
+    var g = toggle_group_ui_t{ui_p: u, owner_idx: self.idx, outline_v: self.outline_v, small_v: self.small_v, large_v: self.large_v}
+    cb(&g)
+    var any_changed = false
+    var kids = u.nodes[self.idx].children
+    for int i = 0; i < kids.len(); i += 1 {
+        var cidx = kids[i]
+        if u.nodes[cidx].kind == node_kind_t.TOGGLE_GROUP_ITEM {
+            var rr = ui_node_response(u, cidx)
+            if rr.changed() { any_changed = true }
+        }
+    }
+    return any_changed
+}
+
+pub fn toggle_group_ui_t.item(self, string value, string text):toggle_item_t {
+    var u = self.ui_p as ptr<ui_t>
+    var theme = u.theme_val
+    var nd = node_t{}
+    nd.kind = node_kind_t.TOGGLE_GROUP_ITEM
+    nd.value_v = value
+    nd.text = text
+    nd.label = text
+    nd.interactive_v = true
+    nd.focusable_v = true
+    nd.outline_v = self.outline_v
+    nd.small_v = self.small_v
+    nd.large_v = self.large_v
+    nd.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit()).px(10.0).items_center().gap_x(6.0)
+    var owner = u.nodes[self.owner_idx]
+    nd.multi_bound = owner.multi_bound
+    nd.string_bound = owner.string_bound
+    var h = theme.control_height
+    if self.small_v { h = theme.control_height_sm }
+    if self.large_v { h = theme.control_height_lg }
+    nd.style = nd.style.h(h).rounded(theme.radius)
+    var idx = ui_add_child_at(u, self.owner_idx, nd)
+    return toggle_item_t{ui_p: u, idx: idx}
+}
+
+pub fn toggle_item_t.ui(self):ptr<ui_t> {
+    return self.ui_p as ptr<ui_t>
+}
+
+pub fn toggle_item_t.icon(self, string name):toggle_item_t {
+    var u = self.ui()
+    u.nodes[self.idx].icon_name = name
+    return self
+}
+
+pub fn toggle_item_t.icon_only(self):toggle_item_t {
+    var u = self.ui()
+    var nd = u.nodes[self.idx]
+    nd.icon_only_v = true
+    nd.text = ''
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn toggle_item_t.disabled(self):toggle_item_t {
+    var u = self.ui()
+    var nd = u.nodes[self.idx]
+    nd.disabled_v = true
+    nd.interactive_v = false
+    nd.focusable_v = false
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn toggle_item_t.tooltip(self, string text):toggle_item_t {
+    var u = self.ui()
+    u.nodes[self.idx].description_v = text
+    return self
+}
+
+pub fn toggle_item_t.response(self):response_t {
+    return ui_node_response(self.ui(), self.idx)
+}
+
+pub fn toggle_item_t.changed(self):bool {
+    return self.response().changed()
+}
+
+pub fn toggle_item_t.clicked(self):bool {
+    return self.response().clicked()
+}
+
+pub fn toggle_item_t.hovered(self):bool {
+    return self.response().hovered()
+}

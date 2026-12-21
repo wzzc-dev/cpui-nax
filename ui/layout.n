@@ -137,7 +137,7 @@ pub fn layout_intrinsic_w(ptr<ui_t> ui, int idx, f32 avail_w, core.theme_t theme
         if n.icon_size_v > 0.0 { own = n.icon_size_v } else { own = theme.font_size + 2.0 }
     } else if n.kind == node_kind_t.SEPARATOR {
         if n.separator_vertical_v { own = 1.0 } else { own = 0.0 }
-    } else if n.kind == node_kind_t.BOX || n.kind == node_kind_t.ROOT {
+    } else if n.kind == node_kind_t.BOX || n.kind == node_kind_t.ROOT || n.kind == node_kind_t.REORDER_ROW {
         var st = n.style
         var content_avail = avail_w - pad_h(st)
         if content_avail < 0.0 { content_avail = 0.0 }
@@ -184,8 +184,72 @@ pub fn layout_intrinsic_w(ptr<ui_t> ui, int idx, f32 avail_w, core.theme_t theme
             }
             own = max_cw
         }
-    } else if n.kind == node_kind_t.CANVAS || n.kind == node_kind_t.CUSTOM {
-        own = n.canvas_w_v
+    } else if n.kind == node_kind_t.SELECT {
+        var sf = core.font_t.ui(theme.font_size)
+        if n.small_v { sf = core.font_t.ui(theme.font_size_sm) }
+        var shown = n.text
+        if shown == '' { shown = n.placeholder }
+        own = core.text_measure_width(sf, shown) + 12.0
+        if n.icon_name != '' { own += 18.0 }
+        if own < 56.0 { own = 56.0 }
+    } else if n.kind == node_kind_t.COMBOBOX {
+        var cf = core.font_t.ui(theme.font_size)
+        if n.small_v { cf = core.font_t.ui(theme.font_size_sm) }
+        if n.multi_v {
+            own = 120.0
+            if n.label != '' {
+                var wj = core.text_measure_width(cf, n.label) + 44.0
+                if wj > own { own = wj }
+            }
+        } else {
+            var shown = n.text
+            if shown == '' { shown = n.placeholder }
+            own = core.text_measure_width(cf, shown) + 12.0
+            if own < 120.0 { own = 120.0 }
+        }
+    } else if n.kind == node_kind_t.OPTION {
+        var of = core.font_t.ui(theme.font_size)
+        if n.small_v { of = core.font_t.ui(theme.font_size_sm) }
+        own = core.text_measure_width(of, n.text) + 20.0
+    } else if n.kind == node_kind_t.CALENDAR_DAY {
+        own = 32.0
+    } else if n.kind == node_kind_t.TREE_ITEM {
+        var tf = core.font_t.ui(theme.font_size)
+        own = core.text_measure_width(tf, n.text) + 16.0
+        if n.has_children_v { own += 16.0 }
+        if n.icon_name != '' { own += 18.0 }
+    } else if n.kind == node_kind_t.TOGGLE_GROUP_ITEM {
+        var tgf = ui_font_for_node(n, theme)
+        own = core.text_measure_width(tgf, n.text) + 20.0
+        if n.icon_name != '' { own += 18.0 }
+        if n.icon_only_v { own = button_height(n, theme) }
+    } else if n.kind == node_kind_t.MENU_BAR_ITEM {
+        var mbf = core.font_t.ui(theme.font_size)
+        own = core.text_measure_width(mbf, n.text) + 20.0
+        if n.icon_name != '' { own += 18.0 }
+    } else if n.kind == node_kind_t.MENU_ITEM {
+        var mitf = core.font_t.ui(theme.font_size)
+        own = core.text_measure_width(mitf, n.text) + 24.0
+        if n.icon_name != '' { own += 20.0 }
+        if n.shortcut_v != '' {
+            var msm = core.font_t.ui(theme.font_size_sm)
+            own += core.text_measure_width(msm, n.shortcut_v) + 16.0
+        }
+    } else if n.kind == node_kind_t.RESIZE_HANDLE {
+        if n.resize_vertical_v { own = 6.0 } else { own = 0.0 }
+    } else if n.kind == node_kind_t.COLOR_PICKER {
+        var cpf = core.font_t.ui(theme.font_size)
+        var shown = n.text
+        if shown == '' { shown = n.placeholder }
+        own = core.text_measure_width(cpf, shown) + 24.0 + 12.0 + 16.0
+        if own < 96.0 { own = 96.0 }
+    } else if n.kind == node_kind_t.COLOR_CHANNEL {
+        own = 80.0
+    } else if n.kind == node_kind_t.COLOR_PRESET {
+        own = 22.0
+    } else if n.kind == node_kind_t.FLOATING_TITLE {
+        var ftf = core.font_t.ui(theme.font_size)
+        own = core.text_measure_width(ftf, n.text) + 24.0
     }
     return own + pad_h(n.style)
 }
@@ -252,7 +316,7 @@ pub fn layout_intrinsic_h(ptr<ui_t> ui, int idx, f32 avail_w, core.theme_t theme
         if n.icon_size_v > 0.0 { own = n.icon_size_v } else { own = theme.font_size + 2.0 }
     } else if n.kind == node_kind_t.SEPARATOR {
         if n.separator_vertical_v { own = 0.0 } else { own = 1.0 }
-    } else if n.kind == node_kind_t.BOX || n.kind == node_kind_t.ROOT {
+    } else if n.kind == node_kind_t.BOX || n.kind == node_kind_t.ROOT || n.kind == node_kind_t.REORDER_ROW {
         var st = n.style
         var content_w = avail_w - pad_h(st)
         if content_w < 0.0 { content_w = 0.0 }
@@ -316,8 +380,57 @@ pub fn layout_intrinsic_h(ptr<ui_t> ui, int idx, f32 avail_w, core.theme_t theme
             }
             own = max_ch
         }
-    } else if n.kind == node_kind_t.CANVAS || n.kind == node_kind_t.CUSTOM {
-        own = n.canvas_h_v
+    } else if n.kind == node_kind_t.SELECT {
+        if n.small_v {
+            own = theme.control_height_sm
+        } else if n.large_v {
+            own = theme.control_height_lg
+        } else {
+            own = theme.control_height
+        }
+    } else if n.kind == node_kind_t.COMBOBOX {
+        var ch = theme.control_height
+        if n.small_v { ch = theme.control_height_sm } else if n.large_v { ch = theme.control_height_lg }
+        if n.multi_v {
+            var chip_h = 24.0 as f32
+            if n.small_v { chip_h = 20.0 }
+            var rows_c = combo_rows_for(ui, idx, avail_w)
+            var mh = rows_c as f32 * chip_h + (rows_c - 1) as f32 * 4.0 + 8.0
+            if mh > ch { own = mh } else { own = ch }
+        } else {
+            own = ch
+        }
+    } else if n.kind == node_kind_t.OPTION {
+        own = select_option_h(ui, n.small_v)
+    } else if n.kind == node_kind_t.CALENDAR_DAY {
+        own = 32.0
+    } else if n.kind == node_kind_t.TREE_ITEM {
+        own = theme.row_height
+    } else if n.kind == node_kind_t.TOGGLE_GROUP_ITEM {
+        if n.small_v {
+            own = theme.control_height_sm
+        } else if n.large_v {
+            own = theme.control_height_lg
+        } else {
+            own = theme.control_height
+        }
+    } else if n.kind == node_kind_t.MENU_BAR_ITEM {
+        own = theme.control_height_sm + 4.0
+    } else if n.kind == node_kind_t.MENU_ITEM {
+        own = theme.row_height
+        if n.description_v != '' { own += 14.0 }
+    } else if n.kind == node_kind_t.RESIZE_HANDLE {
+        if n.resize_vertical_v { own = 0.0 } else { own = 6.0 }
+    } else if n.kind == node_kind_t.COLOR_PICKER {
+        var ch2 = theme.control_height
+        if n.small_v { ch2 = theme.control_height_sm } else if n.large_v { ch2 = theme.control_height_lg }
+        own = ch2
+    } else if n.kind == node_kind_t.COLOR_CHANNEL {
+        own = 20.0
+    } else if n.kind == node_kind_t.COLOR_PRESET {
+        own = 22.0
+    } else if n.kind == node_kind_t.FLOATING_TITLE {
+        own = theme.control_height_sm + 4.0
     }
     return own + pad_v(n.style)
 }
@@ -380,7 +493,7 @@ pub fn layout_node(ptr<ui_t> ui, int idx, core.rect_t box) {
     n.rect = box
     n.content = layout_make_content(n, box)
     ui.nodes[idx] = n
-    if n.kind == node_kind_t.BOX || n.kind == node_kind_t.ROOT {
+    if n.children.len() > 0 {
         layout_children(ui, idx, n.content, n.style)
     }
 }

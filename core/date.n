@@ -1,0 +1,231 @@
+mod core
+
+import fmt
+
+// ---------------------------------------------------------------------------
+// Calendar dates and times of day (ports cpui date.rs).
+// Nax has no Option<T>, so Date is a struct with a validity flag.
+// ---------------------------------------------------------------------------
+
+pub type date_t = struct {
+    bool valid_v = false
+    int year_v = 0
+    int month_v = 0
+    int day_v = 0
+}
+
+fn date_floor_div(int a, int b):int {
+    var q = a / b
+    var r = a % b
+    if r != 0 && ((r < 0) != (b < 0)) {
+        q -= 1
+    }
+    return q
+}
+
+fn date_leap(int year):bool {
+    if year % 4 != 0 { return false }
+    if year % 100 != 0 { return true }
+    return year % 400 == 0
+}
+
+pub fn date_days_in_month(int year, int month):int {
+    if month == 2 {
+        if date_leap(year) { return 29 }
+        return 28
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 { return 30 }
+    return 31
+}
+
+pub fn date_t.new(int year, int month, int day):date_t {
+    if year < 1 || year > 9999 || month < 1 || month > 12 {
+        return date_t{}
+    }
+    if day < 1 || day > date_days_in_month(year, month) {
+        return date_t{}
+    }
+    return date_t{valid_v: true, year_v: year, month_v: month, day_v: day}
+}
+
+// Fixed fallback "today" (2026-12-21); platform local date arrives in phase 5.
+pub fn date_t.today():date_t {
+    return date_t.new(2026, 12, 21)
+}
+
+pub fn date_t.invalid():date_t {
+    return date_t{}
+}
+
+pub fn date_t.is_valid(self):bool {
+    return self.valid_v
+}
+
+pub fn date_t.year(self):int {
+    return self.year_v
+}
+
+pub fn date_t.month(self):int {
+    return self.month_v
+}
+
+pub fn date_t.day(self):int {
+    return self.day_v
+}
+
+// Days since 1970-01-01 (Howard Hinnant's civil algorithm).
+pub fn date_t.to_days(self):int {
+    var y = self.year_v
+    if self.month_v <= 2 { y -= 1 }
+    var era = date_floor_div(y, 400)
+    var yoe = y - era * 400
+    var m = self.month_v
+    if m > 2 { m -= 3 } else { m += 9 }
+    var doy = (153 * m + 2) / 5 + self.day_v - 1
+    var doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+pub fn date_from_days(int days):date_t {
+    var z = days + 719468
+    var era = date_floor_div(z, 146097)
+    var doe = z - era * 146097
+    var yoe = date_floor_div(doe - doe / 1460 + doe / 36524 - doe / 146096, 365)
+    var y = yoe + era * 400
+    var doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    var mp = (5 * doy + 2) / 153
+    var d = doy - (153 * mp + 2) / 5 + 1
+    var m = mp
+    if mp < 10 { m = mp + 3 } else { m = mp - 9 }
+    var year = y
+    if m <= 2 { year = y + 1 }
+    return date_t.new(year, m, d)
+}
+
+pub fn date_t.weekday(self):int {
+    var w = (self.to_days() + 3) % 7
+    if w < 0 { w += 7 }
+    return w
+}
+
+pub fn date_t.days_until(self, date_t other):int {
+    return other.to_days() - self.to_days()
+}
+
+pub fn date_t.add_days(self, int days):date_t {
+    return date_from_days(self.to_days() + days)
+}
+
+pub fn date_t.add_months(self, int months):date_t {
+    var idx = self.year_v * 12 + self.month_v - 1 + months
+    if idx < 12 { idx = 12 }
+    if idx > 9999 * 12 + 11 { idx = 9999 * 12 + 11 }
+    var year = idx / 12
+    var month = idx % 12 + 1
+    var longest = date_days_in_month(year, month)
+    var day = self.day_v
+    if day > longest { day = longest }
+    return date_t.new(year, month, day)
+}
+
+pub fn date_t.compare(self, date_t other):int {
+    var a = self.to_days()
+    var b = other.to_days()
+    if a < b { return -1 }
+    if a > b { return 1 }
+    return 0
+}
+
+pub fn date_t.format(self):string {
+    if !self.valid_v { return '' }
+    return fmt.sprintf('%d-%02d-%02d', self.year_v, self.month_v, self.day_v)
+}
+
+pub fn date_t.display(self):string {
+    return self.format()
+}
+
+// --- Time of day -----------------------------------------------------------
+
+pub type time_t = struct {
+    int hour = 0
+    int minute = 0
+}
+
+pub fn time_t.new(int hour, int minute):time_t {
+    var h = hour
+    var m = minute
+    if h < 0 { h = 0 }
+    if h > 23 { h = 23 }
+    if m < 0 { m = 0 }
+    if m > 59 { m = 59 }
+    return time_t{hour: h, minute: m}
+}
+
+pub fn time_t.from_minutes(int minutes):time_t {
+    var total = minutes
+    if total < 0 { total = 0 }
+    total = total % 1440
+    return time_t{hour: total / 60, minute: total % 60}
+}
+
+pub fn time_t.to_minutes(self):int {
+    return self.hour * 60 + self.minute
+}
+
+pub fn time_t.format(self):string {
+    return fmt.sprintf('%02d:%02d', self.hour, self.minute)
+}
+
+pub fn time_t.display(self):string {
+    return self.format()
+}
+
+// --- Date range ------------------------------------------------------------
+// Nax has no Option<(Date, Date)>; date_range_t carries a validity flag and
+// both endpoints. An empty/invalid range means "no range selected".
+pub type date_range_t = struct {
+    bool valid_v = false
+    date_t start_v = date_t{}
+    date_t end_v = date_t{}
+}
+
+pub fn date_range_t.new(date_t start, date_t end):date_range_t {
+    if !start.is_valid() || !end.is_valid() {
+        return date_range_t{}
+    }
+    if start.compare(end) > 0 {
+        return date_range_t{}
+    }
+    return date_range_t{valid_v: true, start_v: start, end_v: end}
+}
+
+pub fn date_range_t.invalid():date_range_t {
+    return date_range_t{}
+}
+
+pub fn date_range_t.is_valid(self):bool {
+    return self.valid_v
+}
+
+pub fn date_range_t.start(self):date_t {
+    return self.start_v
+}
+
+pub fn date_range_t.end(self):date_t {
+    return self.end_v
+}
+
+pub fn date_range_t.contains(self, date_t d):bool {
+    if !self.valid_v || !d.is_valid() { return false }
+    return d.compare(self.start_v) >= 0 && d.compare(self.end_v) <= 0
+}
+
+pub fn date_range_t.format(self):string {
+    if !self.valid_v { return '' }
+    return self.start_v.format() + ' .. ' + self.end_v.format()
+}
+
+pub fn date_range_t.display(self):string {
+    return self.format()
+}
