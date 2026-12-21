@@ -1,0 +1,472 @@
+mod ui
+
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// Phase 4 media widgets: Image, Canvas (Painter callback), CustomArea.
+// Mirrors CPUI's Ui::image, Ui::canvas(...).paint(...), Ui::custom_area.
+// Field/method name collisions are avoided with `_v` suffixes.
+// ---------------------------------------------------------------------------
+
+pub type image_fit_t = enum {
+    STRETCH,
+    CONTAIN,
+    COVER,
+}
+
+pub type canvas_builder_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub type custom_area_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub type image_widget_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+fn cm_ui_canvas(canvas_builder_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+fn cm_ui_custom(custom_area_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+fn cm_ui_image(image_widget_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+fn cm_node(ptr<ui_t> u, int idx):ptr<node_t> {
+    return &u.nodes[idx]
+}
+
+// --- Canvas builder ---------------------------------------------------------
+
+pub fn ui_t.canvas(*self, f32 width, f32 height):canvas_builder_t {
+    var idx = ui_add_common_node(self, node_kind_t.CANVAS)
+    self.nodes[idx].style = core.style_t.row().w(width).h(height)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].wrap_v = false
+    return canvas_builder_t{ui_p: self, idx: idx}
+}
+
+pub fn canvas_builder_t.w(self, f32 width):canvas_builder_t {
+    var u = cm_ui_canvas(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.w(width)
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn canvas_builder_t.h(self, f32 height):canvas_builder_t {
+    var u = cm_ui_canvas(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.h(height)
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn canvas_builder_t.w_sizing(self, core.sizing_t sizing):canvas_builder_t {
+    var u = cm_ui_canvas(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.w_sizing(sizing)
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn canvas_builder_t.h_sizing(self, core.sizing_t sizing):canvas_builder_t {
+    var u = cm_ui_canvas(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.h_sizing(sizing)
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn canvas_builder_t.w_fill(self):canvas_builder_t {
+    return self.w_sizing(core.sizing_t.fill())
+}
+
+pub fn canvas_builder_t.h_fill(self):canvas_builder_t {
+    return self.h_sizing(core.sizing_t.fill())
+}
+
+pub fn canvas_builder_t.focusable(self):canvas_builder_t {
+    var u = cm_ui_canvas(self)
+    u.nodes[self.idx].focusable_v = true
+    return self
+}
+
+pub fn canvas_builder_t.keys(self, [core.key_t] keys):canvas_builder_t {
+    var u = cm_ui_canvas(self)
+    u.nodes[self.idx].focusable_v = true
+    u.nodes[self.idx].keys_v = keys
+    return self
+}
+
+pub fn canvas_builder_t.ime(self):canvas_builder_t {
+    var u = cm_ui_canvas(self)
+    u.nodes[self.idx].focusable_v = true
+    u.nodes[self.idx].canvas_ime_v = true
+    return self
+}
+
+pub fn canvas_builder_t.rounded(self, f32 radius):canvas_builder_t {
+    var u = cm_ui_canvas(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.rounded(radius)
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn canvas_builder_t.pointer_events_none(self):canvas_builder_t {
+    var u = cm_ui_canvas(self)
+    u.nodes[self.idx].interactive_v = false
+    return self
+}
+
+pub fn canvas_builder_t.track_pointer(self):canvas_builder_t {
+    var u = cm_ui_canvas(self)
+    u.nodes[self.idx].track_pointer_v = true
+    return self
+}
+
+pub fn canvas_builder_t.aria_role(self, string role):canvas_builder_t {
+    var u = cm_ui_canvas(self)
+    u.nodes[self.idx].aria_role_v = role
+    return self
+}
+
+pub fn canvas_builder_t.aria_label(self, string text):canvas_builder_t {
+    var u = cm_ui_canvas(self)
+    u.nodes[self.idx].aria_label_v = text
+    return self
+}
+
+pub fn canvas_builder_t.aria_description(self, string text):canvas_builder_t {
+    var u = cm_ui_canvas(self)
+    u.nodes[self.idx].aria_description_v = text
+    return self
+}
+
+pub fn canvas_builder_t.aria_value(self, string text):canvas_builder_t {
+    var u = cm_ui_canvas(self)
+    u.nodes[self.idx].aria_value_v = text
+    return self
+}
+
+pub fn canvas_builder_t.aria_range(self, f32 value, f32 min_v, f32 max_v):canvas_builder_t {
+    var u = cm_ui_canvas(self)
+    u.nodes[self.idx].has_aria_range_v = true
+    u.nodes[self.idx].aria_value_num_v = value
+    u.nodes[self.idx].aria_min_v = min_v
+    u.nodes[self.idx].aria_max_v = max_v
+    return self
+}
+
+pub fn canvas_builder_t.response(self):response_t {
+    var u = cm_ui_canvas(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn canvas_builder_t.paint(self, fn(ptr<painter_t>):void draw):response_t {
+    var u = cm_ui_canvas(self)
+    u.nodes[self.idx].canvas_paint_cb = draw as painter_cb_t
+    return ui_node_response(u, self.idx)
+}
+
+// --- CustomArea builder -----------------------------------------------------
+
+pub fn ui_t.custom_area(*self, int tag, f32 width, f32 height):custom_area_t {
+    var idx = ui_add_common_node(self, node_kind_t.CUSTOM)
+    self.nodes[idx].custom_tag_v = tag
+    self.nodes[idx].style = core.style_t.row().w(width).h(height)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].wrap_v = false
+    return custom_area_t{ui_p: self, idx: idx}
+}
+
+pub fn custom_area_t.w(self, f32 width):custom_area_t {
+    var u = cm_ui_custom(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.w(width)
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn custom_area_t.h(self, f32 height):custom_area_t {
+    var u = cm_ui_custom(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.h(height)
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn custom_area_t.w_sizing(self, core.sizing_t sizing):custom_area_t {
+    var u = cm_ui_custom(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.w_sizing(sizing)
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn custom_area_t.h_sizing(self, core.sizing_t sizing):custom_area_t {
+    var u = cm_ui_custom(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.h_sizing(sizing)
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn custom_area_t.w_fill(self):custom_area_t {
+    return self.w_sizing(core.sizing_t.fill())
+}
+
+pub fn custom_area_t.h_fill(self):custom_area_t {
+    return self.h_sizing(core.sizing_t.fill())
+}
+
+pub fn custom_area_t.opaque(self):custom_area_t {
+    var u = cm_ui_custom(self)
+    u.nodes[self.idx].custom_opaque_v = true
+    return self
+}
+
+pub fn custom_area_t.revision(self, int revision):custom_area_t {
+    var u = cm_ui_custom(self)
+    u.nodes[self.idx].revision_v = revision
+    return self
+}
+
+pub fn custom_area_t.focusable(self):custom_area_t {
+    var u = cm_ui_custom(self)
+    u.nodes[self.idx].focusable_v = true
+    return self
+}
+
+pub fn custom_area_t.keys(self, [core.key_t] keys):custom_area_t {
+    var u = cm_ui_custom(self)
+    u.nodes[self.idx].focusable_v = true
+    u.nodes[self.idx].keys_v = keys
+    return self
+}
+
+pub fn custom_area_t.ime(self):custom_area_t {
+    var u = cm_ui_custom(self)
+    u.nodes[self.idx].focusable_v = true
+    u.nodes[self.idx].canvas_ime_v = true
+    return self
+}
+
+pub fn custom_area_t.rounded(self, f32 radius):custom_area_t {
+    var u = cm_ui_custom(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.rounded(radius)
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn custom_area_t.pointer_events_none(self):custom_area_t {
+    var u = cm_ui_custom(self)
+    u.nodes[self.idx].interactive_v = false
+    return self
+}
+
+pub fn custom_area_t.track_pointer(self):custom_area_t {
+    var u = cm_ui_custom(self)
+    u.nodes[self.idx].track_pointer_v = true
+    return self
+}
+
+pub fn custom_area_t.aria_role(self, string role):custom_area_t {
+    var u = cm_ui_custom(self)
+    u.nodes[self.idx].aria_role_v = role
+    return self
+}
+
+pub fn custom_area_t.aria_value(self, string text):custom_area_t {
+    var u = cm_ui_custom(self)
+    u.nodes[self.idx].aria_value_v = text
+    return self
+}
+
+pub fn custom_area_t.aria_range(self, f32 value, f32 min_v, f32 max_v):custom_area_t {
+    var u = cm_ui_custom(self)
+    u.nodes[self.idx].has_aria_range_v = true
+    u.nodes[self.idx].aria_value_num_v = value
+    u.nodes[self.idx].aria_min_v = min_v
+    u.nodes[self.idx].aria_max_v = max_v
+    return self
+}
+
+pub fn custom_area_t.aria_label(self, string text):custom_area_t {
+    var u = cm_ui_custom(self)
+    u.nodes[self.idx].aria_label_v = text
+    return self
+}
+
+pub fn custom_area_t.aria_description(self, string text):custom_area_t {
+    var u = cm_ui_custom(self)
+    u.nodes[self.idx].aria_description_v = text
+    return self
+}
+
+pub fn custom_area_t.response(self):response_t {
+    var u = cm_ui_custom(self)
+    return ui_node_response(u, self.idx)
+}
+
+// --- Image widget -----------------------------------------------------------
+
+pub fn ui_t.image(*self, core.image_t bitmap):image_widget_t {
+    var idx = ui_add_common_node(self, node_kind_t.IMAGE)
+    self.nodes[idx].image_v = bitmap
+    self.nodes[idx].has_image_v = bitmap.valid_v
+    self.nodes[idx].image_opacity_v = 1.0
+    self.nodes[idx].image_fit_v = 0
+    self.nodes[idx].style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit())
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].wrap_v = false
+    return image_widget_t{ui_p: self, idx: idx}
+}
+
+pub fn image_widget_t.alt(self, string text):image_widget_t {
+    var u = cm_ui_image(self)
+    u.nodes[self.idx].label = text
+    u.nodes[self.idx].aria_label_v = text
+    return self
+}
+
+pub fn image_widget_t.size(self, f32 width, f32 height):image_widget_t {
+    var u = cm_ui_image(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.w_sizing(core.sizing_t.fixed(width)).h_sizing(core.sizing_t.fixed(height))
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn image_widget_t.size_sizing(self, core.sizing_t width, core.sizing_t height):image_widget_t {
+    var u = cm_ui_image(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.w_sizing(width).h_sizing(height)
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn image_widget_t.w(self, f32 width):image_widget_t {
+    var u = cm_ui_image(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.w_sizing(core.sizing_t.fixed(width))
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn image_widget_t.h(self, f32 height):image_widget_t {
+    var u = cm_ui_image(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.h_sizing(core.sizing_t.fixed(height))
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn image_widget_t.w_sizing(self, core.sizing_t width):image_widget_t {
+    var u = cm_ui_image(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.w_sizing(width)
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn image_widget_t.h_sizing(self, core.sizing_t height):image_widget_t {
+    var u = cm_ui_image(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.h_sizing(height)
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn image_widget_t.w_fill(self):image_widget_t {
+    return self.w_sizing(core.sizing_t.fill())
+}
+
+pub fn image_widget_t.h_fill(self):image_widget_t {
+    return self.h_sizing(core.sizing_t.fill())
+}
+
+pub fn image_widget_t.rounded(self, f32 radius):image_widget_t {
+    var u = cm_ui_image(self)
+    var nd = u.nodes[self.idx]
+    nd.style = nd.style.rounded(radius)
+    u.nodes[self.idx] = nd
+    return self
+}
+
+pub fn image_widget_t.circle(self):image_widget_t {
+    return self.rounded(9999.0)
+}
+
+pub fn image_widget_t.opacity(self, f32 value):image_widget_t {
+    var v = value
+    if v < 0.0 { v = 0.0 }
+    if v > 1.0 { v = 1.0 }
+    var u = cm_ui_image(self)
+    u.nodes[self.idx].image_opacity_v = v
+    return self
+}
+
+pub fn image_widget_t.bilinear(self):image_widget_t {
+    var u = cm_ui_image(self)
+    u.nodes[self.idx].image_bilinear_v = true
+    return self
+}
+
+pub fn image_widget_t.nearest(self):image_widget_t {
+    var u = cm_ui_image(self)
+    u.nodes[self.idx].image_bilinear_v = false
+    return self
+}
+
+pub fn image_widget_t.fit(self, image_fit_t mode):image_widget_t {
+    var u = cm_ui_image(self)
+    if mode == image_fit_t.CONTAIN {
+        u.nodes[self.idx].image_fit_v = 1
+    } else if mode == image_fit_t.COVER {
+        u.nodes[self.idx].image_fit_v = 2
+    } else {
+        u.nodes[self.idx].image_fit_v = 0
+    }
+    return self
+}
+
+pub fn image_widget_t.fit_contain(self):image_widget_t { return self.fit(image_fit_t.CONTAIN) }
+pub fn image_widget_t.fit_cover(self):image_widget_t { return self.fit(image_fit_t.COVER) }
+pub fn image_widget_t.fit_stretch(self):image_widget_t { return self.fit(image_fit_t.STRETCH) }
+
+pub fn image_widget_t.aria_label(self, string text):image_widget_t {
+    var u = cm_ui_image(self)
+    u.nodes[self.idx].aria_label_v = text
+    return self
+}
+
+pub fn image_widget_t.aria_description(self, string text):image_widget_t {
+    var u = cm_ui_image(self)
+    u.nodes[self.idx].aria_description_v = text
+    return self
+}
+
+pub fn image_widget_t.response(self):response_t {
+    var u = cm_ui_image(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn image_widget_t.clicked(self):bool {
+    return self.response().clicked()
+}
+
+pub fn image_widget_t.hovered(self):bool {
+    return self.response().hovered()
+}

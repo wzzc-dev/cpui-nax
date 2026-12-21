@@ -145,6 +145,47 @@ pub fn text_t.line_clamp(self, int lines):text_t {
     return self
 }
 
+pub fn text_t.wrap(self, bool on):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].wrap_v = on
+    return self
+}
+
+// Wrapped lines for a text node using the given font (layout and paint share
+// this so heights and ellipses agree).
+pub fn ui_text_lines_for(core.font_t font, node_t n, f32 max_w):[string] {
+    if n.truncate_v {
+        [string] single = []
+        single.push(core.text_single_line(n.text))
+        return single
+    }
+    var eff_w = max_w
+    if !n.wrap_v {
+        eff_w = 0.0
+    }
+    var lines = core.text_wrap(font, n.text, eff_w)
+    var clamp = n.line_clamp_v
+    if clamp > 0 && lines.len() > clamp {
+        [string] kept = []
+        for int i = 0; i < clamp; i += 1 {
+            kept.push(lines[i])
+        }
+        var last = lines[clamp - 1]
+        if eff_w > 0.0 {
+            kept[clamp - 1] = core.text_ellipsis(font, last, eff_w)
+        } else {
+            kept[clamp - 1] = last + '...'
+        }
+        return kept
+    }
+    return lines
+}
+
+pub fn ui_text_lines(node_t n, core.theme_t theme, f32 max_w):[string] {
+    var font = ui_font_for_node(n, theme)
+    return ui_text_lines_for(font, n, max_w)
+}
+
 pub fn text_t.w(self, f32 width):text_t {
     var u = txt_ui(self)
     u.nodes[self.idx].style = u.nodes[self.idx].style.w(width)

@@ -52,6 +52,7 @@ pub type node_kind_t = enum {
 
 pub type action_fn_t = fn():void
 pub type key_fn_t = fn(int):string
+pub type painter_cb_t = fn(ptr<painter_t>):void
 
 pub type response_t = struct {
     int id_v = 0
@@ -241,6 +242,29 @@ pub type node_t = struct {
     [core.color_t] preset_colors_v = []
     bool alpha_v = false
     action_fn_t? action_cb = null
+
+    // Phase 4 media / custom drawing extensions
+    painter_cb_t? canvas_paint_cb = null
+    [core.key_t] keys_v = []
+    core.image_t image_v = core.image_t{}
+    bool has_image_v = false
+    f32 image_opacity_v = 1.0
+    bool image_bilinear_v = false
+    int image_fit_v = 0
+    int custom_tag_v = 0
+    bool custom_opaque_v = false
+    int revision_v = -1
+    bool track_pointer_v = false
+    bool canvas_ime_v = false
+    string aria_role_v = ''
+    string aria_label_v = ''
+    string aria_description_v = ''
+    string aria_value_v = ''
+    f32 aria_value_num_v = 0.0
+    f32 aria_min_v = 0.0
+    f32 aria_max_v = 0.0
+    bool has_aria_range_v = false
+    bool wrap_v = true
 }
 
 pub type context_state_t = struct {
@@ -257,11 +281,18 @@ pub type context_state_t = struct {
     int prev_focused_id = -1
     [open_req_t] pending_open = []
     [string] prev_keys = []
+    [string] canvas_sigs = []
     bool repaint_requested = false
     bool wake_requested = false
+    bool wake_pending_v = false
     f64 wake_at = -1.0
+    core.rect_t ime_caret_v = core.rect_t{}
+    bool ime_caret_set_v = false
     string clipboard_text = ''
     string clipboard_image = ''
+    [u8] clipboard_image_png = []
+    int clipboard_image_w = 0
+    int clipboard_image_h = 0
     core.cursor_icon_t cursor = core.cursor_icon_t.ARROW
     string title = ''
     bool quit_requested = false
@@ -443,6 +474,127 @@ pub fn ui_t.set_cursor(*self, core.cursor_icon_t cursor) {
 pub fn ui_t.copy(*self, string text) {
     var st = self.state_p as ptr<context_state_t>
     st.clipboard_text = text
+}
+
+pub fn ui_t.copy_text(*self, string text) {
+    self.copy(text)
+}
+
+pub fn ui_t.clipboard_text(self):string {
+    if self.state_p is null { return '' }
+    var st = self.state_p as ptr<context_state_t>
+    return st.clipboard_text
+}
+
+pub fn ui_t.clipboard_image(self):core.clipboard_image_t {
+    if self.state_p is null { return core.clipboard_image_t{} }
+    var st = self.state_p as ptr<context_state_t>
+    if st.clipboard_image_png.len() == 0 { return core.clipboard_image_t{} }
+    return core.clipboard_image_t.from_png(st.clipboard_image_png)
+}
+
+pub fn ui_t.copy_image(*self, core.clipboard_image_t image) {
+    var st = self.state_p as ptr<context_state_t>
+    if !image.valid_v { return }
+    st.clipboard_image_png = image.png_v
+    st.clipboard_image_w = image.width_v
+    st.clipboard_image_h = image.height_v
+}
+
+pub fn ui_t.copy_bitmap(*self, core.image_t image) {
+    self.copy_image(core.clipboard_image_t.from_bitmap(image))
+}
+
+pub fn ui_t.scale_factor(self):f32 {
+    return self.scale_v
+}
+
+pub fn ui_t.pointer(self):core.point_t? {
+    if self.inp is null { return null }
+    var inp = self.inp_ptr()
+    if !inp.has_pointer { return null }
+    return inp.pointer
+}
+
+pub fn ui_t.input(self):ptr<core.input_t> {
+    return self.inp_ptr()
+}
+
+pub fn ui_t.waker(self):waker_t {
+    if self.state_p is null { return waker_t.headless() }
+    var st = self.state_p as ptr<context_state_t>
+    var w = waker_t.headless()
+    w.wake_flag = &st.wake_pending_v
+    return w
+}
+
+fn ui_node_claims_key(node_t n, core.key_t key):bool {
+    if node_kind_t.CANVAS == n.kind || node_kind_t.CUSTOM == n.kind {
+        for int i = 0; i < n.keys_v.len(); i += 1 {
+            if n.keys_v[i] == key { return true }
+        }
+        if n.canvas_ime_v {
+            if key == core.key_t.BACKSPACE || key == core.key_t.DELETE || key == core.key_t.ENTER { return true }
+            if key == core.key_t.ESCAPE || key == core.key_t.ARROW_LEFT || key == core.key_t.ARROW_RIGHT { return true }
+            if key == core.key_t.ARROW_UP || key == core.key_t.ARROW_DOWN || key == core.key_t.HOME || key == core.key_t.END { return true }
+        }
+    }
+    return false
+}
+
+fn ui_focused_node(ptr<ui_t> self):node_t? {
+    if self.state_p is null { return null }
+    var st = self.state_p as ptr<context_state_t>
+    if st.focused_id < 0 || st.focused_id >= self.nodes.len() { return null }
+    return self.nodes[st.focused_id]
+}
+
+pub fn ui_t.key_pressed(self, core.key_t key):bool {
+    if self.inp is null { return false }
+    var inp = self.inp_ptr()
+    if !inp.key_pressed(key) { return false }
+    var fnode = ui_focused_node(&self)
+    if fnode is null { return true }
+    var nd = fnode as node_t
+    if ui_node_claims_key(nd, key) { return false }
+    return true
+}
+
+pub fn ui_t.key_pressed_on(self, response_t response, core.key_t key):bool {
+    if !response.focused_v { return false }
+    if self.inp is null { return false }
+    var inp = self.inp_ptr()
+    if !inp.key_pressed(key) { return false }
+    var fnode = ui_focused_node(&self)
+    if fnode is null { return false }
+    var nd = fnode as node_t
+    if nd.id_v != response.id_v { return false }
+    return ui_node_claims_key(nd, key)
+}
+
+pub fn ui_t.ime_on(self, response_t response):ime_t? {
+    if self.inp is null { return null }
+    var inp = self.inp_ptr()
+    var out = ime_t{}
+    if !response.focused_v { return null }
+    var fnode = ui_focused_node(&self)
+    if fnode is null { return null }
+    var nd = fnode as node_t
+    if nd.id_v != response.id_v || !nd.canvas_ime_v { return null }
+    out.text_v = inp.text
+    out.preedit_v = inp.preedit
+    out.cursor_v = inp.preedit_cursor
+    out.area_v = response.rect_v
+    out.enabled_v = true
+    return out
+}
+
+pub fn ui_t.set_ime_caret(*self, response_t response, core.rect_t rect) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    if !response.focused_v { return }
+    st.ime_caret_v = rect
+    st.ime_caret_set_v = true
 }
 
 pub fn ui_t.quit(*self) {

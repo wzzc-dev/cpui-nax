@@ -35,6 +35,26 @@ fn text_w_for(node_t n, string s, core.theme_t theme):f32 {
     return core.text_measure_width(font, s)
 }
 
+fn text_wrap_width(node_t n, f32 avail_w):f32 {
+    var sz = n.style.sizing_w
+    if sz.kind == core.SIZING_FIXED { return sz.value }
+    if sz.kind == core.SIZING_PERCENT { return avail_w * sz.value }
+    if sz.kind == core.SIZING_FILL || sz.kind == core.SIZING_GROW { return avail_w }
+    return avail_w
+}
+
+fn text_lines_max_w(ptr<ui_t> ui, node_t n, f32 avail_w, core.theme_t theme):f32 {
+    var maxw = text_wrap_width(n, avail_w)
+    var lines = ui_text_lines(n, theme, maxw)
+    var best = 0.0 as f32
+    for int i = 0; i < lines.len(); i += 1 {
+        var font = ui_font_for_node(n, theme)
+        var w = core.text_measure_width(font, lines[i])
+        if w > best { best = w }
+    }
+    return best
+}
+
 fn pad_h(core.style_t style):f32 {
     return style.padding_v.left + style.padding_v.right
 }
@@ -47,7 +67,7 @@ pub fn layout_intrinsic_w(ptr<ui_t> ui, int idx, f32 avail_w, core.theme_t theme
     var n = ui.nodes[idx]
     var own = 0.0 as f32
     if n.kind == node_kind_t.TEXT {
-        own = text_w_for(n, n.text, theme)
+        own = text_lines_max_w(ui, n, avail_w, theme)
     } else if n.kind == node_kind_t.BUTTON {
         var font = ui_font_for_node(n, theme)
         if n.icon_only_v {
@@ -250,6 +270,10 @@ pub fn layout_intrinsic_w(ptr<ui_t> ui, int idx, f32 avail_w, core.theme_t theme
     } else if n.kind == node_kind_t.FLOATING_TITLE {
         var ftf = core.font_t.ui(theme.font_size)
         own = core.text_measure_width(ftf, n.text) + 24.0
+    } else if n.kind == node_kind_t.IMAGE {
+        if n.has_image_v { own = n.image_v.width_v as f32 } else { own = 0.0 }
+    } else if n.kind == node_kind_t.CANVAS || n.kind == node_kind_t.CUSTOM {
+        own = 0.0
     }
     return own + pad_h(n.style)
 }
@@ -258,7 +282,11 @@ pub fn layout_intrinsic_h(ptr<ui_t> ui, int idx, f32 avail_w, core.theme_t theme
     var n = ui.nodes[idx]
     var own = 0.0 as f32
     if n.kind == node_kind_t.TEXT {
-        own = lh(n, theme)
+        var maxw = text_wrap_width(n, avail_w)
+        var lines = ui_text_lines(n, theme, maxw)
+        var count = lines.len()
+        if count < 1 { count = 1 }
+        own = count as f32 * lh(n, theme)
     } else if n.kind == node_kind_t.BUTTON {
         own = button_height(n, theme)
     } else if n.kind == node_kind_t.TEXT_INPUT {
@@ -431,6 +459,10 @@ pub fn layout_intrinsic_h(ptr<ui_t> ui, int idx, f32 avail_w, core.theme_t theme
         own = 22.0
     } else if n.kind == node_kind_t.FLOATING_TITLE {
         own = theme.control_height_sm + 4.0
+    } else if n.kind == node_kind_t.IMAGE {
+        if n.has_image_v { own = n.image_v.height_v as f32 } else { own = 0.0 }
+    } else if n.kind == node_kind_t.CANVAS || n.kind == node_kind_t.CUSTOM {
+        own = 0.0
     }
     return own + pad_v(n.style)
 }
