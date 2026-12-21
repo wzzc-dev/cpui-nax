@@ -848,3 +848,72 @@ pub fn canvas_t.draw_image(*self, image_t img, rect_t dst, rect_t src_box, corne
 pub fn canvas_t.blit_image(*self, image_t img, rect_t dst, f32 opacity) {
     self.draw_image(img, dst, rect_t{}, corners_t{}, false, opacity, false)
 }
+
+// ---------------------------------------------------------------------------
+// Frame image drawing wrappers (logical -> physical scaling) and clipboard
+// image values. Bitmap pixels are straight RGBA; canvases are premultiplied.
+// ---------------------------------------------------------------------------
+
+pub fn frame_t.draw_image(*self, image_t img, rect_t rect, bool bilinear, f32 radius, bool rounded, f32 opacity) {
+    var c = self.canvas_p as ptr<canvas_t>
+    var s = self.scale_v
+    var dst = rect_t.new(rect.x * s, rect.y * s, rect.w * s, rect.h * s)
+    var corners = corners_t.new(radius * s)
+    c.draw_image(img, dst, rect_t{}, corners, rounded, opacity, bilinear)
+}
+
+pub fn frame_t.image(*self, image_t img, rect_t rect) {
+    self.draw_image(img, rect, false, 0.0, false, 1.0)
+}
+
+pub fn frame_t.image_rounded(*self, image_t img, rect_t rect, f32 radius, bool bilinear) {
+    self.draw_image(img, rect, bilinear, radius, true, 1.0)
+}
+
+pub fn frame_t.blit_image(*self, image_t img, rect_t dst, f32 opacity) {
+    self.draw_image(img, dst, false, 0.0, false, opacity)
+}
+
+pub type clipboard_image_t = struct {
+    int width_v = 0
+    int height_v = 0
+    [u8] png_v = []
+    bool valid_v = false
+}
+
+pub fn clipboard_image_t.from_png([u8] bytes):clipboard_image_t {
+    var img = decode_png(bytes)
+    if img is null {
+        return clipboard_image_t{width_v: 0, height_v: 0, png_v: [], valid_v: false}
+    }
+    var im = img as image_t
+    return clipboard_image_t{width_v: im.width_v, height_v: im.height_v, png_v: bytes, valid_v: true}
+}
+
+pub fn clipboard_image_t.from_bitmap(image_t img):clipboard_image_t {
+    if !img.valid_v || img.width_v <= 0 || img.height_v <= 0 {
+        return clipboard_image_t{width_v: 0, height_v: 0, png_v: [], valid_v: false}
+    }
+    var cv = canvas_t.new(img.width_v, img.height_v)
+    for int y = 0; y < img.height_v; y += 1 {
+        for int x = 0; x < img.width_v; x += 1 {
+            var c = img.pixel_at(x, y)
+            cv.pixels[y * img.width_v + x] = color_t.premul(c, 1.0)
+        }
+    }
+    var bytes = png_encode(cv)
+    return clipboard_image_t{width_v: img.width_v, height_v: img.height_v, png_v: bytes, valid_v: true}
+}
+
+pub fn clipboard_image_t.width(self):int { return self.width_v }
+pub fn clipboard_image_t.height(self):int { return self.height_v }
+pub fn clipboard_image_t.png(self):[u8] { return self.png_v }
+pub fn clipboard_image_t.size(self):size_t { return size_t.new(self.width_v as f32, self.height_v as f32) }
+pub fn clipboard_image_t.is_valid(self):bool { return self.valid_v }
+pub fn clipboard_image_t.is_empty(self):bool { return self.png_v.len() == 0 }
+
+pub fn clipboard_image_t.to_image(self):image_t {
+    var img = decode_png(self.png_v)
+    if img is null { return image_t.empty() }
+    return img as image_t
+}

@@ -168,6 +168,10 @@ pub type input_t = struct {
     string file_dialog = ''
     bool file_dialog_unavailable = false
     f64 time = 0.0
+    // Clipboard contents supplied by a backend; read through ui.clipboard_text()
+    // and ui.clipboard_image().
+    string clipboard_text_read = ''
+    clipboard_image_t clipboard_image_read = clipboard_image_t{}
 }
 
 pub fn input_t.push_key(*self, key_t key, string text) {
