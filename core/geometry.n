@@ -310,3 +310,7 @@ pub fn clamp_f32(f32 x, f32 lo, f32 hi):f32 {
 pub fn lerp(f32 a, f32 b, f32 t):f32 {
     return a + (b - a) * t
 }
+
+// Trig helpers exposed for the vector icon/arc rasterizer.
+pub fn sin_f32(f32 x):f32 { return sin_approx(x) }
+pub fn cos_f32(f32 x):f32 { return cos_approx(x) }

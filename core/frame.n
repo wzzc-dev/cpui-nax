@@ -68,6 +68,23 @@ pub fn canvas_t.pop_clip(*self) {
 pub fn canvas_t.clear(*self) {
     self.clips = []
 }
+pub fn canvas_t.clear_rect(*self, rect_t r) {
+    // Zeroes the pixels in a physical rectangle without touching clips.
+    var ix0 = floor_i(r.x)
+    var iy0 = floor_i(r.y)
+    var ix1 = ceil_i(r.right())
+    var iy1 = ceil_i(r.bottom())
+    if ix0 < 0 { ix0 = 0 }
+    if iy0 < 0 { iy0 = 0 }
+    if ix1 > self.width_v { ix1 = self.width_v }
+    if iy1 > self.height_v { iy1 = self.height_v }
+    for int y = iy0; y < iy1; y += 1 {
+        for int x = ix0; x < ix1; x += 1 {
+            self.pixels[y * self.width_v + x] = 0 as u32
+        }
+    }
+}
+
 
 pub fn canvas_t.bounds_clip(self):rect_t {
     var bounds = rect_t.new(0.0, 0.0, self.width_v as f32, self.height_v as f32)
