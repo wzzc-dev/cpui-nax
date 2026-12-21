@@ -1,0 +1,532 @@
+mod windows
+
+import fmt
+import os
+import cpui.core as core
+import cpui.ui as ui
+
+// ---------------------------------------------------------------------------
+// windows: CPUI Notes multi-window example adapted to headless Contexts.
+//
+// Dispatches per ui.window(): the main Notes list, individual note windows and
+// a Settings window restyling appearance/font size. Exercises per-window
+// Context::set_windows, ui.open_window/close_window/request_close/hide_window,
+// ui.is_window_open and window position/size/minimize/maximize outputs.
+// --simulate drives clicks across the main, note and settings windows.
+// ---------------------------------------------------------------------------
+
+fn bi(bool b):int {
+    if b { return 1 }
+    return 0
+}
+
+fn window_named(string name):ui.window_t {
+    return ui.window_t.named(name)
+}
+
+fn window_label(ui.window_t w):string {
+    if w.is_main() { return 'main' }
+    return w.name()
+}
+
+fn appearance_from_name(string v):core.appearance_t {
+    if v == 'dark' { return core.appearance_t.DARK }
+    if v == 'light' { return core.appearance_t.LIGHT }
+    return core.appearance_t.SYSTEM
+}
+
+fn appearance_options():[ui.option_t] {
+    [ui.option_t] opts = []
+    opts.push(ui.option_t.new('system', 'System'))
+    opts.push(ui.option_t.new('light', 'Light'))
+    opts.push(ui.option_t.new('dark', 'Dark'))
+    return opts
+}
+
+type notes_app_t:ui.app_t = struct {
+    string title_v = ''
+    string title_a = 'Groceries'
+    string body_a = ''
+    string title_b = 'Meeting notes'
+    string body_b = ''
+    string title_c = 'Note 3'
+    string body_c = ''
+    int note_count = 2
+    bool note3_in_list = false
+    bool note1_created = false
+    bool note2_created = false
+    bool settings_created = false
+    string appearance_value = 'system'
+    f32 font_size = 14.0
+    int frames = 0
+    int main_frames = 0
+    int note_frames = 0
+    int settings_frames = 0
+}
+
+fn notes_app_t.main_ui(&self, ptr<ui.ui_t> ui_p) {
+    self.title_v = 'Notes'
+    ui_p.set_title('Notes')
+    var open_n1 = bi(ui_p.is_window_open(window_named('note-1')))
+    var open_n2 = bi(ui_p.is_window_open(window_named('note-2')))
+    var open_n3 = bi(ui_p.is_window_open(window_named('note-3')))
+    var open_total = open_n1 + open_n2 + open_n3
+    var count_text = fmt.sprintf('%d notes, %d open', self.note_count, open_total)
+    ui_p.column().w_fill().p(20.0).gap(12.0).children(fn(ptr<ui.ui_t> body) {
+        body.row().w_fill().gap(8.0).items_center().children(fn(ptr<ui.ui_t> r) {
+            var heading = r.title('Notes')
+            var space = r.spacer()
+            var new_btn = r.button('New').primary()
+            if new_btn.clicked() {
+                if !self.note3_in_list {
+                    self.note3_in_list = true
+                    self.note_count += 1
+                }
+                var opts = ui.options_t.new('Notes').size(420.0, 320.0)
+                ui_p.open_window(window_named('note-3'), opts)
+            }
+            var set_btn = r.button('Settings').outline()
+            if set_btn.clicked() {
+                if !self.settings_created { self.settings_created = true }
+                var opts_s = ui.options_t.new('Settings').size(360.0, 260.0).resizable(false)
+                ui_p.open_window(window_named('settings'), opts_s)
+            }
+        })
+        var summary = body.text(count_text).muted()
+        body.card().children(fn(ptr<ui.ui_t> card) {
+            card.row().w_fill().gap(8.0).items_center().children(fn(ptr<ui.ui_t> cr) {
+                var h1 = cr.heading(self.title_a)
+                var s1 = cr.spacer()
+                var edit1 = cr.button('Edit').small().ghost()
+                if edit1.clicked() {
+                    self.note1_created = true
+                    var opts_n = ui.options_t.new(self.title_a).size(420.0, 320.0)
+                    ui_p.open_window(window_named('note-1'), opts_n)
+                }
+            })
+            var prev1 = self.body_a
+            if prev1 == '' { prev1 = '(empty)' }
+            var t1 = card.text(prev1).muted().truncate()
+        })
+        body.card().children(fn(ptr<ui.ui_t> card) {
+            card.row().w_fill().gap(8.0).items_center().children(fn(ptr<ui.ui_t> cr) {
+                var h2 = cr.heading(self.title_b)
+                var s2 = cr.spacer()
+                var edit2 = cr.button('Edit').small().ghost()
+                if edit2.clicked() {
+                    self.note2_created = true
+                    var opts_n2 = ui.options_t.new(self.title_b).size(420.0, 320.0)
+                    ui_p.open_window(window_named('note-2'), opts_n2)
+                }
+            })
+            var prev2 = self.body_b
+            if prev2 == '' { prev2 = '(empty)' }
+            var t2 = card.text(prev2).muted().truncate()
+        })
+        if self.note3_in_list {
+            body.card().children(fn(ptr<ui.ui_t> card) {
+                card.row().w_fill().gap(8.0).items_center().children(fn(ptr<ui.ui_t> cr) {
+                    var h3 = cr.heading(self.title_c)
+                    var s3 = cr.spacer()
+                    var edit3 = cr.button('Edit').small().ghost()
+                    if edit3.clicked() {
+                        var opts_n3 = ui.options_t.new(self.title_c).size(420.0, 320.0)
+                        ui_p.open_window(window_named('note-3'), opts_n3)
+                    }
+                })
+                var prev3 = self.body_c
+                if prev3 == '' { prev3 = '(empty)' }
+                var t3 = card.text(prev3).muted().truncate()
+            })
+        }
+        // Window API controls exposed by Ui (headless outputs consumed below).
+        body.row().gap(8.0).items_center().children(fn(ptr<ui.ui_t> wr) {
+            var mv = wr.button('Move')
+            if mv.clicked() { ui_p.set_window_position(100.0, 60.0) }
+            var rs = wr.button('Resize')
+            if rs.clicked() { ui_p.set_window_size(600.0, 460.0) }
+            var mn = wr.button('Minimize')
+            if mn.clicked() { ui_p.minimize_window() }
+            var mx = wr.button('Maximize')
+            if mx.clicked() { ui_p.set_window_maximized(true) }
+            var hd = wr.button('Hide')
+            if hd.clicked() { ui_p.hide_window() }
+            var cl = wr.button('Close')
+            if cl.clicked() { ui_p.close_window() }
+            var rc = wr.button('Request Close')
+            if rc.clicked() { ui_p.request_close() }
+        })
+    })
+}
+
+fn notes_app_t.note_ui(&self, ptr<ui.ui_t> ui_p, string title, ptr<string> title_ref, ptr<string> body_ref) {
+    self.title_v = title
+    ui_p.set_title(title)
+    ui_p.column().w_fill().p(16.0).gap(10.0).children(fn(ptr<ui.ui_t> b) {
+        var ti = b.text_input(title_ref).placeholder('Title').w_fill()
+        var bd = b.text_input(body_ref).placeholder('Body').w_fill()
+        var hint = b.text('Edits are retained in the notes list as you type.').muted()
+        b.row().w_fill().gap(8.0).justify_end().children(fn(ptr<ui.ui_t> r) {
+            var rc = r.button('Request Close')
+            if rc.clicked() { r.request_close() }
+            var done = r.button('Done').primary()
+            if done.clicked() { r.close_window() }
+        })
+    })
+}
+
+fn notes_app_t.settings_ui(&self, ptr<ui.ui_t> ui_p) {
+    self.title_v = 'Settings'
+    ui_p.set_title('Settings')
+    var opts = appearance_options()
+    ui_p.column().w_fill().gap(10.0).children(fn(ptr<ui.ui_t> root) {
+        var form = root.form()
+        form.children(fn(ptr<ui.ui_t> frm) {
+            frm.field('Appearance').children(fn(ptr<ui.ui_t> row) {
+                var sel = row.select_menu(&self.appearance_value, opts).w_fill()
+                var changed = sel.changed()
+                if changed {
+                    ui_p.set_appearance(appearance_from_name(self.appearance_value))
+                }
+            })
+            frm.field('Font size').children(fn(ptr<ui.ui_t> row) {
+                var sl = row.slider(&self.font_size, 12.0, 18.0).w_fill()
+                var changed = sl.changed()
+                if changed {
+                    var light_t = core.theme_t.light().with_font_size(self.font_size)
+                    var dark_t = core.theme_t.dark().with_font_size(self.font_size)
+                    ui_p.set_themes(light_t, dark_t)
+                }
+            })
+        })
+        root.row().w_fill().px(16.0).pb(16.0).gap(8.0).justify_end().children(fn(ptr<ui.ui_t> r) {
+            var rc = r.button('Request Close')
+            if rc.clicked() { r.request_close() }
+            var done = r.button('Done').primary()
+            if done.clicked() { r.close_window() }
+        })
+    })
+}
+
+fn notes_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    self.frames += 1
+    var w = ui_p.window()
+    if w.eq(window_named('settings')) {
+        self.settings_frames += 1
+        self.settings_ui(ui_p)
+        return
+    }
+    if w.eq(window_named('note-1')) {
+        self.note_frames += 1
+        self.note_ui(ui_p, self.title_a, &self.title_a, &self.body_a)
+        return
+    }
+    if w.eq(window_named('note-2')) {
+        self.note_frames += 1
+        self.note_ui(ui_p, self.title_b, &self.title_b, &self.body_b)
+        return
+    }
+    if w.eq(window_named('note-3')) {
+        self.note_frames += 1
+        self.note_ui(ui_p, self.title_c, &self.title_c, &self.body_c)
+        return
+    }
+    self.main_frames += 1
+    self.main_ui(ui_p)
+}
+
+fn notes_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn notes_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn notes_app_t.update(&self, ptr<ui.app_control_t> app) {
+    if app.window_count() == 0 {
+        app.quit()
+    }
+}
+
+fn find_node_rect(ptr<ui.context_t> ctx, ui.node_kind_t kind, string label):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == kind && n.text == label {
+            return n.rect
+        }
+    }
+    return core.rect_t{}
+}
+
+fn click_label(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.app_t app, string label):ui.frame_output_t {
+    ctx.input.has_pointer = false
+    var fresh = ctx.frame(target, app)
+    var r = find_node_rect(ctx, ui.node_kind_t.BUTTON, label)
+    if r.w <= 0.0 || r.h <= 0.0 { return fresh }
+    var cx = r.x + r.w * 0.5
+    var cy = r.y + r.h * 0.5
+    ctx.input.has_pointer = true
+    ctx.input.pointer = core.point_t.new(cx, cy)
+    ctx.input.pressed = true
+    ctx.input.down = true
+    ctx.input.released = false
+    var out_press = ctx.frame(target, app)
+    ctx.input.pressed = false
+    ctx.input.down = false
+    ctx.input.released = true
+    var out_release = ctx.frame(target, app)
+    ctx.input.released = false
+    ctx.input.has_pointer = false
+    var settle = ctx.frame(target, app)
+    return out_release
+}
+
+fn kind_name(ui.node_kind_t kind):string {
+    if kind == ui.node_kind_t.ROOT { return 'ROOT' }
+    if kind == ui.node_kind_t.BOX { return 'BOX' }
+    if kind == ui.node_kind_t.TEXT { return 'TEXT' }
+    if kind == ui.node_kind_t.BUTTON { return 'BUTTON' }
+    if kind == ui.node_kind_t.TEXT_INPUT { return 'TEXT_INPUT' }
+    if kind == ui.node_kind_t.CHECKBOX { return 'CHECKBOX' }
+    if kind == ui.node_kind_t.SWITCH { return 'SWITCH' }
+    if kind == ui.node_kind_t.SELECT { return 'SELECT' }
+    if kind == ui.node_kind_t.OPTION { return 'OPTION' }
+    if kind == ui.node_kind_t.SLIDER { return 'SLIDER' }
+    if kind == ui.node_kind_t.PROGRESS { return 'PROGRESS' }
+    if kind == ui.node_kind_t.SPINNER { return 'SPINNER' }
+    if kind == ui.node_kind_t.CANVAS { return 'CANVAS' }
+    if kind == ui.node_kind_t.SEPARATOR { return 'SEPARATOR' }
+    if kind == ui.node_kind_t.SPACER { return 'SPACER' }
+    return 'OTHER'
+}
+
+fn json_frame(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.frame_output_t out, ref<notes_app_t> app, string window_name):string {
+    var json = '{'
+    json = json + fmt.sprintf('"app":"windows","window":"%s","width":%d,"height":%d,"damaged":%.1f,', window_name, target.canvas.width_v, target.canvas.height_v, out.damaged())
+    json = json + fmt.sprintf('"title":"%s","state":{"note_count":%d,"note3":%d,"appearance":"%s","font_size":%.2f,"main_frames":%d,"note_frames":%d,"settings_frames":%d},',
+        app.title_v, app.note_count, bi(app.note3_in_list), app.appearance_value, app.font_size, app.main_frames, app.note_frames, app.settings_frames)
+    json = json + fmt.sprintf('"close_window":%d,"request_close":%d,"hide_window":%d,"has_window_position":%d,"window_x":%.1f,"window_y":%.1f,"has_window_size":%d,"window_w":%.1f,"window_h":%.1f,"minimize_window":%d,"has_window_maximized":%d,"window_maximized":%d,',
+        bi(out.close_window()), bi(out.request_close()), bi(out.hide_window()), bi(out.has_window_position()), out.window_x(), out.window_y(), bi(out.has_window_size()), out.window_w(), out.window_h(), bi(out.minimize_window()), bi(out.has_window_maximized()), bi(out.window_maximized()))
+    json = json + '"open_windows":['
+    var ows = out.open_windows()
+    for int i = 0; i < ows.len(); i += 1 {
+        var sep = ','
+        if i == ows.len() - 1 { sep = '' }
+        json = json + fmt.sprintf('"%s"%s', window_label(ows[i]), sep)
+    }
+    json = json + '],"open_requests":['
+    var reqs = out.open_requests()
+    for int i = 0; i < reqs.len(); i += 1 {
+        var sep = ','
+        if i == reqs.len() - 1 { sep = '' }
+        var req = reqs[i]
+        json = json + fmt.sprintf('{"window":"%s","title":"%s","size":[%.1f,%.1f],"resizable":%d}%s',
+            window_label(req.window), req.options.title_v, req.options.size_w_v, req.options.size_h_v, bi(req.options.resizable_v), sep)
+    }
+    json = json + '],"nodes":['
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        var sep = ','
+        if i == ctx.last_nodes.len() - 1 { sep = '' }
+        json = json + fmt.sprintf('{"id":%d,"kind":"%s","rect":[%.2f,%.2f,%.2f,%.2f],"text":"%s"}%s', n.id_v, kind_name(n.kind), n.rect.x, n.rect.y, n.rect.w, n.rect.h, n.text, sep)
+    }
+    json = json + ']}'
+    return json
+}
+
+fn list_has_window([ui.window_t] ws, ui.window_t w):bool {
+    for int i = 0; i < ws.len(); i += 1 {
+        if ws[i].eq(w) { return true }
+    }
+    return false
+}
+
+fn main() {
+    var png_path = 'windows.png'
+    var json_path = ''
+    var window_name = 'main'
+    var simulate = false
+    var width = 480
+    var height = 520
+
+    var app = new notes_app_t()
+    var args = os.args()
+    var i = 1
+    for i < args.len() {
+        var a = args[i]
+        if a == '--png' && i + 1 < args.len() {
+            png_path = args[i + 1]
+            i += 2
+        } else if a == '--json' && i + 1 < args.len() {
+            json_path = args[i + 1]
+            i += 2
+        } else if a == '--window' && i + 1 < args.len() {
+            window_name = args[i + 1]
+            i += 2
+        } else if a == '--width' && i + 1 < args.len() {
+            width = args[i + 1].to_int() catch e { 480 }
+            i += 2
+        } else if a == '--height' && i + 1 < args.len() {
+            height = args[i + 1].to_int() catch e { 520 }
+            i += 2
+        } else if a == '--simulate' {
+            simulate = true
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+
+    var theme = core.theme_t.light().with_font_size(app.font_size)
+    var main_target = ui.offscreen_t.new(width as f32, height as f32, 1.0)
+    var main_ctx = ui.context_t.new(theme)
+    ui.app_t app_handle = app
+
+    var main_out = ui.frame_output_t{}
+    var sim_new = -1
+    var sim_settings = -1
+    var sim_edit = -1
+    var sim_move = -1
+    var sim_resize = -1
+    var sim_min = -1
+    var sim_max = -1
+    var sim_hide = -1
+    var sim_done_note = -1
+    var sim_request_settings = -1
+    var sim_clicks = 0
+
+    if simulate {
+        var out_new = click_label(&main_ctx, &main_target, app_handle, 'New')
+        sim_new = out_new.open_windows().len()
+        sim_clicks += 1
+        var out_edit = click_label(&main_ctx, &main_target, app_handle, 'Edit')
+        sim_edit = out_edit.open_windows().len()
+        sim_clicks += 1
+        var out_settings = click_label(&main_ctx, &main_target, app_handle, 'Settings')
+        sim_settings = out_settings.open_windows().len()
+        sim_clicks += 1
+        var out_move = click_label(&main_ctx, &main_target, app_handle, 'Move')
+        if out_move.has_window_position() {
+            sim_move = 1
+            fmt.printf('windows: move output x=%.1f y=%.1f\n', out_move.window_x(), out_move.window_y())
+        }
+        sim_clicks += 1
+        var out_resize = click_label(&main_ctx, &main_target, app_handle, 'Resize')
+        if out_resize.has_window_size() {
+            sim_resize = 1
+            fmt.printf('windows: resize output w=%.1f h=%.1f\n', out_resize.window_w(), out_resize.window_h())
+        }
+        sim_clicks += 1
+        var out_min = click_label(&main_ctx, &main_target, app_handle, 'Minimize')
+        sim_min = bi(out_min.minimize_window())
+        sim_clicks += 1
+        var out_max = click_label(&main_ctx, &main_target, app_handle, 'Maximize')
+        if out_max.has_window_maximized() {
+            sim_max = bi(out_max.window_maximized())
+        }
+        sim_clicks += 1
+        var out_hide = click_label(&main_ctx, &main_target, app_handle, 'Hide')
+        sim_hide = bi(out_hide.hide_window())
+        sim_clicks += 1
+
+        var ws_main = main_ctx.windows()
+        var has_note3 = list_has_window(ws_main, window_named('note-3'))
+        var has_settings = list_has_window(ws_main, window_named('settings'))
+        var has_note1 = list_has_window(ws_main, window_named('note-1'))
+        var has_main = list_has_window(ws_main, window_named('main')) || main_ctx.window().is_main()
+        fmt.printf('windows: main open list=%d has_main=%d has_note1=%d has_note3=%d has_settings=%d hidden=%d\n',
+            ws_main.len(), bi(has_main), bi(has_note1), bi(has_note3), bi(has_settings), main_ctx.hidden_windows().len())
+
+        // Note 3 window: edits + Done closes the named window.
+        var note3_target = ui.offscreen_t.new(420.0, 320.0, 1.0)
+        var note3_ctx = ui.context_t.new(theme)
+        note3_ctx.set_windows(window_named('note-3'), ws_main)
+        var n3_first = note3_ctx.frame(&note3_target, app_handle)
+        var n3_title = ''
+        if n3_first.has_title() { n3_title = n3_first.title() }
+        var out_done = click_label(&note3_ctx, &note3_target, app_handle, 'Done')
+        sim_done_note = bi(out_done.close_window())
+        var n3_open_after = note3_ctx.is_window_open(window_named('note-3'))
+        fmt.printf('windows: note-3 title=%s close_window=%d open_after=%d nodes=%d\n', n3_title, sim_done_note, bi(n3_open_after), note3_ctx.last_nodes.len())
+
+        // Settings window: select/slider render, Request Close honors App::close_requested.
+        var settings_target = ui.offscreen_t.new(360.0, 260.0, 1.0)
+        var settings_ctx = ui.context_t.new(theme)
+        settings_ctx.set_windows(window_named('settings'), ws_main)
+        var s_first = settings_ctx.frame(&settings_target, app_handle)
+        var out_req = click_label(&settings_ctx, &settings_target, app_handle, 'Request Close')
+        sim_request_settings = bi(out_req.request_close())
+        var settings_open_after = settings_ctx.is_window_open(window_named('settings'))
+        fmt.printf('windows: settings title=%s request_close=%d open_after=%d nodes=%d\n', app.title_v, sim_request_settings, bi(settings_open_after), settings_ctx.last_nodes.len())
+        var settle_settings = settings_ctx.frame(&settings_target, app_handle)
+        // Keep the settings context for JSON output of the main window? no, separate demo only.
+        main_out = main_ctx.frame(&main_target, app_handle)
+        fmt.printf('windows: simulate clicks=%d new_open=%d settings_open=%d edit_open=%d move=%d resize=%d min=%d max=%d hide=%d done_note=%d req_settings=%d\n',
+            sim_clicks, sim_new, sim_settings, sim_edit, sim_move, sim_resize, sim_min, sim_max, sim_hide, sim_done_note, sim_request_settings)
+    } else if window_name == 'settings' {
+        var ctx = ui.context_t.new(theme)
+        [ui.window_t] open_ws = []
+        open_ws.push(ui.window_t.main())
+        open_ws.push(window_named('settings'))
+        ctx.set_windows(window_named('settings'), open_ws)
+        var settings_target = ui.offscreen_t.new(width as f32, height as f32, 1.0)
+        main_out = ctx.frame(&settings_target, app_handle)
+        var png_ok = core.write_png(png_path, settings_target.canvas)
+        var png_state = 'failed'
+        if png_ok { png_state = 'ok' }
+        var json_ok = false
+        if json_path != '' {
+            var j = json_frame(&ctx, &settings_target, main_out, app, 'settings')
+            json_ok = core.write_text(json_path, j)
+        }
+        var json_state = 'failed'
+        if json_ok { json_state = 'ok' }
+        fmt.printf('windows: settings frame %dx%d damaged=%.1f nodes=%d title=%s\n', settings_target.canvas.width_v, settings_target.canvas.height_v, main_out.damaged(), ctx.last_nodes.len(), app.title_v)
+        fmt.printf('windows: png %s -> %s\n', png_path, png_state)
+        if json_path != '' { fmt.printf('windows: json %s -> %s\n', json_path, json_state) }
+        return
+    } else if window_name == 'note-1' || window_name == 'note-2' || window_name == 'note-3' {
+        var named = window_named(window_name)
+        var ctx = ui.context_t.new(theme)
+        [ui.window_t] open_ws = []
+        open_ws.push(ui.window_t.main())
+        open_ws.push(named)
+        ctx.set_windows(named, open_ws)
+        var note_target = ui.offscreen_t.new(width as f32, height as f32, 1.0)
+        main_out = ctx.frame(&note_target, app_handle)
+        var png_ok = core.write_png(png_path, note_target.canvas)
+        var png_state = 'failed'
+        if png_ok { png_state = 'ok' }
+        var json_ok = false
+        if json_path != '' {
+            var j = json_frame(&ctx, &note_target, main_out, app, window_name)
+            json_ok = core.write_text(json_path, j)
+        }
+        var json_state = 'failed'
+        if json_ok { json_state = 'ok' }
+        fmt.printf('windows: %s frame %dx%d damaged=%.1f nodes=%d title=%s\n', window_name, note_target.canvas.width_v, note_target.canvas.height_v, main_out.damaged(), ctx.last_nodes.len(), app.title_v)
+        fmt.printf('windows: png %s -> %s\n', png_path, png_state)
+        if json_path != '' { fmt.printf('windows: json %s -> %s\n', json_path, json_state) }
+        return
+    }
+
+    if !simulate {
+        main_out = main_ctx.frame(&main_target, app_handle)
+    }
+
+    var ws_final = main_ctx.windows()
+    var has_note3_final = list_has_window(ws_final, window_named('note-3'))
+    var png_ok = core.write_png(png_path, main_target.canvas)
+    var png_state = 'failed'
+    if png_ok { png_state = 'ok' }
+    fmt.printf('windows: main frame %dx%d damaged=%.1f nodes=%d title=%s notes=%d open_windows=%d note3_open=%d hidden=%d\n',
+        main_target.canvas.width_v, main_target.canvas.height_v, main_out.damaged(), main_ctx.last_nodes.len(), app.title_v, app.note_count, ws_final.len(), bi(has_note3_final), main_ctx.hidden_windows().len())
+    fmt.printf('windows: png %s -> %s\n', png_path, png_state)
+    if json_path != '' {
+        var j = json_frame(&main_ctx, &main_target, main_out, app, 'main')
+        var json_ok = core.write_text(json_path, j)
+        var json_state = 'failed'
+        if json_ok { json_state = 'ok' }
+        fmt.printf('windows: json %s -> %s\n', json_path, json_state)
+    }
+}
