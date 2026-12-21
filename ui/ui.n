@@ -139,10 +139,16 @@ pub type node_t = struct {
     ptr<bool>? bool_bound = null
     ptr<string>? string_bound = null
     ptr<f32>? float_bound = null
+    ptr<f32>? float_bound_high = null
     bool checked_v = false
+    bool multiline_v = false
+    int rows_v = 1
+    bool range_mode_v = false
     f32 slider_value_v = 0.0
+    f32 slider_high_v = 0.0
     f32 slider_min_v = 0.0
     f32 slider_max_v = 1.0
+    f32 slider_step_v = 0.0
     f32 progress_value_v = 0.0
     f32 progress_max_v = 1.0
     string progress_label_v = ''
@@ -266,6 +272,21 @@ pub type node_t = struct {
     f32 aria_max_v = 0.0
     bool has_aria_range_v = false
     bool wrap_v = true
+
+    // Floating layer (ui.overlay / ui.overlay_for) placement state.
+    bool overlay_float_v = false
+    bool overlay_member_v = false
+    int float_place_kind_v = 0
+    f32 float_x_v = 0.0
+    f32 float_y_v = 0.0
+    core.rect_t float_anchor_v = core.rect_t{}
+    int float_side_v = 2
+    int float_align_v = 0
+    int float_anchor_id_v = -1
+    f32 float_anchor_dx_v = 0.0
+    f32 float_anchor_dy_v = 0.0
+    f32 float_anchor_dw_v = 0.0
+    f32 float_anchor_dh_v = 0.0
 }
 
 pub type context_state_t = struct {
@@ -273,6 +294,7 @@ pub type context_state_t = struct {
     [core.rect_t] prev_contents = []
     int focused_id = -1
     int pressed_id = -1
+    int range_thumb_v = 0
     int hover_id = -1
     int last_click_id = -1
     f64 last_click_time = 0.0
@@ -417,6 +439,7 @@ pub type ui_t = struct {
     bool quit_requested_v = false
     int focus_on_open_v = -1
     [pending_overlay_t] pending_overlays = []
+    [int] overlay_node_ids = []
 }
 
 pub fn ui_t.theme(self):core.theme_t {
@@ -890,6 +913,11 @@ pub fn ui_add_child_at(ptr<ui_t> self, int parent_idx, node_t nd):int {
     var idx = self.nodes.len()
     n.id_v = idx
     n.parent_idx = parent_idx
+    if parent_idx >= 0 && parent_idx < self.nodes.len() {
+        if self.nodes[parent_idx].overlay_member_v {
+            n.overlay_member_v = true
+        }
+    }
     self.nodes.push(n)
     if parent_idx >= 0 && parent_idx < self.nodes.len() {
         self.nodes[parent_idx].children.push(idx)
@@ -910,6 +938,26 @@ pub fn ui_move_child_front(ptr<ui_t> self, int parent_idx, int child_idx) {
         if ch[i] != child_idx { out.push(ch[i]) }
     }
     self.nodes[parent_idx].children = out
+}
+
+pub fn ui_move_child_last(ptr<ui_t> self, int parent_idx, int child_idx) {
+    if parent_idx < 0 || parent_idx >= self.nodes.len() { return }
+    var ch = self.nodes[parent_idx].children
+    [int] out = []
+    for int i = 0; i < ch.len(); i += 1 {
+        if ch[i] != child_idx { out.push(ch[i]) }
+    }
+    out.push(child_idx)
+    self.nodes[parent_idx].children = out
+}
+
+// Move explicitly declared overlays to the end of the root child list so they
+// paint above regular content and are hit-tested last.
+pub fn ui_reorder_overlays(ptr<ui_t> self) {
+    for int i = 0; i < self.overlay_node_ids.len(); i += 1 {
+        ui_move_child_last(self, 0, self.overlay_node_ids[i])
+    }
+    self.overlay_node_ids = []
 }
 
 fn ui_node(ptr<ui_t> self, int idx):ptr<node_t> {
@@ -1211,6 +1259,14 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
         if hover && inp.pressed {
             st.pressed_id = n.id_v
             r.pressed_v = true
+            if n.kind == node_kind_t.SLIDER && n.range_mode_v && inp.has_pointer && have_prev {
+                var pt_val = slider_value_from_pointer(n, prev, inp.pointer.x)
+                var dl = pt_val - n.slider_value_v
+                if dl < 0.0 { dl = 0.0 - dl }
+                var dh = pt_val - n.slider_high_v
+                if dh < 0.0 { dh = 0.0 - dh }
+                if dl <= dh { st.range_thumb_v = 0 } else { st.range_thumb_v = 1 }
+            }
             if n.kind == node_kind_t.RESIZE_HANDLE || n.kind == node_kind_t.FLOATING_TITLE {
                 if inp.has_pointer {
                     st.resize_active_id = idx
@@ -1304,10 +1360,31 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
         // Slider press/drag updates the value.
         if n.kind == node_kind_t.SLIDER && st.pressed_id == n.id_v && inp.down {
             var v = slider_value_from_pointer(n, prev, inp.pointer.x)
-            n.slider_value_v = v
-            if !(n.float_bound is null) {
-                var fp = n.float_bound as ptr<f32>
-                *fp = v
+            v = slider_snap_value(n, v)
+            if n.range_mode_v {
+                if st.range_thumb_v == 0 {
+                    if v > n.slider_high_v { v = n.slider_high_v }
+                    if v < n.slider_min_v { v = n.slider_min_v }
+                    n.slider_value_v = v
+                    if !(n.float_bound is null) {
+                        var fp = n.float_bound as ptr<f32>
+                        *fp = v
+                    }
+                } else {
+                    if v < n.slider_value_v { v = n.slider_value_v }
+                    if v > n.slider_max_v { v = n.slider_max_v }
+                    n.slider_high_v = v
+                    if !(n.float_bound_high is null) {
+                        var hp = n.float_bound_high as ptr<f32>
+                        *hp = v
+                    }
+                }
+            } else {
+                n.slider_value_v = v
+                if !(n.float_bound is null) {
+                    var fp = n.float_bound as ptr<f32>
+                    *fp = v
+                }
             }
             r.changed_v = true
         }
@@ -1491,18 +1568,38 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
         }
         if n.kind == node_kind_t.SLIDER {
             var delta = 0.0 as f32
+            var step_size = (n.slider_max_v - n.slider_min_v) * 0.05
+            if n.slider_step_v > 0.0 { step_size = n.slider_step_v }
             if inp.key_pressed(core.key_t.ARROW_LEFT) || inp.key_pressed(core.key_t.ARROW_DOWN) {
-                delta -= (n.slider_max_v - n.slider_min_v) * 0.05
+                delta -= step_size
             }
             if inp.key_pressed(core.key_t.ARROW_RIGHT) || inp.key_pressed(core.key_t.ARROW_UP) {
-                delta += (n.slider_max_v - n.slider_min_v) * 0.05
+                delta += step_size
             }
             if delta != 0.0 {
-                var nv = core.clamp_f32(n.slider_value_v + delta, n.slider_min_v, n.slider_max_v)
-                n.slider_value_v = nv
-                if !(n.float_bound is null) {
-                    var fp = n.float_bound as ptr<f32>
-                    *fp = nv
+                if n.range_mode_v {
+                    if st.range_thumb_v == 0 {
+                        var nlo = core.clamp_f32(n.slider_value_v + delta, n.slider_min_v, n.slider_high_v)
+                        n.slider_value_v = nlo
+                        if !(n.float_bound is null) {
+                            var fp = n.float_bound as ptr<f32>
+                            *fp = nlo
+                        }
+                    } else {
+                        var nhi = core.clamp_f32(n.slider_high_v + delta, n.slider_value_v, n.slider_max_v)
+                        n.slider_high_v = nhi
+                        if !(n.float_bound_high is null) {
+                            var hp = n.float_bound_high as ptr<f32>
+                            *hp = nhi
+                        }
+                    }
+                } else {
+                    var nv = core.clamp_f32(n.slider_value_v + delta, n.slider_min_v, n.slider_max_v)
+                    n.slider_value_v = nv
+                    if !(n.float_bound is null) {
+                        var fp = n.float_bound as ptr<f32>
+                        *fp = nv
+                    }
                 }
                 r.changed_v = true
             }
@@ -1619,6 +1716,12 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
                     n.input_value_v = val
                     changed = true
                 }
+                if enter && n.multiline_v {
+                    val = val + '\n'
+                    *sp = val
+                    n.input_value_v = val
+                    changed = true
+                }
                 if inp.key_pressed(core.key_t.BACKSPACE) {
                     var len = val.len()
                     if len > 0 {
@@ -1634,7 +1737,7 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
                     }
                 }
             }
-            if enter {
+            if enter && !n.multiline_v {
                 r.submitted_v = true
             }
             if inp.key_pressed(core.key_t.PASTE) || inp.shortcut_pressed(core.shortcut_t.ctrl(86)) {
@@ -1657,9 +1760,30 @@ fn slider_value_from_pointer(node_t n, core.rect_t prev, f32 px):f32 {
     return n.slider_min_v + (n.slider_max_v - n.slider_min_v) * t
 }
 
+fn slider_snap_value(node_t n, f32 value):f32 {
+    var v = core.clamp_f32(value, n.slider_min_v, n.slider_max_v)
+    if n.slider_step_v > 0.0 {
+        var idx = ((v - n.slider_min_v) / n.slider_step_v + 0.5) as int
+        var snapped = n.slider_min_v + (idx as f32) * n.slider_step_v
+        if snapped > n.slider_max_v { snapped = n.slider_max_v }
+        if snapped < n.slider_min_v { snapped = n.slider_min_v }
+        return snapped
+    }
+    return v
+}
+
 pub fn ui_finalize_all(ptr<ui_t> self) {
+    // Regular widgets first; floating overlay members afterwards so overlays
+    // take the pointer and hover priority regardless of declaration position.
     for int i = 1; i < self.nodes.len(); i += 1 {
-        ui_finalize_node(self, i)
+        if !self.nodes[i].overlay_member_v {
+            ui_finalize_node(self, i)
+        }
+    }
+    for int i = 1; i < self.nodes.len(); i += 1 {
+        if self.nodes[i].overlay_member_v {
+            ui_finalize_node(self, i)
+        }
     }
 }
 

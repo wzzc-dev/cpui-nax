@@ -671,7 +671,13 @@ pub fn image_t.scale_nearest(self, int new_w, int new_h):image_t {
     if new_w <= 0 || new_h <= 0 || !self.valid_v || self.width_v <= 0 || self.height_v <= 0 {
         return image_t.empty()
     }
+    // Preallocate and assign by index: Nax may overwrite the last element when
+    // an array populated by push() inside nested loops is returned in a struct.
     [u32] out = []
+    var count = new_w * new_h
+    for int i = 0; i < count; i += 1 {
+        out.push(0 as u32)
+    }
     var sx = self.width_v as f32 / new_w as f32
     var sy = self.height_v as f32 / new_h as f32
     for int y = 0; y < new_h; y += 1 {
@@ -682,7 +688,7 @@ pub fn image_t.scale_nearest(self, int new_w, int new_h):image_t {
             var src_x = (x as f32 * sx) as int
             if src_x >= self.width_v { src_x = self.width_v - 1 }
             if src_x < 0 { src_x = 0 }
-            out.push(self.pixels[src_y * self.width_v + src_x])
+            out[y * new_w + x] = self.pixels[src_y * self.width_v + src_x]
         }
     }
     return image_t{width_v: new_w, height_v: new_h, pixels: out, valid_v: true}
@@ -693,6 +699,10 @@ pub fn image_t.scale_bilinear(self, int new_w, int new_h):image_t {
         return image_t.empty()
     }
     [u32] out = []
+    var count = new_w * new_h
+    for int i = 0; i < count; i += 1 {
+        out.push(0 as u32)
+    }
     var sx = self.width_v as f32 / new_w as f32
     var sy = self.height_v as f32 / new_h as f32
     for int y = 0; y < new_h; y += 1 {
@@ -719,7 +729,7 @@ pub fn image_t.scale_bilinear(self, int new_w, int new_h):image_t {
             var g = image_lerp_channel(c00.g as int, c10.g as int, c01.g as int, c11.g as int, tx, ty)
             var b = image_lerp_channel(c00.b as int, c10.b as int, c01.b as int, c11.b as int, tx, ty)
             var a = image_lerp_channel(c00.a as int, c10.a as int, c01.a as int, c11.a as int, tx, ty)
-            out.push(color_t.rgba(r as u8, g as u8, b as u8, a as u8).pack())
+            out[y * new_w + x] = color_t.rgba(r as u8, g as u8, b as u8, a as u8).pack()
         }
     }
     return image_t{width_v: new_w, height_v: new_h, pixels: out, valid_v: true}
