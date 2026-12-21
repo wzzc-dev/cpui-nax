@@ -452,6 +452,17 @@ pub fn avatar_t.text_color(self, core.color_t color):avatar_t {
     return out
 }
 
+pub fn avatar_t.image(self, core.image_t bitmap):avatar_t {
+    var out = self
+    var u = av_ui(out)
+    u.nodes[out.idx].image_v = bitmap
+    u.nodes[out.idx].has_image_v = bitmap.valid_v
+    var tn = u.nodes[out.text_idx]
+    tn.hidden_v = true
+    u.nodes[out.text_idx] = tn
+    return out
+}
+
 pub fn avatar_t.response(self):response_t {
     var u = av_ui(self)
     return ui_node_response(u, self.idx)

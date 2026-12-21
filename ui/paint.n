@@ -7,13 +7,87 @@ import cpui.core as core
 // Paint pass: walks the laid-out node tree and draws every widget.
 // ---------------------------------------------------------------------------
 
-pub fn paint_tree(ptr<ui_t> ui, ptr<core.frame_t> frame) {
+pub fn paint_tree(ptr<ui_t> ui, ptr<core.frame_t> frame, app_t app) {
     var theme = ui.theme_val
     var root = ui.nodes[0]
     var base = core.style_t.column()
     for int i = 0; i < root.children.len(); i += 1 {
-        paint_node(ui, frame, root.children[i], theme, base)
+        paint_node(ui, frame, root.children[i], theme, base, app)
     }
+}
+
+fn frame_clip_logical(ptr<core.frame_t> frame):core.rect_t {
+    var c = frame.canvas_p as ptr<core.canvas_t>
+    var b = c.bounds_clip()
+    var s = frame.scale_v
+    if s <= 0.0 { return core.rect_t.new(0.0, 0.0, 0.0, 0.0) }
+    return core.rect_t.new(b.x / s, b.y / s, b.w / s, b.h / s)
+}
+
+fn frame_rect_visible(ptr<core.frame_t> frame, core.rect_t r):bool {
+    if r.w <= 0.0 || r.h <= 0.0 { return false }
+    var b = frame_clip_logical(frame)
+    if b.w <= 0.0 || b.h <= 0.0 { return false }
+    return b.x < r.right() && r.x < b.right() && b.y < r.bottom() && r.y < b.bottom()
+}
+
+fn paint_image_node(ptr<core.frame_t> frame, core.theme_t theme, node_t n) {
+    if !n.has_image_v || !n.image_v.valid_v { return }
+    var base = n.content
+    if base.w <= 0.0 || base.h <= 0.0 { base = n.rect }
+    var img = n.image_v
+    var iw = img.width_v as f32
+    var ih = img.height_v as f32
+    var dst = base
+    var fit = n.image_fit_v
+    if fit == 1 || fit == 2 {
+        var sx = base.w / iw
+        var sy = base.h / ih
+        var sc = sx
+        if fit == 1 {
+            if sy < sx { sc = sy }
+        } else {
+            if sy > sx { sc = sy }
+        }
+        var dw = iw * sc
+        var dh = ih * sc
+        dst = core.rect_t.new(base.x + (base.w - dw) * 0.5, base.y + (base.h - dh) * 0.5, dw, dh)
+    }
+    var radius = n.style.radius.tl
+    var rounded = radius > 0.0
+    frame.push_clip(base)
+    frame.draw_image(img, dst, n.image_bilinear_v, radius, rounded, n.image_opacity_v)
+    frame.pop_clip()
+}
+
+fn paint_canvas_node(ptr<ui_t> ui, ptr<core.frame_t> frame, core.theme_t theme, node_t n) {
+    if !frame_rect_visible(frame, n.rect) { return }
+    var area = n.content
+    if area.w <= 0.0 || area.h <= 0.0 { area = n.rect }
+    frame.push_clip(n.rect)
+    var cb = n.canvas_paint_cb
+    if !(cb is null) {
+        var cbf = cb as painter_cb_t
+        var painter = painter_t.new(frame, n.resp_v, area, theme)
+        if n.canvas_ime_v && n.resp_v.focused_v && !(ui.inp is null) && !(ui.state_p is null) {
+            var inp = ui.inp as ptr<core.input_t>
+            painter.ime_enabled_v = true
+            painter.ime_preedit_v = inp.preedit
+            painter.ime_cursor_v = inp.preedit_cursor
+            painter.ime_state_p = ui.state_p as ptr<context_state_t>
+        }
+        cbf(&painter)
+    }
+    frame.pop_clip()
+    paint_focus_ring_rounded(frame, n.rect, theme, n.resp_v.focus_ring_v, n.style.radius.tl)
+}
+
+fn paint_custom_node(ptr<core.frame_t> frame, core.theme_t theme, node_t n, app_t app) {
+    if !frame_rect_visible(frame, n.rect) { return }
+    frame.push_clip(n.rect)
+    app.paint(n.custom_tag_v as u32, frame, n.rect)
+    frame.pop_clip()
+    paint_focus_ring_rounded(frame, n.rect, theme, n.resp_v.focus_ring_v, n.style.radius.tl)
 }
 
 fn inherit_text(core.style_t base, core.style_t own):core.style_t {
@@ -140,6 +214,13 @@ fn paint_focus_ring(ptr<core.frame_t> frame, core.rect_t rect, core.theme_t them
     }
 }
 
+fn paint_focus_ring_rounded(ptr<core.frame_t> frame, core.rect_t rect, core.theme_t theme, bool on, f32 radius) {
+    if on {
+        var r = rect.offset(-2.0, -2.0)
+        frame.stroke_rounded(core.rect_t.new(r.x, r.y, r.w + 4.0, r.h + 4.0), radius + 2.0, 2.0, theme.ring)
+    }
+}
+
 fn paint_text_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t theme, core.style_t inherit, core.style_t own, node_t n) {
     var font = eff_font(n, inherit, theme)
     var color = paint_opacity(n, eff_color(n, inherit, theme))
@@ -154,14 +235,31 @@ fn paint_text_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t 
             frame.rect(n.rect, paint_opacity(n, n.style.bg_v))
         }
     }
-    draw_text_in(frame, n.content, font, n.text, color, align, trunc, true)
-    if n.underline_v || n.link_v {
-        var uy = n.content.y + n.content.h - 1.5
-        frame.rect(core.rect_t.new(n.content.x, uy, n.content.w, 1.2), color)
-    }
-    if n.line_through_v {
-        var ly = n.content.y + n.content.h * 0.5
-        frame.rect(core.rect_t.new(n.content.x, ly, n.content.w, 1.2), color)
+    var lines = ui_text_lines_for(font, n, n.content.w)
+    var line_h = n.line_height_v
+    if line_h <= 0.0 { line_h = core.font_line_height(font) }
+    for int i = 0; i < lines.len(); i += 1 {
+        var shown = lines[i]
+        if trunc && n.content.w > 0.0 {
+            shown = core.text_fit(font, shown, n.content.w)
+        }
+        var linebox = core.rect_t.new(n.content.x, n.content.y + i as f32 * line_h, n.content.w, line_h)
+        draw_text_in(frame, linebox, font, shown, color, align, false, true)
+        var tw = core.text_measure_width(font, shown)
+        var lx = linebox.x
+        if align == core.text_align_t.CENTER {
+            lx = linebox.x + (linebox.w - tw) * 0.5
+        } else if align == core.text_align_t.END {
+            lx = linebox.right() - tw
+        }
+        if n.underline_v || n.link_v {
+            var uy = linebox.y + line_h - 1.5
+            frame.rect(core.rect_t.new(lx, uy, tw, 1.2), color)
+        }
+        if n.line_through_v {
+            var ly = linebox.y + line_h * 0.5
+            frame.rect(core.rect_t.new(lx, ly, tw, 1.2), color)
+        }
     }
     if n.icon_name != '' {
         var isz = n.content.h
@@ -1189,7 +1287,7 @@ fn paint_color_preset_node(ptr<core.frame_t> frame, core.theme_t theme, node_t n
     paint_focus_ring(frame, r, theme, n.resp_v.focus_ring_v)
 }
 
-fn paint_floating_title_node(ptr<ui_t> ui, ptr<core.frame_t> frame, core.theme_t theme, core.style_t inherit, node_t n) {
+fn paint_floating_title_node(ptr<ui_t> ui, ptr<core.frame_t> frame, core.theme_t theme, core.style_t inherit, node_t n, app_t app) {
     paint_box_layers(frame, n.rect, n.style, theme, n)
     var font = eff_font(n, inherit, theme)
     font.weight_v = core.font_weight_t.MEDIUM
@@ -1202,11 +1300,11 @@ fn paint_floating_title_node(ptr<ui_t> ui, ptr<core.frame_t> frame, core.theme_t
     draw_text_in(frame, tr, font, n.text, col, core.text_align_t.START, true, true)
     paint_focus_ring(frame, n.rect, theme, n.resp_v.focus_ring_v)
     for int i = 0; i < n.children.len(); i += 1 {
-        paint_node(ui, frame, n.children[i], theme, inherit)
+        paint_node(ui, frame, n.children[i], theme, inherit, app)
     }
 }
 
-pub fn paint_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t theme, core.style_t inherit) {
+pub fn paint_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t theme, core.style_t inherit, app_t app) {
     var n = ui.nodes[idx]
     if n.hidden_v { return }
     var own = n.style
@@ -1274,15 +1372,25 @@ pub fn paint_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t t
     } else if n.kind == node_kind_t.COLOR_PRESET {
         paint_color_preset_node(frame, theme, n)
     } else if n.kind == node_kind_t.FLOATING_TITLE {
-        paint_floating_title_node(ui, frame, theme, next_inherit, n)
+        paint_floating_title_node(ui, frame, theme, next_inherit, n, app)
+    } else if n.kind == node_kind_t.IMAGE {
+        paint_box_layers(frame, n.rect, own, theme, n)
+        paint_image_node(frame, theme, n)
+    } else if n.kind == node_kind_t.CANVAS {
+        paint_canvas_node(ui, frame, theme, n)
+    } else if n.kind == node_kind_t.CUSTOM {
+        paint_custom_node(frame, theme, n, app)
     } else if n.kind == node_kind_t.BOX || n.kind == node_kind_t.SPACER || n.kind == node_kind_t.ROOT || n.kind == node_kind_t.REORDER_ROW {
         paint_box_layers(frame, n.rect, own, theme, n)
+        if n.has_image_v {
+            paint_image_node(frame, theme, n)
+        }
         var clip = own.overflow_hidden_v || own.dir == core.direction_t.SCROLL || own.dir == core.direction_t.SCROLL_ROW || own.dir == core.direction_t.SCROLL_BOTH
         if clip {
             frame.push_clip(n.rect)
         }
         for int i = 0; i < n.children.len(); i += 1 {
-            paint_node(ui, frame, n.children[i], theme, next_inherit)
+            paint_node(ui, frame, n.children[i], theme, next_inherit, app)
         }
         if clip {
             frame.pop_clip()
@@ -1290,8 +1398,11 @@ pub fn paint_node(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t t
         paint_scrollbar(ui, frame, n, theme)
     } else {
         paint_box_layers(frame, n.rect, own, theme, n)
+        if n.has_image_v {
+            paint_image_node(frame, theme, n)
+        }
         for int i = 0; i < n.children.len(); i += 1 {
-            paint_node(ui, frame, n.children[i], theme, next_inherit)
+            paint_node(ui, frame, n.children[i], theme, next_inherit, app)
         }
     }
 }

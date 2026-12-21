@@ -61,6 +61,7 @@ pub type waker_fn_t = fn():void
 pub type waker_t = struct {
     waker_fn_t? callback = null
     bool pending_v = false
+    ptr<bool>? wake_flag = null
 }
 
 pub fn waker_t.new(fn():void wake):waker_t {
@@ -73,6 +74,10 @@ pub fn waker_t.headless():waker_t {
 
 pub fn waker_t.wake(*self) {
     self.pending_v = true
+    if !(self.wake_flag is null) {
+        var fp = self.wake_flag as ptr<bool>
+        *fp = true
+    }
     if self.callback is null {
         return
     }
