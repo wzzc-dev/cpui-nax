@@ -371,14 +371,40 @@ fn paint_text_input(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t
         col = theme.muted_foreground
     }
     if n.disabled_v { col = paint_opacity(n, col) }
-    var pad = core.rect_t.new(inner.x, n.content.y, inner.w, n.content.h)
-    draw_text_in(frame, pad, font, shown, col, core.text_align_t.START, true, true)
-    if focused {
-        var tw = core.text_measure_width(font, n.input_value_v)
-        var cx = inner.x + tw + 1.0
-        if cx > inner.right() { cx = inner.right() }
-        frame.rect(core.rect_t.new(cx, n.content.y + n.content.h * 0.18, 1.5, n.content.h * 0.64), theme.accent)
-        paint_focus_ring(frame, n.rect, theme, n.resp_v.focus_ring_v)
+    if n.multiline_v {
+        var tr = core.rect_t.new(n.rect.x + 10.0, n.rect.y + 8.0, n.rect.w - 20.0, n.rect.h - 16.0)
+        var lh = core.font_line_height(font)
+        var lines = shown.split('\n')
+        var y = tr.y
+        for int li = 0; li < lines.len(); li += 1 {
+            if y + lh > tr.bottom() { break }
+            draw_text_in(frame, core.rect_t.new(tr.x, y, tr.w, lh), font, lines[li], col, core.text_align_t.START, true, false)
+            y += lh
+        }
+        if focused {
+            var caret_x = tr.x
+            var caret_y = tr.y
+            if n.input_value_v != '' {
+                var vlines = n.input_value_v.split('\n')
+                var last = vlines[vlines.len() - 1]
+                caret_x = tr.x + core.text_measure_width(font, last) + 1.0
+                caret_y = tr.y + ((vlines.len() - 1) as f32) * lh
+                if caret_y + lh > tr.bottom() { caret_y = tr.bottom() - lh }
+            }
+            if caret_x > tr.right() { caret_x = tr.right() }
+            frame.rect(core.rect_t.new(caret_x, caret_y + lh * 0.18, 1.5, lh * 0.64), theme.accent)
+            paint_focus_ring(frame, n.rect, theme, n.resp_v.focus_ring_v)
+        }
+    } else {
+        var pad = core.rect_t.new(inner.x, n.content.y, inner.w, n.content.h)
+        draw_text_in(frame, pad, font, shown, col, core.text_align_t.START, true, true)
+        if focused {
+            var tw = core.text_measure_width(font, n.input_value_v)
+            var cx = inner.x + tw + 1.0
+            if cx > inner.right() { cx = inner.right() }
+            frame.rect(core.rect_t.new(cx, n.content.y + n.content.h * 0.18, 1.5, n.content.h * 0.64), theme.accent)
+            paint_focus_ring(frame, n.rect, theme, n.resp_v.focus_ring_v)
+        }
     }
 }
 
@@ -435,15 +461,35 @@ fn paint_slider(ptr<ui_t> ui, ptr<core.frame_t> frame, int idx, core.theme_t the
     var track = core.rect_t.new(inner.x, n.rect.y + (n.rect.h - 4.0) * 0.5, inner.w, 4.0)
     frame.rounded(track, 2.0, theme.muted)
     var range = n.slider_max_v - n.slider_min_v
-    var t = 0.0 as f32
-    if range > 0.0 { t = core.clamp_f32((n.slider_value_v - n.slider_min_v) / range, 0.0, 1.0) }
-    var fill_w = inner.w * t
-    if fill_w > 0.0 {
-        frame.rounded(core.rect_t.new(track.x, track.y, fill_w, 4.0), 2.0, theme.accent)
+    if n.range_mode_v {
+        var lo_t = 0.0 as f32
+        var hi_t = 0.0 as f32
+        if range > 0.0 {
+            lo_t = core.clamp_f32((n.slider_value_v - n.slider_min_v) / range, 0.0, 1.0)
+            hi_t = core.clamp_f32((n.slider_high_v - n.slider_min_v) / range, 0.0, 1.0)
+        }
+        var low_x = inner.x + inner.w * lo_t
+        var high_x = inner.x + inner.w * hi_t
+        var span_w = high_x - low_x
+        if span_w > 0.0 {
+            frame.rounded(core.rect_t.new(track.x + (low_x - inner.x), track.y, span_w, 4.0), 2.0, theme.accent)
+        }
+        var cy = n.rect.y + n.rect.h * 0.5
+        frame.circle(low_x, cy, 7.0, 0.0, theme.background)
+        frame.circle(low_x, cy, 7.0, 2.0, theme.accent)
+        frame.circle(high_x, cy, 7.0, 0.0, theme.background)
+        frame.circle(high_x, cy, 7.0, 2.0, theme.accent)
+    } else {
+        var t = 0.0 as f32
+        if range > 0.0 { t = core.clamp_f32((n.slider_value_v - n.slider_min_v) / range, 0.0, 1.0) }
+        var fill_w = inner.w * t
+        if fill_w > 0.0 {
+            frame.rounded(core.rect_t.new(track.x, track.y, fill_w, 4.0), 2.0, theme.accent)
+        }
+        var thumb_x = inner.x + fill_w
+        frame.circle(thumb_x, n.rect.y + n.rect.h * 0.5, 7.0, 0.0, theme.background)
+        frame.circle(thumb_x, n.rect.y + n.rect.h * 0.5, 7.0, 2.0, theme.accent)
     }
-    var thumb_x = inner.x + fill_w
-    frame.circle(thumb_x, n.rect.y + n.rect.h * 0.5, 7.0, 0.0, theme.background)
-    frame.circle(thumb_x, n.rect.y + n.rect.h * 0.5, 7.0, 2.0, theme.accent)
     paint_focus_ring(frame, n.rect, theme, n.resp_v.focus_ring_v)
 }
 

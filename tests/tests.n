@@ -1,0 +1,1134 @@
+mod tests
+
+import testing
+import cpui.core as core
+import cpui.ui as ui
+import cpui.i18n as l10n
+import cpui.platform as platform
+
+// ---------------------------------------------------------------------------
+// Embedded Nax test suite for cpui-nax.
+//
+// Covers layout, style, themes, components/interactions, text/i18n, the CPU
+// rendering pipeline and dirty-region repaint, plus platform/window APIs.
+// Run with scripts/test.sh (wraps `nax test tests/tests.n`).
+// ---------------------------------------------------------------------------
+
+fn near(f32 a, f32 b):bool {
+    var d = a - b
+    if d < 0.0 { d = 0.0 - d }
+    return d <= 0.02
+}
+
+fn find_node_rect(ptr<ui.context_t> ctx, ui.node_kind_t kind, string text):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == kind && n.text == text {
+            return n.rect
+        }
+    }
+    return core.rect_t.new(0.0, 0.0, 0.0, 0.0)
+}
+
+fn find_kind_rect(ptr<ui.context_t> ctx, ui.node_kind_t kind):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == kind {
+            return n.rect
+        }
+    }
+    return core.rect_t.new(0.0, 0.0, 0.0, 0.0)
+}
+
+fn find_kind_rect_nth(ptr<ui.context_t> ctx, ui.node_kind_t kind, int nth):core.rect_t {
+    var seen = 0
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == kind {
+            if seen == nth {
+                return n.rect
+            }
+            seen += 1
+        }
+    }
+    return core.rect_t.new(0.0, 0.0, 0.0, 0.0)
+}
+
+fn count_kind(ptr<ui.context_t> ctx, ui.node_kind_t kind):int {
+    var count = 0
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        if ctx.last_nodes[i].kind == kind { count += 1 }
+    }
+    return count
+}
+
+fn has_text_node(ptr<ui.context_t> ctx, string text):bool {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        if ctx.last_nodes[i].kind == ui.node_kind_t.TEXT && ctx.last_nodes[i].text == text {
+            return true
+        }
+    }
+    return false
+}
+
+fn count_overlay_nodes(ptr<ui.context_t> ctx):int {
+    var count = 0
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        if ctx.last_nodes[i].overlay_float_v { count += 1 }
+    }
+    return count
+}
+
+fn find_overlay_rect(ptr<ui.context_t> ctx, string label):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.overlay_float_v && n.label == label {
+            return n.rect
+        }
+    }
+    return core.rect_t.new(0.0, 0.0, 0.0, 0.0)
+}
+
+fn rect_center(core.rect_t r):core.point_t {
+    return core.point_t.new(r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+fn click_point(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.app_t app, core.point_t p) {
+    ctx.input.has_pointer = true
+    ctx.input.pointer = p
+    ctx.input.pressed = true
+    ctx.input.down = true
+    ctx.input.released = false
+    ctx.frame(target, app)
+    ctx.input.pressed = false
+    ctx.input.down = false
+    ctx.input.released = true
+    ctx.frame(target, app)
+    ctx.input.released = false
+}
+
+fn click_node(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.app_t app, ui.node_kind_t kind, string text) {
+    var r = find_node_rect(ctx, kind, text)
+    click_point(ctx, target, app, rect_center(r))
+}
+
+// --- Test apps --------------------------------------------------------------
+
+type layout_app_t:ui.app_t = struct {
+    int frames = 0
+}
+
+fn layout_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    self.frames += 1
+    ui_p.column().w_fill().p(20.0).gap(10.0).children(fn(ptr<ui.ui_t> b) {
+        b.row().w_fill().gap(12.0).children(fn(ptr<ui.ui_t> r) {
+            r.button('A').w(90.0).h(32.0)
+            r.button('B').w(110.0).h(32.0)
+        })
+        b.button('C').w(70.0).h(28.0)
+        b.row().w_fill().justify_between().children(fn(ptr<ui.ui_t> r2) {
+            r2.button('Left').w(60.0).h(30.0)
+            r2.button('Right').w(60.0).h(30.0)
+        })
+    })
+}
+
+fn layout_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn layout_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn layout_app_t.update(&self, ptr<ui.app_control_t> app) {
+}
+
+type grid_app_t:ui.app_t = struct {
+}
+
+fn grid_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    ui_p.grid_cols(3).w_fill().gap(8.0).children(fn(ptr<ui.ui_t> b) {
+        b.button('G1').w_fill().h(26.0)
+        b.button('G2').w_fill().h(26.0)
+        b.button('G3').w_fill().h(26.0)
+    })
+}
+
+fn grid_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn grid_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn grid_app_t.update(&self, ptr<ui.app_control_t> app) {
+}
+
+type overlay_app_t:ui.app_t = struct {
+}
+
+fn overlay_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    ui_p.column().w_fill().p(10.0).children(fn(ptr<ui.ui_t> b) {
+        var help = b.button('Help').response()
+        var at_bg = core.color_t.rgb(255, 64, 32)
+        b.overlay(ui.placement_t.at(280.0, 200.0)).w(50.0).h(20.0).aria_label('at').bg(at_bg)
+        b.overlay(ui.placement_t.center()).w(60.0).h(20.0).aria_label('center')
+        b.overlay(ui.placement_t.edge(ui.side_t.BOTTOM)).w(40.0).h(12.0).aria_label('edge')
+        b.overlay(ui.placement_t.fill()).aria_label('fill')
+        b.overlay_for(help, ui.placement_t.below(help.rect())).w(70.0).h(20.0).aria_label('below')
+        b.overlay_for(help, ui.placement_t.anchored(help.rect(), ui.side_t.RIGHT, core.align_t.CENTER)).w(50.0).h(20.0).aria_label('anchored')
+    })
+}
+
+fn overlay_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn overlay_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn overlay_app_t.update(&self, ptr<ui.app_control_t> app) {
+}
+
+type components_app_t:ui.app_t = struct {
+    int button_clicks = 0
+    bool checked = false
+    bool switched = false
+    string text = ''
+    int submits = 0
+    string notes = ''
+    f32 slider = 50.0
+    int slider_changes = 0
+    f32 range_low = 20.0
+    f32 range_high = 80.0
+    int range_changes = 0
+    string select_val = 'a'
+    int select_changes = 0
+    string segment = 'light'
+    int seg_changes = 0
+    string tab = 'General'
+    int tab_changes = 0
+}
+
+fn components_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    ui_p.set_title('Test Components')
+    ui_p.column().w_fill().p(16.0).gap(8.0).children(fn(ptr<ui.ui_t> b) {
+        var btn = b.button('Action').primary()
+        if btn.clicked() { self.button_clicks += 1 }
+        var cb = b.checkbox(&self.checked, 'Accept terms')
+        var sw = b.switch(&self.switched).label('Enabled')
+        var ti = b.text_input(&self.text).placeholder('Name')
+        if ti.submitted() { self.submits += 1 }
+        var ta = b.textarea(&self.notes).placeholder('Notes')
+        var sl = b.slider(&self.slider, 0.0, 100.0).label('Amount').w(200.0)
+        if sl.changed() { self.slider_changes += 1 }
+        var rs = b.range_slider(&self.range_low, &self.range_high, 0.0, 100.0).step(5.0).w(200.0)
+        if rs.changed() { self.range_changes += 1 }
+        var prog = b.progress(40.0).max(100.0).label('Progress')
+        var sel = b.select_menu(&self.select_val, [ui.option_t.new('a', 'Alpha'), ui.option_t.new('b', 'Beta')])
+        if sel.changed() { self.select_changes += 1 }
+        var seg = b.segmented(&self.segment)
+        var seg_changed = seg.children(fn(ptr<ui.ui_t> s) {
+            s.segment_item('light', 'Light')
+            s.segment_item('dark', 'Dark')
+        })
+        if seg_changed { self.seg_changes += 1 }
+        var tb = b.tabs(&self.tab, ['General', 'Advanced'])
+        if tb.changed() { self.tab_changes += 1 }
+        var bd = b.badge('New').primary()
+        var al = b.alert('Heads up').title('Notice').primary()
+        b.separator()
+        b.spinner().size(18.0).label('Loading')
+    })
+}
+
+fn components_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn components_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn components_app_t.update(&self, ptr<ui.app_control_t> app) {
+}
+
+type window_app_t:ui.app_t = struct {
+    int command = 0
+    bool allow_close = true
+    int close_calls = 0
+}
+
+fn window_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    ui_p.column().w_fill().p(8.0).children(fn(ptr<ui.ui_t> b) {
+        b.text('Window test').muted()
+    })
+    if self.command == 1 {
+        ui_p.request_close()
+    } else if self.command == 2 {
+        ui_p.hide_window()
+    } else if self.command == 3 {
+        ui_p.set_window_position(100.0, 60.0)
+        ui_p.set_window_size(600.0, 460.0)
+        ui_p.minimize_window()
+        ui_p.set_window_maximized(true)
+    } else if self.command == 4 {
+        ui_p.close_window()
+    } else if self.command == 5 {
+        ui_p.open_window(ui.window_t.named('extra'), ui.options_t.new('Extra').size(300.0, 200.0))
+    }
+}
+
+fn window_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn window_app_t.close_requested(&self, ui.window_t window):bool {
+    self.close_calls += 1
+    return self.allow_close
+}
+
+fn window_app_t.update(&self, ptr<ui.app_control_t> app) {
+}
+
+type canvas_app_t:ui.app_t = struct {
+    int version = 0
+    int custom_paints = 0
+}
+
+fn canvas_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    ui_p.column().w_fill().p(8.0).gap(8.0).children(fn(ptr<ui.ui_t> b) {
+        var c = b.canvas(80.0, 40.0)
+        c.paint(fn(ptr<ui.painter_t> p) {
+            p.rounded(core.rect_t.new(0.0, 0.0, 80.0, 40.0), 6.0, core.color_t.hex(0x2563eb))
+            if self.version > 0 {
+                p.rect(core.rect_t.new(10.0, 10.0, 20.0, 20.0), core.color_t.hex(0xffffff))
+            }
+        })
+        b.custom_area(7, 60.0, 30.0).opaque()
+    })
+}
+
+fn canvas_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+    if tag == 7 {
+        self.custom_paints += 1
+        frame.rect(rect, core.color_t.hex(0x16a34a))
+    }
+}
+
+fn canvas_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn canvas_app_t.update(&self, ptr<ui.app_control_t> app) {
+}
+
+// ---------------------------------------------------------------------------
+// Layout
+// ---------------------------------------------------------------------------
+
+test 'layout computes padding gap fixed sizes row justify and grid columns' {
+    var ctx = ui.context_t.new(core.theme_t.light())
+    var app = new layout_app_t()
+    ui.app_t app_h = app
+    var target = ui.offscreen_t.new(300.0, 200.0, 1.0)
+    var out = ctx.frame(&target, app_h)
+    testing.assert(out.drawn())
+
+    var root = ctx.last_nodes[0].rect
+    testing.assert(near(root.x, 0.0) && near(root.y, 0.0) && near(root.w, 300.0) && near(root.h, 200.0))
+
+    // The column container hugs its content height and fills width.
+    var col = ctx.last_nodes[1]
+    testing.assert(col.kind == ui.node_kind_t.BOX)
+    testing.assert(near(col.rect.x, 0.0) && near(col.rect.y, 0.0) && near(col.rect.w, 300.0))
+    testing.assert(near(col.rect.h, 150.0))
+    testing.assert(near(col.style.padding_v.left, 20.0) && near(col.style.gap_y_v, 10.0))
+
+    var ra = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'A')
+    var rb = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'B')
+    var rc = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'C')
+    var rl = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Left')
+    var rr = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Right')
+    testing.assert(near(ra.x, 20.0) && near(ra.y, 20.0) && near(ra.w, 90.0) && near(ra.h, 32.0))
+    testing.assert(near(rb.x, 122.0) && near(rb.y, 20.0) && near(rb.w, 110.0) && near(rb.h, 32.0))
+    testing.assert(near(rb.x - ra.right(), 12.0))
+    testing.assert(near(rc.x, 20.0) && near(rc.y, 62.0) && near(rc.w, 70.0) && near(rc.h, 28.0))
+    testing.assert(near(rl.x, 20.0) && near(rl.y, 100.0) && near(rl.w, 60.0) && near(rl.h, 30.0))
+    testing.assert(near(rr.x, 220.0) && near(rr.y, 100.0) && near(rr.w, 60.0) && near(rr.h, 30.0))
+    testing.assert(near(rr.right(), 280.0))
+
+    // Grid columns share equal widths and leave the requested gap.
+    var gctx = ui.context_t.new(core.theme_t.light())
+    var gapp = new grid_app_t()
+    ui.app_t gapp_h = gapp
+    var gtarget = ui.offscreen_t.new(300.0, 120.0, 1.0)
+    var gout = gctx.frame(&gtarget, gapp_h)
+    testing.assert(gout.drawn())
+    var g1 = find_node_rect(&gctx, ui.node_kind_t.BUTTON, 'G1')
+    var g2 = find_node_rect(&gctx, ui.node_kind_t.BUTTON, 'G2')
+    var g3 = find_node_rect(&gctx, ui.node_kind_t.BUTTON, 'G3')
+    testing.assert(near(g1.x, 0.0) && near(g1.w, 94.67) && near(g1.h, 26.0))
+    testing.assert(near(g2.x, 102.67) && near(g2.w, g1.w))
+    testing.assert(near(g3.x, 205.33) && near(g3.w, g1.w))
+    testing.assert(near(g3.right(), 300.0))
+    testing.assert(near(g2.x - g1.right(), 8.0) && near(g3.x - g2.right(), 8.0))
+}
+
+// ---------------------------------------------------------------------------
+// Style
+// ---------------------------------------------------------------------------
+
+test 'style builders carry sizing spacing paint and text inheritance fields' {
+    var edge = core.color_t.hex(0x112233)
+    var s = core.style_t.row().w(120.0).h(32.0).p(8.0).gap(6.0).rounded(10.0).border(1.5, edge).opacity(0.75).bg(core.color_t.rgb(10, 20, 30)).shadow(4.0, 2.0, core.color_t.rgba(0, 0, 0, 32)).text_color(edge).text_size(16.0)
+    testing.assert(s.dir == core.direction_t.ROW)
+    testing.assert(s.sizing_w.kind == 1 && near(s.sizing_w.value, 120.0))
+    testing.assert(s.sizing_h.kind == 1 && near(s.sizing_h.value, 32.0))
+    testing.assert(near(s.padding_v.left, 8.0) && near(s.padding_v.top, 8.0))
+    testing.assert(near(s.gap_x_v, 6.0) && near(s.gap_y_v, 6.0))
+    testing.assert(s.radius.uniform() && near(s.radius.tl, 10.0))
+    testing.assert(s.has_border && near(s.border_w, 1.5) && s.border_color.pack() == edge.pack())
+    testing.assert(s.has_bg && s.bg_v.r == 10 && s.bg_v.g == 20 && s.bg_v.b == 30)
+    testing.assert(s.has_text_color && near(s.text_size_v, 16.0) && s.text_color_v.pack() == edge.pack())
+    testing.assert(near(s.opacity_v, 0.75))
+    testing.assert(s.shadows.len() == 1 && near(s.shadows[0].blur, 4.0) && near(s.shadows[0].offset_y, 2.0))
+
+    var fill = core.style_t.column().fill().p(6.0).gap(6.0)
+    testing.assert(fill.sizing_w.kind == 2 && fill.sizing_h.kind == 2)
+    testing.assert(fill.dir == core.direction_t.COLUMN)
+    var kept = s.when(false, fn(core.style_t q):core.style_t {
+        return q.opacity(0.1)
+    })
+    testing.assert(near(kept.opacity_v, 0.75))
+    var changed = s.when(true, fn(core.style_t q):core.style_t {
+        return q.opacity(0.4)
+    })
+    testing.assert(near(changed.opacity_v, 0.4))
+}
+
+// ---------------------------------------------------------------------------
+// Themes
+// ---------------------------------------------------------------------------
+
+test 'themes expose light dark accents font radius density scale and context resolution' {
+    var light = core.theme_t.light()
+    var dark = core.theme_t.dark()
+    testing.assert(!light.is_dark() && dark.is_dark())
+    testing.assert(light.background.pack() != dark.background.pack())
+    testing.assert(light.foreground.pack() != dark.foreground.pack())
+
+    var accent = core.color_t.hex(0x16a34a)
+    var accented = light.with_accent(accent)
+    testing.assert(accented.accent.pack() == accent.pack())
+    testing.assert(accented.accent_hover.pack() != accent.pack())
+
+    var bigger = light.with_font_size(16.0)
+    testing.assert(near(bigger.font_size, 16.0) && near(bigger.control_height, 36.0))
+    var rounder = light.with_radius(12.0)
+    testing.assert(near(rounder.radius, 12.0) && near(rounder.radius_sm, 8.0) && near(rounder.radius_lg, 20.0))
+    var compact = light.compact()
+    testing.assert(near(compact.spacing, 6.0) && near(compact.control_height, 28.0) && near(compact.row_height, 24.0))
+    var scaled = light.with_text_scale(1.25)
+    testing.assert(near(scaled.text_scale, 1.25) && near(scaled.font_size, 17.5))
+
+    var ctx = ui.context_t.new(light)
+    var app = new layout_app_t()
+    ui.app_t app_h = app
+    var target = ui.offscreen_t.new(160.0, 100.0, 1.0)
+    ctx.set_themes(light.with_accent(accent), dark.with_accent(accent))
+    ctx.set_appearance(core.appearance_t.LIGHT)
+    var out = ctx.frame(&target, app_h)
+    testing.assert(out.drawn())
+    testing.assert(ctx.theme().background.pack() == light.background.pack())
+    testing.assert(ctx.theme().accent.pack() == accent.pack())
+
+    ctx.set_appearance(core.appearance_t.DARK)
+    out = ctx.frame(&target, app_h)
+    testing.assert(ctx.theme().background.pack() == dark.background.pack())
+    testing.assert(out.damaged() > 0.0)
+
+    ctx.set_appearance(core.appearance_t.SYSTEM)
+    ctx.set_system_dark(true)
+    out = ctx.frame(&target, app_h)
+    testing.assert(ctx.theme().background.pack() == dark.background.pack())
+    ctx.set_system_dark(false)
+    out = ctx.frame(&target, app_h)
+    testing.assert(ctx.theme().background.pack() == light.background.pack())
+
+    ctx.set_text_scale(core.text_scale_t.fixed(1.25))
+    out = ctx.frame(&target, app_h)
+    testing.assert(near(ctx.theme().text_scale, 1.25) && near(ctx.theme().font_size, 17.5))
+    ctx.set_text_scale(core.text_scale_t.system())
+    ctx.set_system_text_scale(1.5)
+    out = ctx.frame(&target, app_h)
+    testing.assert(near(ctx.theme().text_scale, 1.5) && near(ctx.theme().font_size, 21.0))
+
+    ctx.set_zoom(2.0)
+    out = ctx.frame(&target, app_h)
+    testing.assert(near(ctx.zoom(), 2.0))
+    testing.assert(near(ctx.last_nodes[0].rect.w, 80.0) && near(ctx.last_nodes[0].rect.h, 50.0))
+    testing.assert(near(target.canvas.width_v as f32, 160.0))
+    ctx.set_zoom(10.0)
+    testing.assert(near(ctx.zoom(), 3.0))
+    ctx.set_zoom(0.1)
+    testing.assert(near(ctx.zoom(), 0.5))
+}
+
+// ---------------------------------------------------------------------------
+// Components and interactions
+// ---------------------------------------------------------------------------
+
+test 'components render nodes and handle clicks typing slider opening and selection' {
+    var ctx = ui.context_t.new(core.theme_t.light())
+    var app = new components_app_t()
+    ui.app_t app_h = app
+    var target = ui.offscreen_t.new(360.0, 520.0, 1.0)
+    var out = ctx.frame(&target, app_h)
+    testing.assert(out.drawn())
+    testing.assert(out.has_title() && out.title() == 'Test Components')
+
+    testing.assert(count_kind(&ctx, ui.node_kind_t.BUTTON) == 1)
+    testing.assert(count_kind(&ctx, ui.node_kind_t.CHECKBOX) == 1)
+    testing.assert(count_kind(&ctx, ui.node_kind_t.SWITCH) == 1)
+    testing.assert(count_kind(&ctx, ui.node_kind_t.TEXT_INPUT) == 2)
+    testing.assert(count_kind(&ctx, ui.node_kind_t.SLIDER) == 2)
+    testing.assert(count_kind(&ctx, ui.node_kind_t.PROGRESS) == 1)
+    testing.assert(count_kind(&ctx, ui.node_kind_t.SELECT) == 1)
+    testing.assert(count_kind(&ctx, ui.node_kind_t.SEGMENT) == 2)
+    testing.assert(count_kind(&ctx, ui.node_kind_t.TAB) == 2)
+    testing.assert(count_kind(&ctx, ui.node_kind_t.SPINNER) == 1)
+    testing.assert(count_kind(&ctx, ui.node_kind_t.SEPARATOR) == 1)
+    testing.assert(has_text_node(&ctx, 'New') && has_text_node(&ctx, 'Heads up') && has_text_node(&ctx, 'Notice'))
+
+    var btn_rect = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Action')
+    testing.assert(btn_rect.w > 0.0 && btn_rect.h >= 28.0)
+    var slider_rect = find_kind_rect(&ctx, ui.node_kind_t.SLIDER)
+    testing.assert(near(slider_rect.w, 200.0))
+    var input_rect = find_kind_rect(&ctx, ui.node_kind_t.TEXT_INPUT)
+    testing.assert(input_rect.w > 0.0 && input_rect.h > 0.0)
+
+    // Button click.
+    click_node(&ctx, &target, app_h, ui.node_kind_t.BUTTON, 'Action')
+    testing.assert(app.button_clicks == 1)
+
+    // Checkbox and switch toggle their bound values on click.
+    var cb_rect = find_kind_rect(&ctx, ui.node_kind_t.CHECKBOX)
+    click_point(&ctx, &target, app_h, rect_center(cb_rect))
+    testing.assert(app.checked)
+    var sw_rect = find_kind_rect(&ctx, ui.node_kind_t.SWITCH)
+    click_point(&ctx, &target, app_h, rect_center(sw_rect))
+    testing.assert(app.switched)
+
+    // Text input focus, typing and Enter submission.
+    var ti_rect = find_kind_rect(&ctx, ui.node_kind_t.TEXT_INPUT)
+    click_point(&ctx, &target, app_h, rect_center(ti_rect))
+    testing.assert(app.text == '')
+    ctx.input.has_pointer = true
+    ctx.input.pointer = rect_center(ti_rect)
+    ctx.input.text = 'Nax'
+    out = ctx.frame(&target, app_h)
+    testing.assert(app.text == 'Nax')
+    testing.assert(out.ime() && out.has_ime_area())
+    ctx.input.text = ''
+    ctx.input.push_key(core.key_t.ENTER, '')
+    out = ctx.frame(&target, app_h)
+    testing.assert(app.submits == 1)
+    ctx.input.keys = []
+
+    // Textarea focus, typing and Enter insert a newline instead of submitting.
+    var ta_rect = find_kind_rect_nth(&ctx, ui.node_kind_t.TEXT_INPUT, 1)
+    testing.assert(ta_rect.w > 0.0 && ta_rect.h > 0.0)
+    click_point(&ctx, &target, app_h, rect_center(ta_rect))
+    ctx.input.has_pointer = true
+    ctx.input.pointer = rect_center(ta_rect)
+    ctx.input.text = 'Line'
+    out = ctx.frame(&target, app_h)
+    testing.assert(app.notes == 'Line')
+    ctx.input.text = ''
+    ctx.input.push_key(core.key_t.ENTER, '')
+    out = ctx.frame(&target, app_h)
+    testing.assert(app.notes == 'Line\n')
+    testing.assert(app.submits == 1)
+    ctx.input.keys = []
+
+    // Slider drag updates the bound value and marks changed.
+    var sl_rect = find_kind_rect(&ctx, ui.node_kind_t.SLIDER)
+    var sl_x = sl_rect.x + sl_rect.w * 0.75
+    var sl_p = core.point_t.new(sl_x, sl_rect.y + sl_rect.h * 0.5)
+    ctx.input.has_pointer = true
+    ctx.input.pointer = sl_p
+    ctx.input.pressed = true
+    ctx.input.down = true
+    ctx.input.released = false
+    out = ctx.frame(&target, app_h)
+    ctx.input.pressed = false
+    ctx.input.down = false
+    ctx.input.released = true
+    out = ctx.frame(&target, app_h)
+    ctx.input.released = false
+    testing.assert(app.slider > 60.0 && app.slider < 90.0)
+    testing.assert(slider_changes_positive(app.slider_changes))
+
+    // Range slider: dragging near each thumb moves it and snaps to the step.
+    var rs_rect = find_kind_rect_nth(&ctx, ui.node_kind_t.SLIDER, 1)
+    testing.assert(rs_rect.w > 0.0 && rs_rect.h > 0.0)
+    click_point(&ctx, &target, app_h, core.point_t.new(rs_rect.x + rs_rect.w * 0.75, rs_rect.y + rs_rect.h * 0.5))
+    testing.assert(app.range_low == 20.0)
+    testing.assert(app.range_high >= 70.0 && app.range_high <= 80.0)
+    click_point(&ctx, &target, app_h, core.point_t.new(rs_rect.x + rs_rect.w * 0.1, rs_rect.y + rs_rect.h * 0.5))
+    testing.assert(app.range_low < 10.0 && app.range_low >= 0.0)
+    testing.assert(app.range_high >= 70.0 && app.range_high <= 80.0)
+    testing.assert(app.range_changes >= 2)
+
+    // Segmented control and tabs bind the selected value.
+    click_node(&ctx, &target, app_h, ui.node_kind_t.SEGMENT, 'Dark')
+    testing.assert(app.segment == 'dark' && app.seg_changes == 1)
+    click_node(&ctx, &target, app_h, ui.node_kind_t.TAB, 'Advanced')
+    testing.assert(app.tab == 'Advanced' && app.tab_changes == 1)
+
+    // Select trigger opens the deferred option list; selecting Beta binds it.
+    var sel_rect = find_node_rect(&ctx, ui.node_kind_t.SELECT, 'Alpha')
+    click_point(&ctx, &target, app_h, rect_center(sel_rect))
+    var opt_rect = find_node_rect(&ctx, ui.node_kind_t.OPTION, 'Beta')
+    testing.assert(opt_rect.w > 0.0 && opt_rect.h > 0.0)
+    click_point(&ctx, &target, app_h, rect_center(opt_rect))
+    testing.assert(app.select_val == 'b')
+    out = ctx.frame(&target, app_h)
+    var new_sel = find_node_rect(&ctx, ui.node_kind_t.SELECT, 'Beta')
+    testing.assert(new_sel.w > 0.0)
+}
+
+fn slider_changes_positive(int changes):bool {
+    return changes >= 1
+}
+
+// ---------------------------------------------------------------------------
+// Text
+// ---------------------------------------------------------------------------
+
+test 'text metrics wrapping ellipsis and glyph rendering work' {
+    var font = core.font_t.ui(14.0)
+    testing.assert(near(core.font_line_height(font), 14.0 * 1.36))
+    var metrics = core.font_metrics(font)
+    testing.assert(near(metrics.em, 14.0) && metrics.ascent > metrics.descent)
+    testing.assert(core.text_measure_width(font, 'Hello') > 0.0)
+    testing.assert(core.text_codepoint_count('你好') == 2)
+    testing.assert(core.text_measure_width(font, '你好') > 0.0)
+
+    var sentence = 'The quick brown fox jumps over the lazy dog near the river at dawn'
+    var lines = core.text_wrap(font, sentence, 120.0)
+    testing.assert(lines.len() >= 2)
+    var widest = 0.0 as f32
+    for int i = 0; i < lines.len(); i += 1 {
+        var w = core.text_measure_width(font, lines[i])
+        testing.assert(w <= 120.5)
+        if w > widest { widest = w }
+    }
+    testing.assert(widest > 0.0)
+    var block = core.text_measure_block(font, sentence, 120.0)
+    testing.assert(block.w <= 120.5 && block.h > core.font_line_height(font))
+    testing.assert(core.text_line_count(font, sentence, 120.0) == lines.len())
+
+    var cjk_lines = core.text_wrap(font, '你好世界你好世界', 42.0)
+    testing.assert(cjk_lines.len() >= 2)
+
+    var ell = core.text_ellipsis(font, sentence, 80.0)
+    testing.assert(core.text_measure_width(font, ell) <= 80.5)
+    testing.assert(ell.len() < sentence.len())
+    var fit = core.text_fit(font, sentence, 80.0)
+    testing.assert(fit.len() < sentence.len())
+    testing.assert(core.text_single_line('A\nB') == 'A B')
+
+    // Rasterize glyphs through Frame::text on a software canvas.
+    var tcv = core.canvas_t.new(90, 24)
+    tcv.fill_rect(core.rect_t.new(0.0, 0.0, 90.0, 24.0), core.color_t.rgb(255, 255, 255))
+    var fr = core.frame_t.new(&tcv, 1.0, 90.0, 24.0, core.theme_t.light())
+    fr.text(core.font_t.ui(14.0), core.point_t.new(4.0, 4.0), 'Hello CPUI', core.color_t.rgb(0, 0, 0))
+    var dark = 0
+    for int i = 0; i < tcv.pixels.len(); i += 1 {
+        var c = core.color_t.unpack(tcv.pixels[i])
+        if c.r < 64 && c.g < 64 && c.b < 64 { dark += 1 }
+    }
+    testing.assert(dark > 5)
+}
+
+// ---------------------------------------------------------------------------
+// Locale and Fluent i18n
+// ---------------------------------------------------------------------------
+
+test 'builtin locales expose framework text months and weekdays' {
+    var en = core.locale_t.en()
+    var zh = core.locale_t.zh_cn()
+    var tw = core.locale_t.zh_tw()
+    var ja = core.locale_t.ja()
+    var ko = core.locale_t.ko()
+    testing.assert(en.ok() == 'OK' && en.cancel() == 'Cancel')
+    testing.assert(en.months().len() == 12 && en.weekdays().len() == 7)
+    testing.assert(zh.code() == 'zh-CN' && zh.language() == 'zh')
+    testing.assert(zh.ok() == '确定' && zh.cancel() == '取消')
+    testing.assert(zh.months()[0] == '1月' && zh.weekdays()[0] == '一')
+    testing.assert(!zh.week_starts_on_sunday())
+    testing.assert(tw.ok() == '確定' && tw.copy() == '複製')
+    testing.assert(ja.code() == 'ja' && ko.code() == 'ko')
+    testing.assert(zh.text('ok') == '确定' && zh.text('cancel') == '取消')
+    var parsed_zh = core.locale_t.new('zh-CN')
+    testing.assert(parsed_zh.ok() == '确定')
+    var fl = core.locale_t.for_language('fr')
+    if fl is null {
+        testing.assert(true)
+    } else {
+        testing.assert(false)
+    }
+    var jret = core.locale_t.for_language('ja-JP')
+    if jret is null {
+        testing.assert(false)
+    } else {
+        testing.assert((jret as core.locale_t).code() == 'ja')
+    }
+}
+
+test 'fluent catalog parses renders plurals attributes checks problems and switches language' {
+    var en_src = 'title = Notes\n' +
+        'files = { $count ->\n' +
+        '    [0] No files\n' +
+        '    [one] One file\n' +
+        '   *[other] { $count } files\n' +
+        '}\n' +
+        'add = Add file\n' +
+        '    .tooltip = Adds { $item }\n' +
+        'welcome = Hello, { $name }\n' +
+        '    .hint = Hi { $name }\n'
+    var zh_src = 'title = 笔记\n' +
+        'files = { $count ->\n' +
+        '    [0] 没有文件\n' +
+        '   *[other] { $count } 个文件\n' +
+        '}\n' +
+        'add = 添加文件\n' +
+        '    .tooltip = 添加 { $item }\n' +
+        'welcome = 你好，{ $name }\n' +
+        '    .hint = 嗨 { $name }\n'
+    var fr_src = 'title = Notes\n' +
+        'files = { $count ->\n' +
+        '   *[other] { $count } fichiers\n' +
+        '}\n' +
+        'add = Ajouter\n'
+    var parsed = l10n.parse_ftl(en_src)
+    testing.assert(parsed.messages_v.len() == 4 && parsed.problems_v.len() == 0)
+
+    var tr = l10n.translations_t.new()
+    tr = tr.add('en-US', en_src)
+    tr = tr.add('zh-CN', zh_src)
+    tr = tr.locale('zh-CN', core.locale_t.zh_cn())
+    testing.assert(tr.tags().len() == 2)
+    testing.assert(tr.check().len() == 0)
+    tr.install()
+
+    var lang = l10n.language()
+    if lang is null {
+        testing.assert(false)
+    } else {
+        testing.assert((lang as string) == 'en-US')
+    }
+    testing.assert(l10n.languages().len() == 2)
+    testing.assert(l10n.text('title') == 'Notes')
+    testing.assert(l10n.message('files').arg_int('count', 0).text() == 'No files')
+    testing.assert(l10n.message('files').arg_int('count', 1).text() == 'One file')
+    testing.assert(l10n.message('files').arg_int('count', 3).text() == '3 files')
+    testing.assert(l10n.message('add.tooltip').arg_text('item', 'file').text() == 'Adds file')
+    testing.assert(l10n.message('welcome').arg_text('name', 'Ada').text() == 'Hello, Ada')
+    testing.assert(l10n.text_arg('add.tooltip', 'item', 'file') == 'Adds file')
+    testing.assert(l10n.text('missing-id') == 'missing-id')
+
+    var switched = l10n.set_language('zh-CN')
+    testing.assert(switched)
+    testing.assert(l10n.text('title') == '笔记')
+    testing.assert(l10n.text_int('files', 'count', 3) == '3 个文件')
+    testing.assert(l10n.text_int('files', 'count', 0) == '没有文件')
+    testing.assert(l10n.text_arg('add.tooltip', 'item', 'file') == '添加 file')
+    testing.assert(l10n.message('welcome.hint').arg_text('name', '小明').text() == '嗨 小明')
+    var cur = l10n.current_locale()
+    if cur is null {
+        testing.assert(false)
+    } else {
+        var lc = cur as core.locale_t
+        testing.assert(lc.code() == 'zh-CN' && lc.ok() == '确定')
+    }
+    testing.assert(!l10n.set_language('no-such-locale'))
+    testing.assert(l10n.text('title') == '笔记')
+
+    // Catalog check reports missing messages/attributes and variable mismatches.
+    var tr_check = l10n.translations_t.new()
+    tr_check = tr_check.add('en-US', en_src)
+    tr_check = tr_check.add('fr-FR', fr_src)
+    var problems = tr_check.check()
+    testing.assert(problems.len() >= 2)
+}
+
+// ---------------------------------------------------------------------------
+// Rendering pipeline
+// ---------------------------------------------------------------------------
+
+test 'canvas color gradients rounded antialias png roundtrip image scaling and frame scale' {
+    // Color pack/unpack, mix, luminance.
+    var c = core.color_t.rgb(18, 52, 86)
+    var u = core.color_t.unpack(c.pack())
+    testing.assert(u.r == 18 && u.g == 52 && u.b == 86 && u.a == 255)
+    testing.assert(c.hex_string() == '#123456')
+    var mixed = core.color_t.rgb(0, 0, 0).mix(core.color_t.rgb(200, 100, 50), 0.5)
+    testing.assert(mixed.r >= 99 && mixed.r <= 101)
+    testing.assert(core.color_t.rgb(250, 250, 250).on_color().pack() != core.color_t.rgb(250, 250, 250).pack())
+    testing.assert(core.color_t.rgb(20, 30, 40).is_dark())
+
+    // Solid fill.
+    var cv = core.canvas_t.new(24, 16)
+    cv.fill_rect(core.rect_t.new(0.0, 0.0, 24.0, 16.0), core.color_t.rgb(10, 20, 30))
+    var solid = core.color_t.unpack(cv.pixels[3 * 24 + 4])
+    testing.assert(solid.r == 10 && solid.g == 20 && solid.b == 30 && solid.a == 255)
+
+    // Rounded corners with partial-coverage antialias.
+    var rc = core.canvas_t.new(16, 16)
+    rc.fill_rounded(core.rect_t.new(0.0, 0.0, 16.0, 16.0), core.corners_t.new(7.0), core.color_t.rgb(255, 0, 0))
+    var corner = core.color_t.unpack(rc.pixels[0])
+    var center = core.color_t.unpack(rc.pixels[8 * 16 + 8])
+    var edge_px = core.color_t.unpack(rc.pixels[1 * 16 + 2])
+    testing.assert(corner.a == 0)
+    testing.assert(center.a == 255 && center.r == 255 && center.g == 0)
+    testing.assert(edge_px.a > 0 && edge_px.a < 255)
+
+    // Linear gradient sampled left-to-right (angle 90 points right).
+    var grad = core.gradient_t.linear(90.0, core.color_t.rgb(255, 0, 0), core.color_t.rgb(0, 0, 255))
+    var gc = core.canvas_t.new(40, 8)
+    gc.fill_gradient(core.rect_t.new(0.0, 0.0, 40.0, 8.0), core.corners_t.new(0.0), grad)
+    var left = core.color_t.unpack(gc.pixels[4 * 40 + 1])
+    var mid = core.color_t.unpack(gc.pixels[4 * 40 + 19])
+    var right = core.color_t.unpack(gc.pixels[4 * 40 + 38])
+    testing.assert(left.r > 220 && left.b < 40)
+    testing.assert(mid.r > 60 && mid.b > 60)
+    testing.assert(right.b > 220 && right.r < 40)
+
+    // PNG encode -> decode round trip and malformed input rejection.
+    var pc = core.canvas_t.new(16, 8)
+    pc.fill_rect(core.rect_t.new(0.0, 0.0, 16.0, 8.0), core.color_t.rgb(1, 2, 3))
+    pc.fill_rect(core.rect_t.new(4.0, 2.0, 6.0, 4.0), core.color_t.rgb(200, 100, 50))
+    var bytes = core.png_encode(pc)
+    testing.assert(bytes.len() > 30)
+    testing.assert(bytes[0] as int == 137 && bytes[1] as int == 80 && bytes[2] as int == 78)
+    var decoded = core.png_decode(bytes)
+    if decoded is null {
+        testing.assert(false)
+    } else {
+        var img = decoded as core.image_t
+        var bgp = img.pixel_at(1, 1)
+        var fgp = img.pixel_at(5, 3)
+        testing.assert(img.width() == 16 && img.height() == 8 && img.is_valid())
+        testing.assert(bgp.r == 1 && bgp.g == 2 && bgp.b == 3 && bgp.a == 255)
+        testing.assert(fgp.r == 200 && fgp.g == 100 && fgp.b == 50 && fgp.a == 255)
+    }
+    [u8] bad_bytes = []
+    var bad = core.png_decode(bad_bytes)
+    if bad is null {
+        testing.assert(true)
+    } else {
+        testing.assert(false)
+    }
+
+    // Image creation and nearest/bilinear scaling.
+    [u8] rgba = [255 as u8, 0 as u8, 0 as u8, 255 as u8, 0 as u8, 255 as u8, 0 as u8, 255 as u8, 0 as u8, 0 as u8, 255 as u8, 255 as u8, 255 as u8, 255 as u8, 255 as u8, 255 as u8]
+    var base_img = core.image_t.from_rgba(2, 2, rgba)
+    testing.assert(base_img.is_valid() && base_img.width() == 2 && base_img.height() == 2)
+    testing.assert(base_img.pixels.len() == 4)
+    testing.assert(base_img.pixel_at(0, 0).r == 255 && base_img.pixel_at(0, 0).g == 0)
+    testing.assert(base_img.pixel_at(1, 0).g == 255 && base_img.pixel_at(1, 0).r == 0)
+    testing.assert(base_img.pixel_at(0, 1).b == 255 && base_img.pixel_at(0, 1).r == 0)
+    testing.assert(base_img.pixel_at(1, 1).r == 255 && base_img.pixel_at(1, 1).g == 255 && base_img.pixel_at(1, 1).b == 255 && base_img.pixel_at(1, 1).a == 255)
+    var identity = base_img.scale_nearest(2, 2)
+    testing.assert(identity.width() == 2 && identity.pixels.len() == 4)
+    testing.assert(identity.pixel_at(1, 1).r == 255 && identity.pixel_at(1, 1).g == 255)
+    var nearest = base_img.scale_nearest(4, 4)
+    testing.assert(nearest.width() == 4 && nearest.height() == 4 && nearest.pixels.len() == 16)
+    testing.assert(nearest.pixel_at(0, 0).r == 255 && nearest.pixel_at(0, 0).g == 0)
+    testing.assert(nearest.pixel_at(3, 0).g == 255 && nearest.pixel_at(3, 0).r == 0)
+    testing.assert(nearest.pixel_at(0, 3).b == 255 && nearest.pixel_at(0, 3).r == 0)
+    testing.assert(nearest.pixel_at(3, 3).r == 255 && nearest.pixel_at(3, 3).g == 255 && nearest.pixel_at(3, 3).b == 255)
+    var bilinear = base_img.scale(4, 4, true)
+    var bp = bilinear.pixel_at(1, 1)
+    testing.assert(bilinear.width() == 4 && bilinear.height() == 4)
+    testing.assert(bp.r > 100 && bp.g > 20 && bp.b > 20)
+    testing.assert(bilinear.pixel_at(3, 3).r == 255 && bilinear.pixel_at(3, 3).g == 255)
+    var resized = base_img.resize(2.0, false)
+    testing.assert(resized.width() == 4 && resized.height() == 4)
+    testing.assert(resized.pixel_at(3, 3).r == 255 && resized.pixel_at(3, 3).g == 255)
+    var cropped = base_img.crop(0, 0, 1, 2)
+    testing.assert(cropped.width() == 1 && cropped.height() == 2)
+    testing.assert(cropped.pixel_at(0, 0).r == 255 && cropped.pixel_at(0, 1).b == 255)
+
+    // Frame logical-to-physical scaling and clip rectangles.
+    var fc = core.canvas_t.new(20, 10)
+    var fr = core.frame_t.new(&fc, 2.0, 10.0, 5.0, core.theme_t.light())
+    fr.push_clip(core.rect_t.new(0.0, 0.0, 5.0, 5.0))
+    fr.rect(core.rect_t.new(1.0, 1.0, 2.0, 2.0), core.color_t.rgb(11, 22, 33))
+    fr.pop_clip()
+    var inside = core.color_t.unpack(fc.pixels[3 * 20 + 3])
+    var clipped = core.color_t.unpack(fc.pixels[3 * 20 + 11])
+    testing.assert(inside.r == 11 && inside.g == 22 && inside.b == 33 && inside.a == 255)
+    testing.assert(clipped.a == 0)
+}
+
+test 'context repaints only dirty rects and preserves pixels outside them' {
+    var ctx = ui.context_t.new(core.theme_t.light())
+    var app = new canvas_app_t()
+    ui.app_t app_h = app
+    var target = ui.offscreen_t.new(200.0, 120.0, 1.0)
+    var out = ctx.frame(&target, app_h)
+    testing.assert(out.drawn())
+    testing.assert(near(out.damaged(), 24000.0))
+    testing.assert(app.custom_paints == 1)
+
+    var canvas_rect = find_kind_rect(&ctx, ui.node_kind_t.CANVAS)
+    var custom_rect = find_kind_rect(&ctx, ui.node_kind_t.CUSTOM)
+    testing.assert(near(canvas_rect.w, 80.0) && near(canvas_rect.h, 40.0))
+    testing.assert(near(custom_rect.w, 60.0) && near(custom_rect.h, 30.0))
+
+    var blue = core.color_t.rgb(37, 99, 235)
+    var green = core.color_t.rgb(22, 163, 74)
+    var blue_idx = ((canvas_rect.y as int) + 20) * target.canvas.width_v + ((canvas_rect.x as int) + 40)
+    var blue_px = core.color_t.unpack(target.canvas.pixels[blue_idx])
+    testing.assert(blue_px.r == blue.r && blue_px.g == blue.g && blue_px.b == blue.b)
+    var green_idx = ((custom_rect.y as int) + 15) * target.canvas.width_v + ((custom_rect.x as int) + 30)
+    var green_px = core.color_t.unpack(target.canvas.pixels[green_idx])
+    testing.assert(green_px.r == green.r && green_px.g == green.g && green_px.b == green.b)
+
+    // Identical frame causes no repaint.
+    var out2 = ctx.frame(&target, app_h)
+    testing.assert(near(out2.damaged(), 0.0))
+    testing.assert(out2.dirty_count() == 0)
+    testing.assert(app.custom_paints == 1)
+
+    // Changing the canvas paint signature dirties only the canvas rect.
+    app.version = 1
+    var out3 = ctx.frame(&target, app_h)
+    testing.assert(near(out3.damaged(), 3200.0))
+    testing.assert(out3.dirty_count() == 1)
+    testing.assert(app.custom_paints == 1)
+
+    // White overlay appears in the canvas; prior custom-area pixels survive.
+    var white_x = ((canvas_rect.x as int) + 20)
+    var white_y = ((canvas_rect.y as int) + 20)
+    var overlay_idx = white_y * target.canvas.width_v + white_x
+    var overlay_px = core.color_t.unpack(target.canvas.pixels[overlay_idx])
+    testing.assert(overlay_px.r == 255 && overlay_px.g == 255 && overlay_px.b == 255)
+    var blue_again = core.color_t.unpack(target.canvas.pixels[blue_idx])
+    testing.assert(blue_again.r == blue.r && blue_again.g == blue.g && blue_again.b == blue.b)
+    var green_again = core.color_t.unpack(target.canvas.pixels[green_idx])
+    testing.assert(green_again.r == green.r && green_again.g == green.g && green_again.b == green.b)
+
+    var out4 = ctx.frame(&target, app_h)
+    testing.assert(near(out4.damaged(), 0.0))
+    testing.assert(out4.dirty_count() == 0)
+    testing.assert(app.custom_paints == 1)
+}
+
+// ---------------------------------------------------------------------------
+// Platform and window APIs
+// ---------------------------------------------------------------------------
+
+test 'platform reports linux headless backend and honest stubs' {
+    testing.assert(platform.preferred_backend() == platform.backend_t.LINUX)
+    testing.assert(platform.backend_name(platform.backend_t.LINUX) == 'linux')
+    testing.assert(platform.backend_available(platform.backend_t.LINUX))
+    testing.assert(!platform.backend_available(platform.backend_t.MACOS))
+    testing.assert(!platform.backend_available(platform.backend_t.WINDOWS))
+    testing.assert(!platform.backend_available(platform.backend_t.WEB))
+    testing.assert(!platform.backend_available(platform.backend_t.ANDROID))
+
+    var lin = platform.linux_backend_info()
+    testing.assert(lin.available_v && lin.kind_v == 'headless-software')
+    testing.assert(!platform.linux_native_windowing_available())
+    testing.assert(platform.backend_info(platform.backend_t.MACOS).kind_v == 'stub')
+    testing.assert(platform.backend_info(platform.backend_t.WINDOWS).kind_v == 'stub')
+    testing.assert(platform.backend_info(platform.backend_t.WEB).kind_v == 'stub')
+    testing.assert(platform.backend_info(platform.backend_t.ANDROID).kind_v == 'stub')
+
+    platform.set_clipboard_text('cpui-nax test clipboard')
+    var ct = platform.clipboard_text()
+    if ct is null {
+        testing.assert(false)
+    } else {
+        testing.assert((ct as string) == 'cpui-nax test clipboard')
+    }
+    var cv = core.canvas_t.new(2, 2)
+    cv.fill_rect(core.rect_t.new(0.0, 0.0, 2.0, 2.0), core.color_t.rgb(1, 2, 3))
+    var png = core.png_encode(cv)
+    platform.set_clipboard_image_png(png)
+    var cpng = platform.clipboard_image_png()
+    if cpng is null {
+        testing.assert(false)
+    } else {
+        testing.assert((cpng as [u8]).len() == png.len())
+    }
+    testing.assert(platform.screens().len() == 0)
+    var hint = platform.system_dark_hint()
+    if hint is null {
+        testing.assert(true)
+    } else {
+        testing.assert(false)
+    }
+    testing.assert(near(platform.text_scale(), 1.0))
+    var prefs = platform.preferred_languages()
+    testing.assert(prefs.len() == 1 && prefs[0] == 'en-US')
+    testing.assert(platform.platform_summary().len() > 0)
+
+    var app = new layout_app_t()
+    ui.app_t app_h = app
+    var opts = ui.options_t.new('Stub check').size(100.0, 80.0)
+    var linux_err = platform.run_linux(opts, app_h)
+    if linux_err is null {
+        testing.assert(true)
+    } else {
+        testing.assert(false)
+    }
+    var mac_err = platform.run_macos(opts, app_h)
+    if mac_err is null {
+        testing.assert(false)
+    } else {
+        testing.assert((mac_err as ui.error_t).message().len() > 0)
+    }
+    var win_err = platform.run_windows(opts, app_h)
+    if win_err is null {
+        testing.assert(false)
+    } else {
+        testing.assert((win_err as ui.error_t).message().len() > 0)
+    }
+    var web_err = platform.run_web(opts, app_h)
+    if web_err is null {
+        testing.assert(false)
+    } else {
+        testing.assert((web_err as ui.error_t).message().len() > 0)
+    }
+    var and_err = platform.run_android(opts, app_h)
+    if and_err is null {
+        testing.assert(false)
+    } else {
+        testing.assert((and_err as ui.error_t).message().len() > 0)
+    }
+}
+
+test 'window APIs emit open move resize minimize maximize hide close and request-close' {
+    var light = core.theme_t.light()
+    var target = ui.offscreen_t.new(320.0, 240.0, 1.0)
+
+    // Open a named window via Ui::open_window.
+    var ctx = ui.context_t.new(light)
+    var app = new window_app_t()
+    ui.app_t app_h = app
+    var out = ctx.frame(&target, app_h)
+    testing.assert(out.drawn() && ctx.windows().len() == 1)
+    app.command = 5
+    out = ctx.frame(&target, app_h)
+    testing.assert(out.open_windows().len() == 1 && out.open_requests().len() == 1)
+    var extra = ui.window_t.named('extra')
+    testing.assert(out.open_windows()[0].eq(extra))
+    testing.assert(out.open_requests()[0].window.eq(extra))
+    testing.assert(out.open_requests()[0].options.size_w_v == 300.0 && out.open_requests()[0].options.size_h_v == 200.0)
+    testing.assert(ctx.is_window_open(extra) && ctx.windows().len() == 2)
+
+    // Position, size, minimize and maximize requests.
+    var ctx2 = ui.context_t.new(light)
+    var app2 = new window_app_t()
+    ui.app_t app2_h = app2
+    ctx2.frame(&target, app2_h)
+    app2.command = 3
+    var out2 = ctx2.frame(&target, app2_h)
+    testing.assert(out2.has_window_position() && near(out2.window_x(), 100.0) && near(out2.window_y(), 60.0))
+    testing.assert(out2.has_window_size() && near(out2.window_w(), 600.0) && near(out2.window_h(), 460.0))
+    testing.assert(out2.minimize_window())
+    testing.assert(out2.has_window_maximized() && out2.window_maximized())
+
+    // Hide keeps the window list entry and records it as hidden.
+    var ctx3 = ui.context_t.new(light)
+    var app3 = new window_app_t()
+    ui.app_t app3_h = app3
+    ctx3.frame(&target, app3_h)
+    app3.command = 2
+    var out3 = ctx3.frame(&target, app3_h)
+    testing.assert(out3.hide_window())
+    testing.assert(ctx3.hidden_windows().len() == 1)
+    testing.assert(ctx3.windows().len() == 1)
+
+    // close_window removes the current window.
+    var ctx4 = ui.context_t.new(light)
+    var app4 = new window_app_t()
+    ui.app_t app4_h = app4
+    ctx4.frame(&target, app4_h)
+    app4.command = 4
+    var out4 = ctx4.frame(&target, app4_h)
+    testing.assert(out4.close_window())
+    testing.assert(ctx4.windows().len() == 0)
+
+    // request_close consults App::close_requested; false keeps, true removes.
+    var ctx5 = ui.context_t.new(light)
+    var app5 = new window_app_t()
+    app5.allow_close = false
+    ui.app_t app5_h = app5
+    ctx5.frame(&target, app5_h)
+    app5.command = 1
+    var out5 = ctx5.frame(&target, app5_h)
+    testing.assert(out5.request_close())
+    testing.assert(app5.close_calls == 1)
+    testing.assert(ctx5.windows().len() == 1)
+    app5.allow_close = true
+    var out5b = ctx5.frame(&target, app5_h)
+    testing.assert(out5b.request_close())
+    testing.assert(app5.close_calls == 2)
+    testing.assert(ctx5.windows().len() == 0)
+}
+
+// ---------------------------------------------------------------------------
+// Overlay layout component
+// ---------------------------------------------------------------------------
+
+test 'overlay layers implement Place positions overlay_for anchoring and paint above content' {
+    var ctx = ui.context_t.new(core.theme_t.light())
+    var app = new overlay_app_t()
+    ui.app_t app_h = app
+    var target = ui.offscreen_t.new(360.0, 240.0, 1.0)
+    var out = ctx.frame(&target, app_h)
+    testing.assert(out.drawn())
+    testing.assert(count_overlay_nodes(&ctx) == 6)
+
+    var help = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Help')
+    testing.assert(help.w > 0.0 && help.h > 0.0)
+
+    // Place::At keeps logical coordinates and fits inside the window.
+    var at_r = find_overlay_rect(&ctx, 'at')
+    testing.assert(near(at_r.x, 280.0) && near(at_r.y, 200.0))
+    testing.assert(near(at_r.w, 50.0) && near(at_r.h, 20.0))
+
+    // Place::Center centers in the window.
+    var center_r = find_overlay_rect(&ctx, 'center')
+    testing.assert(near(center_r.x, 150.0) && near(center_r.y, 110.0))
+    testing.assert(near(center_r.w, 60.0) && near(center_r.h, 20.0))
+
+    // Place::Edge(Bottom) sits flush at the bottom-left.
+    var edge_r = find_overlay_rect(&ctx, 'edge')
+    testing.assert(near(edge_r.x, 0.0) && near(edge_r.y, 228.0))
+    testing.assert(near(edge_r.w, 40.0) && near(edge_r.h, 12.0))
+
+    // Place::Fill takes the whole window.
+    var fill_r = find_overlay_rect(&ctx, 'fill')
+    testing.assert(near(fill_r.x, 0.0) && near(fill_r.y, 0.0))
+    testing.assert(near(fill_r.w, 360.0) && near(fill_r.h, 240.0))
+
+    // overlay_for: Place::Below tracks the fresh button rectangle with a 4px gap.
+    var below_r = find_overlay_rect(&ctx, 'below')
+    testing.assert(near(below_r.x, help.x) && near(below_r.y, help.bottom() + 4.0))
+    testing.assert(near(below_r.w, 70.0) && near(below_r.h, 20.0))
+
+    // Anchored right of the anchor, vertically centered on it.
+    var anchored_r = find_overlay_rect(&ctx, 'anchored')
+    testing.assert(near(anchored_r.x, help.right() + 4.0))
+    testing.assert(near(anchored_r.y, help.y + (help.h - 20.0) * 0.5))
+
+    // The red At overlay paints above the regular content and other layers.
+    var px = core.color_t.unpack(target.canvas.pixels[210 * 360 + 300])
+    testing.assert(px.r == 255 && px.g == 64 && px.b == 32)
+}

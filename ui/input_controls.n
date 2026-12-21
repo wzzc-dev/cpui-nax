@@ -130,6 +130,29 @@ pub fn text_input_t.when(self, bool condition, fn(text_input_t):text_input_t f):
     return self
 }
 
+pub fn ui_t.textarea(*self, ptr<string> value):text_input_t {
+    var b = self.text_input(value)
+    var u = ti_ui(b)
+    var n = u.nodes[b.idx]
+    n.multiline_v = true
+    n.rows_v = 3
+    n.style = n.style.h(84.0)
+    u.nodes[b.idx] = n
+    return b
+}
+
+pub fn text_input_t.multiline(self, int rows):text_input_t {
+    var u = ti_ui(self)
+    var n = u.nodes[self.idx]
+    var r = rows
+    if r < 1 { r = 1 }
+    n.multiline_v = true
+    n.rows_v = r
+    n.style = n.style.h(18.0 + (r as f32) * 22.0)
+    u.nodes[self.idx] = n
+    return self
+}
+
 // --- Checkbox ---------------------------------------------------------------
 
 pub type checkbox_t = struct {
@@ -328,6 +351,98 @@ pub fn slider_t.hovered(self):bool {
 }
 
 pub fn slider_t.focused(self):bool {
+    var r = self.response()
+    return r.focused()
+}
+
+// --- Range Slider -----------------------------------------------------------
+
+pub type range_slider_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub fn range_slider_t.new(ptr<ui_t> ui, int idx):range_slider_t {
+    return range_slider_t{ui_p: ui, idx: idx}
+}
+
+fn rsl_ui(range_slider_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+pub fn ui_t.range_slider(*self, ptr<f32> low, ptr<f32> high, f32 min_v, f32 max_v):range_slider_t {
+    var idx = ui_add_common_node(self, node_kind_t.SLIDER)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].range_mode_v = true
+    self.nodes[idx].float_bound = low
+    self.nodes[idx].float_bound_high = high
+    self.nodes[idx].slider_min_v = min_v
+    self.nodes[idx].slider_max_v = max_v
+    var lo = core.clamp_f32(*low, min_v, max_v)
+    var hi = core.clamp_f32(*high, min_v, max_v)
+    if lo > hi {
+        var tmp = lo
+        lo = hi
+        hi = tmp
+    }
+    self.nodes[idx].slider_value_v = lo
+    self.nodes[idx].slider_high_v = hi
+    self.nodes[idx].style = core.style_t.row().w_fill().h(24.0)
+    return range_slider_t.new(self, idx)
+}
+
+pub fn range_slider_t.step(self, f32 step):range_slider_t {
+    var u = rsl_ui(self)
+    var n = u.nodes[self.idx]
+    if step > 0.0 { n.slider_step_v = step }
+    u.nodes[self.idx] = n
+    return self
+}
+
+pub fn range_slider_t.w(self, f32 width):range_slider_t {
+    var u = rsl_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w(width)
+    return self
+}
+
+pub fn range_slider_t.w_fill(self):range_slider_t {
+    var u = rsl_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w_fill()
+    return self
+}
+
+pub fn range_slider_t.min_h(self, f32 height):range_slider_t {
+    var u = rsl_ui(self)
+    var h = height
+    if h < 16.0 { h = 24.0 }
+    u.nodes[self.idx].style = u.nodes[self.idx].style.h(h)
+    return self
+}
+
+pub fn range_slider_t.disabled(self, bool on):range_slider_t {
+    var u = rsl_ui(self)
+    u.nodes[self.idx].disabled_v = on
+    u.nodes[self.idx].style = u.nodes[self.idx].style.dimmed(on)
+    return self
+}
+
+pub fn range_slider_t.response(self):response_t {
+    var u = rsl_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn range_slider_t.changed(self):bool {
+    var r = self.response()
+    return r.changed()
+}
+
+pub fn range_slider_t.hovered(self):bool {
+    var r = self.response()
+    return r.hovered()
+}
+
+pub fn range_slider_t.focused(self):bool {
     var r = self.response()
     return r.focused()
 }

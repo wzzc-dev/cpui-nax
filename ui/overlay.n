@@ -100,6 +100,9 @@ fn ov_queue_panel(ptr<ui_t> ui, int record_owner, int panel_owner, core.rect_t a
 // Flush queued overlay panels after the regular widget tree exists, so node
 // indices of regular widgets stay stable when overlays open and close.
 pub fn ui_flush_overlays(ptr<ui_t> ui) {
+    // Put explicitly declared overlays above regular root children first; the
+    // deferred popup panels appended below stay topmost among overlays.
+    ui_reorder_overlays(ui)
     var qi = 0
     for int step = 0; step < 100000; step += 1 {
         if qi >= ui.pending_overlays.len() { break }
@@ -118,6 +121,7 @@ pub fn ui_flush_overlays(ptr<ui_t> ui) {
         nd.style = st
         nd.overlay_owner_v = q.panel_owner
         nd.label = q.label
+        nd.overlay_member_v = true
         var panel_idx = ui_add_child_at(ui, 0, nd)
         if q.record_owner >= 0 {
             overlay_record_panel(ui, q.record_owner, panel_idx)

@@ -582,6 +582,103 @@ fn layout_absolute(ptr<ui_t> ui, int cidx, core.rect_t parent, f32 avail_w, f32 
     layout_node(ui, cidx, core.rect_t.new(x, y, sz.w, sz.h))
 }
 
+// --- floating layers (ui.overlay / ui.overlay_for) --------------------------
+// Placements mirror CPUI's float_origin/beside: keep inside the window by a
+// 4px gap, with anchored placements flipping to the opposite side when only
+// that side fits. FILL and EDGE sit flush against the window.
+
+fn float_clamp_inside(f32 value, f32 len, f32 start, f32 size):f32 {
+    var hi = start + size - 4.0 - len
+    var lo = start + 4.0
+    var v = value
+    if v > hi { v = hi }
+    if v < lo { v = lo }
+    return v
+}
+
+fn float_along(f32 from, f32 len, f32 size, int align):f32 {
+    if align == 1 { return from + (len - size) * 0.5 }
+    if align == 2 { return from + len - size }
+    return from
+}
+
+fn float_across(f32 start, f32 end, f32 size, f32 low, f32 high, bool before):f32 {
+    var ahead = start - 4.0 - size
+    var behind = end + 4.0
+    var fits_ahead = ahead >= low + 4.0
+    var fits_behind = behind + size <= high - 4.0
+    if before {
+        if fits_ahead || !fits_behind { return ahead }
+        return behind
+    }
+    if !fits_behind && fits_ahead { return ahead }
+    return behind
+}
+
+fn float_beside(core.rect_t anchor, int side, int align, f32 w, f32 h, core.rect_t window):core.point_t {
+    if side == 0 || side == 2 {
+        var x = float_along(anchor.x, anchor.w, w, align)
+        var before = side == 0
+        var y = float_across(anchor.y, anchor.bottom(), h, window.y, window.bottom(), before)
+        return core.point_t.new(x, y)
+    }
+    var before_x = side == 3
+    var x = float_across(anchor.x, anchor.right(), w, window.x, window.right(), before_x)
+    var y = float_along(anchor.y, anchor.h, h, align)
+    return core.point_t.new(x, y)
+}
+
+fn float_base_pos(int kind, f32 px, f32 py, core.rect_t anchor, int side, int align, f32 w, f32 h, core.rect_t window):core.point_t {
+    if kind == 4 {
+        return core.point_t.new(window.x, window.y)
+    }
+    if kind == 5 {
+        if side == 1 { return core.point_t.new(window.x + window.w - w, window.y) }
+        if side == 2 { return core.point_t.new(window.x, window.y + window.h - h) }
+        return core.point_t.new(window.x, window.y)
+    }
+    if kind == 2 {
+        return core.point_t.new(px, py)
+    }
+    if kind == 3 {
+        return core.point_t.new(window.x + (window.w - w) * 0.5, window.y + (window.h - h) * 0.5)
+    }
+    if kind == 0 {
+        return float_beside(anchor, 2, 0, w, h, window)
+    }
+    return float_beside(anchor, side, align, w, h, window)
+}
+
+fn layout_overlay(ptr<ui_t> ui, int cidx, core.theme_t theme) {
+    var n = ui.nodes[cidx]
+    var cs = n.style
+    var window = ui.nodes[0].rect
+    var intr_w = layout_intrinsic_w(ui, cidx, window.w, theme)
+    var intr_h = layout_intrinsic_h(ui, cidx, window.w, theme)
+    var w = layout_resolve_dim(cs.sizing_w, intr_w, window.w)
+    var h = layout_resolve_dim(cs.sizing_h, intr_h, window.w)
+    if n.float_place_kind_v == 4 {
+        w = window.w
+        h = window.h
+    }
+    var sz = layout_clamp(ui.nodes[cidx], w, h)
+    var anchor = n.float_anchor_v
+    if n.float_anchor_id_v >= 0 && n.float_anchor_id_v < ui.nodes.len() {
+        var ar = ui.nodes[n.float_anchor_id_v].rect
+        anchor = core.rect_t.new(ar.x + n.float_anchor_dx_v, ar.y + n.float_anchor_dy_v, ar.w + n.float_anchor_dw_v, ar.h + n.float_anchor_dh_v)
+    }
+    var base = float_base_pos(n.float_place_kind_v, n.float_x_v, n.float_y_v, anchor, n.float_side_v, n.float_align_v, sz.w, sz.h, window)
+    var x = base.x
+    var y = base.y
+    if !(n.float_place_kind_v == 4 || n.float_place_kind_v == 5) {
+        x = float_clamp_inside(x, sz.w, window.x, window.w)
+        y = float_clamp_inside(y, sz.h, window.y, window.h)
+    }
+    x += cs.offset_x
+    y += cs.offset_y
+    layout_node(ui, cidx, core.rect_t.new(x, y, sz.w, sz.h))
+}
+
 fn layout_row(ptr<ui_t> ui, int idx, core.rect_t content, core.style_t st, core.theme_t theme, bool stretch) {
     var parent_rect = ui.nodes[idx].rect
     var children = ui.nodes[idx].children
@@ -722,7 +819,9 @@ fn layout_column(ptr<ui_t> ui, int idx, core.rect_t content, core.style_t st, co
     int visible_count = 0
     for int i = 0; i < n; i += 1 {
         var cidx = children[i]
-        var cs = ui.nodes[cidx].style
+        var cn = ui.nodes[cidx]
+        var cs = cn.style
+        if cn.overlay_float_v { continue }
         if cs.absolute_v {
             layout_absolute(ui, cidx, parent_rect, content.w, content.h, theme, cs)
             continue
@@ -771,7 +870,9 @@ fn layout_column(ptr<ui_t> ui, int idx, core.rect_t content, core.style_t st, co
     int seen = 0
     for int i = 0; i < n; i += 1 {
         var cidx = children[i]
-        var cs = ui.nodes[cidx].style
+        var cn = ui.nodes[cidx]
+        var cs = cn.style
+        if cn.overlay_float_v { continue }
         if cs.absolute_v { continue }
         var intr_w = layout_intrinsic_w(ui, cidx, content.w, theme)
         var intr_h = layout_intrinsic_h(ui, cidx, content.w, theme)
@@ -831,6 +932,15 @@ fn layout_column(ptr<ui_t> ui, int idx, core.rect_t content, core.style_t st, co
             cursor_y += st.gap_y_v + between_extra
         }
         seen += 1
+    }
+    // Floating layers are placed after normal flow so anchors can use this
+    // frame's fresh layout rectangles.
+    for int i = 0; i < n; i += 1 {
+        var cidx = children[i]
+        var cn = ui.nodes[cidx]
+        if cn.overlay_float_v {
+            layout_overlay(ui, cidx, theme)
+        }
     }
 }
 

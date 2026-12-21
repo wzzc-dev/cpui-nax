@@ -82,10 +82,13 @@ type catalog_app_t:ui.app_t = struct {
     int accordion_open = 0
     // inputs
     string name = 'Ada'
+    string notes = 'Notes'
     string created_val = ''
     int copies = 3
     f32 amount = 12.5
     f32 quality = 40.0
+    f32 range_low = 20.0
+    f32 range_high = 75.0
     f32 level = 0.62
     int alarm = 450
     int page = 2
@@ -323,6 +326,14 @@ fn catalog_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
                     var sp = r.spinner().size(22.0).label('Loading')
                 })
             })
+            catalog_row(body, 'ui.range_slider', 'two thumbs with step snapping', fn(ptr<ui.ui_t> cu) {
+                var rs = cu.range_slider(&self.range_low, &self.range_high, 0.0, 100.0).step(5.0).w(220.0)
+                if rs.changed() { self.changes += 1 }
+            })
+            catalog_row(body, 'ui.textarea', 'multiline text entry and newlines', fn(ptr<ui.ui_t> cu) {
+                var ta = cu.textarea(&self.notes).placeholder('Notes').w(220.0)
+                if ta.changed() { self.changes += 1 }
+            })
             catalog_row(body, 'ui.select_menu / combobox / multi_combobox', 'option pickers', fn(ptr<ui.ui_t> cu) {
                 var opts = [ui.option_t.new('a', 'Alpha'), ui.option_t.new('b', 'Beta'), ui.option_t.new('c', 'Gamma')]
                 var combo_opts = [ui.option_t.new('nax', 'Nax'), ui.option_t.new('cpu', 'CPU'), ui.option_t.new('ui', 'UI')]
@@ -420,6 +431,13 @@ fn catalog_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
                     var t = c.text('Card content with padding, radius and border.').muted()
                     var b = c.button('Card action').small().primary()
                     if b.clicked() { self.actions += 1 }
+                })
+            })
+            catalog_row(body, 'ui.overlay / ui.overlay_for', 'floating layers via Place equivalents (at/center/fill/edge/below/anchored)', fn(ptr<ui.ui_t> cu) {
+                var t = cu.theme()
+                var ov = cu.overlay(ui.placement_t.at(640.0, 704.0)).w(210.0).h(28.0).p(6.0).rounded(t.radius).bg(t.surface).border(1.0, t.border).aria_label('catalog overlay')
+                ov.children(fn(ptr<ui.ui_t> oc) {
+                    var tx = oc.text('Overlay layer painted above catalog rows').text_sm()
                 })
             })
             catalog_row(body, 'ui.accordion', 'expandable sections', fn(ptr<ui.ui_t> cu) {

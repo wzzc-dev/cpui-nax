@@ -26,8 +26,85 @@ fn ct_node(container_t b):ptr<node_t> {
 
 fn ct_setstyle(container_t b, core.style_t st):container_t {
     var u = ct_ui(b)
-    u.nodes[b.idx].style = st
+    var cs = st
+    if u.nodes[b.idx].overlay_float_v {
+        cs.absolute_v = true
+    }
+    u.nodes[b.idx].style = cs
     return b
+}
+
+// --- floating layer placement (CPUI Place / Side equivalents) ---------------
+
+pub type side_t = enum {
+    TOP,
+    RIGHT,
+    BOTTOM,
+    LEFT,
+}
+
+pub type placement_kind_t = enum {
+    BELOW,
+    ANCHORED,
+    AT,
+    CENTER,
+    FILL,
+    EDGE,
+}
+
+pub type placement_t = struct {
+    placement_kind_t kind_v = placement_kind_t.AT
+    f32 x_v = 0.0
+    f32 y_v = 0.0
+    core.rect_t anchor_v = core.rect_t{}
+    side_t side_v = side_t.BOTTOM
+    core.align_t align_v = core.align_t.START
+}
+
+pub fn placement_t.at(f32 x, f32 y):placement_t {
+    return placement_t{kind_v: placement_kind_t.AT, x_v: x, y_v: y}
+}
+
+pub fn placement_t.below(core.rect_t anchor):placement_t {
+    return placement_t{kind_v: placement_kind_t.BELOW, anchor_v: anchor}
+}
+
+pub fn placement_t.anchored(core.rect_t anchor, side_t side, core.align_t align):placement_t {
+    return placement_t{kind_v: placement_kind_t.ANCHORED, anchor_v: anchor, side_v: side, align_v: align}
+}
+
+pub fn placement_t.center():placement_t {
+    return placement_t{kind_v: placement_kind_t.CENTER}
+}
+
+pub fn placement_t.fill():placement_t {
+    return placement_t{kind_v: placement_kind_t.FILL}
+}
+
+pub fn placement_t.edge(side_t side):placement_t {
+    return placement_t{kind_v: placement_kind_t.EDGE, side_v: side}
+}
+
+fn placement_kind_code(placement_kind_t kind):int {
+    if kind == placement_kind_t.BELOW { return 0 }
+    if kind == placement_kind_t.ANCHORED { return 1 }
+    if kind == placement_kind_t.AT { return 2 }
+    if kind == placement_kind_t.CENTER { return 3 }
+    if kind == placement_kind_t.FILL { return 4 }
+    return 5
+}
+
+fn placement_side_code(side_t side):int {
+    if side == side_t.TOP { return 0 }
+    if side == side_t.RIGHT { return 1 }
+    if side == side_t.BOTTOM { return 2 }
+    return 3
+}
+
+fn placement_align_code(core.align_t align):int {
+    if align == core.align_t.CENTER { return 1 }
+    if align == core.align_t.END { return 2 }
+    return 0
 }
 
 
@@ -72,6 +149,44 @@ pub fn ui_t.scroll(*self):container_t {
 
 pub fn ui_t.container(*self, core.style_t style):container_t {
     return ui_make_container(self, style, node_kind_t.BOX)
+}
+
+// A floating layer positioned by `place`: takes no flow space, is parented to
+// the window root, paints above regular content and takes pointer priority.
+pub fn ui_t.overlay(*self, placement_t pl):container_t {
+    var nd = node_t{}
+    nd.kind = node_kind_t.BOX
+    nd.style = core.style_t.column().absolute()
+    nd.interactive_v = true
+    nd.overlay_float_v = true
+    nd.overlay_member_v = true
+    nd.float_place_kind_v = placement_kind_code(pl.kind_v)
+    nd.float_x_v = pl.x_v
+    nd.float_y_v = pl.y_v
+    nd.float_anchor_v = pl.anchor_v
+    nd.float_side_v = placement_side_code(pl.side_v)
+    nd.float_align_v = placement_align_code(pl.align_v)
+    var idx = ui_add_child_at(self, 0, nd)
+    self.overlay_node_ids.push(idx)
+    return container_t.new(self, idx)
+}
+
+// Floating layer tied to a widget response. The anchored rectangle follows
+// the target widget's laid-out rectangle while preserving any inset offsets
+// applied to the response rectangle passed into `place`.
+pub fn ui_t.overlay_for(*self, response_t anchor, placement_t pl):container_t {
+    var b = self.overlay(pl)
+    var u = ct_ui(b)
+    var nd = u.nodes[b.idx]
+    var ar = anchor.rect()
+    var stored = nd.float_anchor_v
+    nd.float_anchor_id_v = anchor.id()
+    nd.float_anchor_dx_v = stored.x - ar.x
+    nd.float_anchor_dy_v = stored.y - ar.y
+    nd.float_anchor_dw_v = stored.w - ar.w
+    nd.float_anchor_dh_v = stored.h - ar.h
+    u.nodes[b.idx] = nd
+    return b
 }
 
 pub fn ui_t.card(*self):container_t {
