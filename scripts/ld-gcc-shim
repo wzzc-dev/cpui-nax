@@ -1,0 +1,13 @@
+#!/bin/sh
+# Nax passes lld-only flags (--no-warn-mismatch etc.) to --ld; strip them.
+# Nax objects are non-PIC: link non-PIE. Drop Nax's crt1.o/crti.o/crtn.o so
+# gcc's own start files are used exactly once. Add -no-pie.
+args="-no-pie"
+for a in "$@"; do
+  case "$a" in
+    --no-warn-mismatch|--no-warn-search-mismatch) ;;
+    */crt1.o|*/crti.o|*/crtn.o) ;;
+    *) args="$args '$a'" ;;
+  esac
+done
+eval "exec /usr/bin/gcc $args"
