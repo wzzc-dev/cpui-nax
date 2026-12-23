@@ -92,12 +92,22 @@ output, phase, root, hello_bin, tmp, hello_peak_kib, hello_elapsed, startup_tmp 
 
 def parse_kv(path, prefix):
     # Accumulate across ALL lines starting with prefix (later lines may add
-    # extra detail fields, e.g. the list_scroll final_offset line).
+    # extra detail fields, e.g. the list_scroll final_offset line). The
+    # prefix may name a whole `key=` field (e.g. 'hello_parallel_workers=')
+    # in which case the value follows the prefix on the same token.
     d = {}
     with open(path) as f:
         for line in f:
             if line.startswith(prefix):
-                for tok in line.strip().split()[1:]:
+                toks = line.strip().split()
+                if prefix.endswith('=') and toks:
+                    k, v = toks[0].split('=', 1)
+                    try: d[k] = int(v)
+                    except ValueError:
+                        try: d[k] = float(v)
+                        except ValueError: d[k] = v
+                    toks = toks[1:]
+                for tok in toks:
                     if '=' in tok:
                         k, v = tok.split('=', 1)
                         try: d[k] = int(v)
@@ -147,10 +157,10 @@ startup = parse_kv(os.path.join(tmp, 'startup.log'), 'startup ')
 hello_idle = parse_kv(os.path.join(tmp, 'hello.log'), 'hello_idle ')
 hello_t1 = parse_kv(os.path.join(tmp, 'hello_t1.log'), 'hello_full ')
 hello_t4 = parse_kv(os.path.join(tmp, 'hello_t4.log'), 'hello_full ')
-hello_t4_workers = parse_kv(os.path.join(tmp, 'hello_t4.log'), 'hello_parallel_workers ')
+hello_t4_workers = parse_kv(os.path.join(tmp, 'hello_t4.log'), 'hello_parallel_workers=')
 raster_t1 = parse_kv(os.path.join(tmp, 'raster_t1.log'), 'raster ')
 raster_t4 = parse_kv(os.path.join(tmp, 'raster_t4.log'), 'raster ')
-raster_t4_started = parse_kv(os.path.join(tmp, 'raster_t4.log'), 'raster_parallel_started ')
+raster_t4_started = parse_kv(os.path.join(tmp, 'raster_t4.log'), 'raster_parallel_started=')
 
 def verdict(measured, claim, unit, lower_is_better=True):
     if measured is None:
@@ -239,7 +249,7 @@ results = {
                 "min_ms": (hello_t1.get('min_ns', 0) / 1e6) if hello_t1 else None,
             },
             "hello_threads_4": {
-                "parallel_workers": hello_t4_workers.get('parallel_workers'),
+                "parallel_workers": hello_t4_workers.get('hello_parallel_workers'),
                 "median_ms": (hello_t4.get('median_ns', 0) / 1e6) if hello_t4 else None,
                 "mean_ms": (hello_t4.get('mean_ns', 0) / 1e6) if hello_t4 else None,
                 "min_ms": (hello_t4.get('min_ns', 0) / 1e6) if hello_t4 else None,
@@ -251,7 +261,7 @@ results = {
                 "min_ms": (raster_t1.get('min_ns', 0) / 1e6) if raster_t1 else None,
             },
             "raster_threads_4": {
-                "parallel_started": raster_t4_started.get('started'),
+                "parallel_started": raster_t4_started.get('raster_parallel_started'),
                 "median_ms": (raster_t4.get('median_ns', 0) / 1e6) if raster_t4 else None,
                 "mean_ms": (raster_t4.get('mean_ns', 0) / 1e6) if raster_t4 else None,
                 "min_ms": (raster_t4.get('min_ns', 0) / 1e6) if raster_t4 else None,
