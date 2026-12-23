@@ -1307,6 +1307,7 @@ fn overlay_index(ptr<ui_t> ui, int trigger_id):int {
     st.overlay_ids.push(trigger_id)
     st.overlay_flags.push(0)
     st.overlay_panel_ids.push(-1)
+    st.overlay_panel_owners.push(trigger_id)
     st.overlay_changed_pend.push(0)
     st.overlay_closed_pend.push(0)
     return idx
@@ -1344,6 +1345,31 @@ fn overlay_record_panel(ptr<ui_t> ui, int trigger_id, int panel_idx) {
     var st = ui.state_p as ptr<context_state_t>
     var i = overlay_index(ui, trigger_id)
     st.overlay_panel_ids[i] = panel_idx
+}
+
+// Record which menu system a panel belongs to (its panel_owner), so
+// outside-click checks can recognize submenu panels.
+fn overlay_record_panel_owner(ptr<ui_t> ui, int trigger_id, int panel_idx, int panel_owner) {
+    overlay_record_panel(ui, trigger_id, panel_idx)
+    var st = ui.state_p as ptr<context_state_t>
+    var i = overlay_find(ui, trigger_id)
+    if i >= 0 && i < st.overlay_panel_owners.len() {
+        st.overlay_panel_owners[i] = panel_owner
+    }
+}
+
+// True when the pointer is over any previously laid-out panel that belongs
+// to the given owner (its own panel or a submenu panel).
+fn overlay_pointer_in_owned_panel(ptr<ui_t> ui, int owner, core.point_t p):bool {
+    var st = ui.state_p as ptr<context_state_t>
+    for int i = 0; i < st.overlay_ids.len(); i += 1 {
+        if i >= st.overlay_panel_owners.len() || st.overlay_panel_owners[i] != owner { continue }
+        var pid = st.overlay_panel_ids[i]
+        if pid >= 0 && pid < st.prev_rects.len() && st.prev_rects[pid].w > 0.0 && st.prev_rects[pid].contains(p.x, p.y) {
+            return true
+        }
+    }
+    return false
 }
 
 fn overlay_mark_changed(ptr<ui_t> ui, int trigger_id) {
@@ -1483,7 +1509,46 @@ fn select_click_outside(ptr<ui_t> ui, int idx, core.rect_t trigger_rect):bool {
     if trigger_rect.w > 0.0 && trigger_rect.contains(px, py) { return false }
     var panel_rect = overlay_prev_panel_rect(ui, idx)
     if panel_rect.w > 0.0 && panel_rect.contains(px, py) { return false }
+    // A pointer entering a submenu panel is still inside this menu system;
+    // closing here would rebuild the parent panel without the submenu.
+    if overlay_pointer_in_owned_panel(ui, idx, inp.pointer) { return false }
     return true
+}
+
+// Context-menu anchor captured when the menu opens. Reused for every
+// rebuild while open so the panel does not chase the live pointer.
+fn overlay_anchor_get(ptr<ui_t> ui, int owner):core.rect_t {
+    var st = ui.state_p as ptr<context_state_t>
+    for int i = 0; i < st.overlay_anchor_ids.len(); i += 1 {
+        if st.overlay_anchor_ids[i] == owner { return st.overlay_anchor_rects[i] }
+    }
+    return core.rect_t{}
+}
+
+fn overlay_anchor_set(ptr<ui_t> ui, int owner, core.rect_t anchor) {
+    var st = ui.state_p as ptr<context_state_t>
+    for int i = 0; i < st.overlay_anchor_ids.len(); i += 1 {
+        if st.overlay_anchor_ids[i] == owner {
+            st.overlay_anchor_rects[i] = anchor
+            return
+        }
+    }
+    st.overlay_anchor_ids.push(owner)
+    st.overlay_anchor_rects.push(anchor)
+}
+
+fn overlay_anchor_clear(ptr<ui_t> ui, int owner) {
+    var st = ui.state_p as ptr<context_state_t>
+    [int] ids = []
+    [core.rect_t] rects = []
+    for int i = 0; i < st.overlay_anchor_ids.len(); i += 1 {
+        if st.overlay_anchor_ids[i] != owner {
+            ids.push(st.overlay_anchor_ids[i])
+            rects.push(st.overlay_anchor_rects[i])
+        }
+    }
+    st.overlay_anchor_ids = ids
+    st.overlay_anchor_rects = rects
 }
 
 fn ensure_select(select_t b) {

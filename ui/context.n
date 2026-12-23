@@ -489,6 +489,7 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
         st.focus_visible = true
     }
 
+    ctx_flush_pending_toggles(self)
     app.ui(&u)
     // ui.set_zoom() called during the build applies immediately: recompute the
     // logical viewport and root rect before layout and rasterization.
