@@ -5,7 +5,7 @@
 本仓库当前状态（阶段 6 收尾）：
 
 - 12 个示例全部编译通过；`hello/gallery/catalog/list`（验收要求的 4 个）以及 `overlay/i18n` 实际运行并写出 PNG/JSON。
-- 内置 Nax 测试套件 12/12 通过（`All 12 tests passed.`）。
+- 内置 Nax 测试套件 38/38 通过（12 个单元测试 + 26 个集成测试）且 6 张像素快照全部精确匹配（`scripts/test.sh` 一键汇总）。
 - 组件、主题、Fluent i18n、窗口选项、CPU 渲染管线、无头离屏输出与平台 stub 均已落地。
 - 详细变更与适配决策见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -20,13 +20,13 @@
 固定工具链由 `scripts/nax.sh` 包装（默认 `NAX_ROOT=/home/chuang/Code/NaxUI/.toolchain/nax-src`，可通过 `NAX` 或 `NAX_ROOT` 覆盖）。所有命令都在仓库根目录执行：
 
 ```bash
-# 构建单个示例：scripts/build.sh <入口.n> [输出二进制]
+# 运行单个示例：scripts/build.sh <入口.n> [输出二进制]
 ./scripts/build.sh examples/hello/hello.n /tmp/hello
 
 # 运行 hello 并输出离屏 PNG 和帧 JSON
 /tmp/hello --png /tmp/hello.png --json /tmp/hello.json
 
-# 运行内置测试套件（默认 tests/tests.n）
+# 运行全部测试：单元 + 集成 + 像素快照，任一失败返回非零
 ./scripts/test.sh
 ```
 
@@ -334,14 +334,17 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 
 ## 测试
 
-内置测试位于 `tests/tests.n`（入口文件 `mod tests`），使用 Nax 的内嵌 `test '<描述>' { ... }` 块与 `testing` 模块：
+`scripts/test.sh` 一键聚合三套测试，任一失败返回非零并打印汇总：
 
 ```bash
-./scripts/test.sh              # 默认 tests/tests.n，输出 All 12 tests passed.，失败时返回非零
-./scripts/test.sh tests/tests.n
+./scripts/test.sh              # 单元 + 集成 + 像素快照
 ```
 
-**重要**：固定版本 Nax 编译器在断言失败时仍可能返回退出码 0，因此 `scripts/test.sh` 会捕获输出并检查 `testing.ASSERTION_FAILED`、`FAILED`、`N failed.` 与 `All N tests passed.` 摘要；失败时脚本本身返回非零。该守卫已用临时错误断言探针验证过（探针已删除）。
+| 套件 | 入口 | 内容 |
+|---|---|---|
+| 单元 | `tests/tests.n`（入口 `mod tests`） | 12 个测试：布局、样式、主题、组件交互、文本、locale/Fluent、CPU 渲染、脏矩形、平台、窗口、Overlay 定位 |
+| 集成 | `tests/integration/integration.n`（入口 `mod integration`） | 26 个测试：虚拟列表/滚动、排序与选择、焦点/按键/编辑、日历/组合框/颜色选择器、对话框/sheet/drawer/告警/Toast、菜单、浮动面板/可调尺寸/排序/拖拽、分页、表单、导航、变体等，见下方覆盖表 |
+| 像素快照 | `scripts/snapshot.sh` + `tests/snapshots/*.png` | 6 张 golden PNG，逐像素与当前渲染对比，容差为精确（0 个不同像素） |
 
 ## 性能
 
@@ -402,6 +405,99 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 
 ## 测试
 
+**重要**：固定版本 Nax 编译器在断言失败时仍可能返回退出码 0，因此 `scripts/test.sh` 会捕获每个套件的输出并检查 `testing.ASSERTION_FAILED`、`FAILED`、`N failed.` 与 `All N tests passed.` 摘要；失败时脚本本身返回非零。
+
+### 像素快照 harness
+
+`scripts/snapshot.sh` 为每个代表性示例构建一次、用现有 `--png/--json/--width/--height`（主题示例用 `--appearance dark`，list 示例自定 900×640）参数渲染一帧离屏 PNG，再用纯标准库 Python 脚本 `scripts/png_diff.py` 与 `tests/snapshots/<name>.png` 逐像素比较：
+
+```bash
+./scripts/snapshot.sh            # 对比 golden（默认容差：0 个不同像素）
+./scripts/snapshot.sh --update   # 重新生成 golden（仅在肉眼确认帧非空后执行）
+./scripts/snapshot.sh --max-diff N   # 放宽容差（仅调试用）
+```
+
+| 示例 | 主题 | 尺寸 | 最少节点 |
+|---|---|---|---|
+| hello | light（`--theme`） | 800×600 | 5 |
+| gallery | light（`--theme`） | 900×1400 | 20 |
+| catalog | light（默认） | 900×760 | 20 |
+| list | light（`--theme`） | 900×640 | 20 |
+| canvas | light（`--theme`） | 800×640 | 10 |
+| theme | dark（`--appearance`） | 900×600 | 20 |
+
+容差取精确 0 的依据：软件渲染确定性已验证——同一构建渲染两次得到字节完全一致的 PNG；harness 拒绝节点数不足的空帧，golden 更新后需复核非空。`--update` 产物与当前渲染均写入 `out/snapshots/`（已 gitignore），golden 必须提交。
+
+### 上游 cpui 73 类测试 → cpui-nax 覆盖对照
+
+集成测试只断言当前 API 实际具备的行为；上游有而 cpui-nax 尚无的类别写为显式未覆盖，不写假测试。状态：✅ 覆盖、⚠️ 部分覆盖、❌ 未覆盖。
+
+| 上游类别 | 状态 | cpui-nax 依据 |
+|---|---|---|
+| layout_model | ✅ | `tests/tests.n` 布局/网格；集成列表虚拟化指标 |
+| states | ✅ | checkbox/switch/toggle/radio/segment/tab 绑定 |
+| focus | ✅ | 按钮 SPACE/ENTER 激活、输入焦点 |
+| keys | ✅ | number/time 箭头步进、文本 BACKSPACE/ENTER |
+| editing | ✅ | text_input/textarea 输入、提交、换行 |
+| scrollbars | ⚠️ | 滚动偏移/指标/scroll_to_row/scroll_to_end；原生滚动条绘制未单独断言 |
+| scroll_smooth | ❌ | `style_t.scroll_smooth()` 为 no-op（`core/style.n`），无平滑动画 |
+| selection | ✅ | 单选/多选（plain 与 command-click） |
+| table_selection | ✅ | table `.selected()`/`.selection()` |
+| sorting | ✅ | header 点击 asc→desc→none 循环 |
+| theme | ✅ | light/dark/accent/缩放/文本缩放/context 解析 |
+| locale | ✅ | 内建 locale + Fluent 解析/渲染/plural/切换 |
+| form | ✅ | `form()`/`field()` label/必填/描述/错误 + 输入绑定 |
+| dialog | ✅ | `dialog()` 打开/ESCAPE 解除 |
+| popups | ✅ | popover/Tooltip 打开与悬停 |
+| menu_bar | ✅ | 打开 + action/`.clicked()` 双触发 |
+| submenu | ⚠️ | 悬停展开嵌套项；点击嵌套项不触发 action（已知缺陷，见下） |
+| tree | ✅ | default_open、选择、chevron 折叠 |
+| steps | ✅ | completed/current/upcoming tone |
+| pagination | ✅ | 0 基页码、点击切换、changed |
+| number | ⚠️ | 箭头步进/输入追加/钳制；键盘步进被双 finalize 重复应用（已知缺陷） |
+| color_picker | ✅ | 触发打开、4 通道、预设、绑定色更新 |
+| combobox | ✅ | 触发打开 3 选项、选择绑定 |
+| rich_text | ✅ | runs 渲染、link 点击 key |
+| rounded_clip | ⚠️ | `rounded()`+`overflow_hidden()` 字段与节点；裁剪像素未单独断言 |
+| transform | ❌ | `container_t.scale()/translate()` 只写 `style` 字段，layout/paint 不消费 |
+| zoom | ✅ | context zoom 钳制 0.5–3.0、逻辑尺寸变化 |
+| windows | ✅ | open/position/size/minimize/maximize/hide/close/request-close |
+| variants | ✅ | button 6 变体 code 与点击 |
+| design | ✅ | theme 尺寸/半径/密度字段、gallery/catalog 快照 |
+| api | ✅ | 各 builder 的响应与 changed 语义（集成套件全覆盖） |
+| values | ✅ | 绑定值类型 int/f32/string/bool/日期/颜色 |
+| actions | ✅ | menu action、alert confirmed、rich_text key |
+| requests | ⚠️ | 窗口请求（open/position/size/close）已覆盖；应用级请求通道未单独测试 |
+| parallel | ❌ | `offscreen_t.with_threads` 记录请求但 `parallel_workers()` 恒为 1 |
+| partial | ✅ | 脏矩形只重绘伤害区域并保留外部像素 |
+| stick_to_end | ✅ | 列表初始钉在 max_offset、滚轮离开后跟随 |
+| skeleton | ✅ | skeleton 占位节点渲染 |
+| password | ❌ | 无 password 控件，仅 locale `show/hide_password` 文案 |
+| paths | ❌ | 无路径/文件对话框 API（platform 仅剪贴板/屏幕/语言查询） |
+| local | ❌ | 无本地存储/持久化 API |
+| bidi | ❌ | 文本管线无 RTL/bidi 布局（见已知限制） |
+| caret | ⚠️ | IME caret API（`ime_caret`/`set_ime_caret`）与 canvas preedit 已测；文本编辑 caret 移动未测 |
+| focus_return | ❌ | 关闭对话框后焦点不回填原控件（无 focus_return 机制） |
+| modal_focus | ❌ | 对话框无焦点陷阱 |
+| sheet | ✅ | 全宽面板几何（0,20,400×280）、ESCAPE 解除 |
+| drawer | ✅ | 侧边面板打开、内容构建 |
+| floating_panel | ✅ | 标题拖动移动绑定点 |
+| pointer_dnd | ✅ | drag_source/drop_target 悬停与投放 payload |
+| resizable | ✅ | handle 拖动改变绑定尺寸 |
+| reorderable | ✅ | 拾取/移动 from→to |
+| touch_select | ❌ | 无触摸选择 API |
+| text_menu | ❌ | 无文本右键菜单 API |
+| indicator | ❌ | 无 indicator 控件（steps/pagination 为其近似） |
+| empty | ✅ | `empty()` 标题/图标/描述 |
+| kbd | ✅ | `kbd()` 渲染 |
+| access tree | ❌ | `aria_*` 仅存于 node，未暴露给操作系统 |
+| real IME | ❌ | 仅 preedit/caret 状态，无原生 OS IME 桥接 |
+| JPEG/WebP | ❌ | `from_jpeg`/`from_webp` 为 null stub |
+
+**已知缺陷（仅记录，未修复）**：(1) `context_menu` 每帧按当前指针重新锚定面板，release 时面板已移位，项点击不触发 action；(2) 父菜单在指针进入子菜单面板时关闭，嵌套项点击不触发 action；(3) `ui_finalize_node` 中途重载 `n` 丢失 `finalized_v`，第二遍 `ui_finalize_all` 会重复应用 number_input 箭头步进；(4) accordion/collapsible 状态在 release 帧翻转、正文在下一帧才构建。
+
+12 个单元测试覆盖：
+
 1. 布局：padding、gap、固定尺寸、row/column、justify、grid 列分配。
 2. 样式：sizing、spacing、绘制字段、文本继承字段。
 3. 主题：light/dark、accent、字体/半径/密度/缩放、context 解析。
@@ -452,9 +548,8 @@ i18n/      Fluent 解析、翻译表与渲染
 platform/  平台后端信息与 Linux headless/其他 stub、剪贴板/屏幕/语言查询
 examples/  12 个可构建示例（hello/gallery/catalog/list/canvas/icons/theme/
            windows/overlay/i18n/interaction/data）
-tests/     内嵌 Nax 测试套件（tests.n）
-scripts/   build.sh / nax.sh / test.sh / bench.sh / gen_font.py
-benchmarks/ bench.n 性能基准程序与 results-before/after.json 实测结果
+tests/     内嵌 Nax 测试套件（tests.n 单元 + integration/integration.n 集成 + snapshots/ golden）
+scripts/   build.sh / nax.sh / test.sh / snapshot.sh / png_diff.py / gen_font.py
 ```
 
 ---
