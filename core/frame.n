@@ -1,5 +1,7 @@
 mod core
 
+import "font_ft.x"
+
 
 // ---------------------------------------------------------------------------
 // Software framebuffer (Canvas) and drawing surface (Frame).
@@ -738,8 +740,92 @@ pub fn frame_t.measure(*self, font_t font, string text):f32 {
     return text_measure_width(font, text)
 }
 
+// FreeType path: renders each codepoint through the glyph cache and
+// alpha-blends the grayscale coverage into the canvas, clipped to
+// bounds_clip() (blend_at itself does not check clips).
+pub fn frame_t.text_ft(*self, font_t font, point_t at, string text, color_t color) {
+    var c = self.canvas_p as ptr<canvas_t>
+    var scale = self.scale_v
+    var line_h = font_line_height(font)
+    var pixel_size = (font.size_v * scale + 0.5) as int
+    if pixel_size < 1 { pixel_size = 1 }
+    var clip = c.bounds_clip()
+    var cx0 = floor_i(clip.x)
+    var cy0 = floor_i(clip.y)
+    var cx1 = ceil_i(clip.right())
+    var cy1 = ceil_i(clip.bottom())
+    var x0 = at.x
+    var cur_x = at.x
+    var cur_y = at.y
+    int i = 0
+    for i < text.len() {
+        var cp = text_decode_at(text, i)
+        var step = text_seq_len(text, i)
+        if cp == 10 {
+            cur_x = x0
+            cur_y += line_h
+            i += step
+            continue
+        }
+        var adv = 0.0 as f32
+        var face_id = ft_face_for(font)
+        var g = font_ft.ft_glyph(face_id, cp, pixel_size, &adv)
+        if !g.present {
+            // CJK fallback face, then the hollow-box fallback.
+            if cp >= 0x2E80 {
+                g = font_ft.ft_glyph(ft_cjk_face_for(font), cp, pixel_size, &adv)
+            }
+            if !g.present {
+                if cp >= 0x80 {
+                    var bx = cur_x * scale
+                    var by = (cur_y + (line_h - font.size_v) * 0.5) * scale
+                    var bw = font.size_v * 0.8 * scale
+                    var bh = font.size_v * 0.8 * scale
+                    var t = font.size_v * 0.08 * scale
+                    if t < 1.0 { t = 1.0 }
+                    c.line(bx, by, bx + bw, by, t, color)
+                    c.line(bx + bw, by, bx + bw, by + bh, t, color)
+                    c.line(bx + bw, by + bh, bx, by + bh, t, color)
+                    c.line(bx, by + bh, bx, by, t, color)
+                }
+                cur_x += glyph_advance(font, cp)
+                i += step
+                continue
+            }
+        }
+        if g.width > 0 && g.rows > 0 {
+            // Glyph origin: baseline at cur_y + ascent (logical), ink top
+            // is bitmap_top pixels above the baseline (physical).
+            var ox = (cur_x * scale) as int + g.left
+            var oy = ((cur_y + font.size_v * 0.88) * scale) as int - g.top
+            for int gy = 0; gy < g.rows; gy += 1 {
+                var py = oy + gy
+                if py < cy0 || py >= cy1 { continue }
+                for int gx = 0; gx < g.width; gx += 1 {
+                    var px = ox + gx
+                    if px < cx0 || px >= cx1 { continue }
+                    var cov = g.cov[gy * g.pitch + gx] as f32 / 255.0
+                    if cov > 0.0 {
+                        c.blend_at(px, py, color, cov)
+                    }
+                }
+            }
+        }
+        if adv > 0.0 {
+            cur_x += adv / scale
+        } else {
+            cur_x += glyph_advance(font, cp)
+        }
+        i += step
+    }
+}
+
 // Draws one line (newlines advance downward). `at` is the top-left of the line box.
 pub fn frame_t.text(*self, font_t font, point_t at, string text, color_t color) {
+    if font_ft.ft_available() {
+        self.text_ft(font, at, text, color)
+        return
+    }
     var c = self.canvas_p as ptr<canvas_t>
     var scale = self.scale_v
     var cell = font.size_v / 9.0

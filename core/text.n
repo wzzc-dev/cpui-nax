@@ -1,9 +1,13 @@
 mod core
 
 import fmt
+import "font_ft.x"
 
 // ---------------------------------------------------------------------------
-// Text metrics and the built-in bitmap font (core/font_data.n)
+// Text metrics and the built-in bitmap font (core/font_data.n).
+// When FreeType is available (see font_ft.x) advances come from real
+// font files; the bitmap font stays as the fallback and its metrics are
+// the documented approximation used whenever FreeType is unavailable.
 // ---------------------------------------------------------------------------
 
 pub type size_t = struct {
@@ -116,7 +120,85 @@ pub fn text_codepoint_count(string s):int {
     return n
 }
 
+// Decodes the UTF-8 codepoint starting at byte `pos`. Returns the codepoint
+// and the byte length consumed; invalid sequences yield the byte itself.
+fn text_decode_at(string s, int pos):int {
+    var b0 = s[pos] as int
+    if b0 < 0x80 { return b0 }
+    var need = 0
+    if b0 >= 0xC2 && b0 < 0xE0 {
+        need = 1
+    } else if b0 >= 0xE0 && b0 < 0xF0 {
+        need = 2
+    } else if b0 >= 0xF0 && b0 < 0xF5 {
+        need = 3
+    } else {
+        return b0
+    }
+    if pos + need >= s.len() { return b0 }
+    var cp = b0 & (0x7F >> (need + 1))
+    for int k = 1; k <= need; k += 1 {
+        var bk = s[pos + k] as int
+        if bk < 0x80 || bk >= 0xC0 { return b0 }
+        cp = (cp << 6) | (bk & 0x3F)
+    }
+    return cp
+}
+
+// Byte length of the UTF-8 sequence starting at `pos`.
+fn text_seq_len(string s, int pos):int {
+    var b0 = s[pos] as int
+    if b0 < 0x80 { return 1 }
+    if b0 >= 0xC2 && b0 < 0xE0 { return 2 }
+    if b0 >= 0xE0 && b0 < 0xF0 { return 3 }
+    if b0 >= 0xF0 && b0 < 0xF5 { return 4 }
+    return 1
+}
+
+fn ft_face_for(font_t font):int {
+    var bold = font.weight_v == font_weight_t.SEMIBOLD || font.weight_v == font_weight_t.BOLD || font.weight_v == font_weight_t.EXTRABOLD || font.weight_v == font_weight_t.BLACK
+    if font.kind == font_kind_t.MONO {
+        if bold { return font_ft.FT_FACE_MONO_BOLD }
+        return font_ft.FT_FACE_MONO
+    }
+    if bold && font.italic_v { return font_ft.FT_FACE_UI_BOLD_ITALIC }
+    if bold { return font_ft.FT_FACE_UI_BOLD }
+    if font.italic_v { return font_ft.FT_FACE_UI_ITALIC }
+    return font_ft.FT_FACE_UI
+}
+
+fn ft_cjk_face_for(font_t font):int {
+    if font.weight_v == font_weight_t.SEMIBOLD || font.weight_v == font_weight_t.BOLD || font.weight_v == font_weight_t.EXTRABOLD || font.weight_v == font_weight_t.BLACK {
+        return font_ft.FT_FACE_CJK_BOLD
+    }
+    return font_ft.FT_FACE_CJK
+}
+
+fn ft_advance(font_t font, int code, int pixel_size):f32 {
+    var adv = 0.0 as f32
+    var g = font_ft.ft_glyph(ft_face_for(font), code, pixel_size, &adv)
+    if g.present && adv > 0.0 {
+        return adv
+    }
+    if code >= 0x2E80 {
+        var g2 = font_ft.ft_glyph(ft_cjk_face_for(font), code, pixel_size, &adv)
+        if g2.present && adv > 0.0 {
+            return adv
+        }
+    }
+    return 0.0
+}
+
 pub fn glyph_advance(font_t font, int code):f32 {
+    var pixel_size = (font.size_v + 0.5) as int
+    if pixel_size < 1 { pixel_size = 1 }
+    if font_ft.ft_available() {
+        var adv = ft_advance(font, code, pixel_size)
+        if adv > 0.0 {
+            return adv
+        }
+    }
+    // Bitmap fallback metrics.
     if code < 32 || code > 126 {
         return font.size_v * 1.0
     }
@@ -129,21 +211,28 @@ pub fn glyph_advance(font_t font, int code):f32 {
     return font.size_v * 6.0 / 9.0
 }
 
-// Measured width of a single line, in logical pixels.
+// Measured width of a single line, in logical pixels. Decodes UTF-8
+// codepoints so non-ASCII text is measured per glyph, not per byte.
 pub fn text_measure(font_t font, string text):size_t {
     f32 w = 0.0
-    for int i = 0; i < text.len(); i += 1 {
-        var b = text[i] as int
-        if b >= 0x80 && b < 0xC0 {
-            continue
-        }
-        if b >= 0x80 {
-            w += font.size_v * 1.0
-        } else {
-            w += glyph_advance(font, b)
-        }
+    int i = 0
+    for i < text.len() {
+        var cp = text_decode_at(text, i)
+        w += glyph_advance(font, cp)
+        i += text_seq_len(text, i)
     }
     return size_t{w: w, h: font_line_height(font)}
+}
+
+// True when FreeType is usable for rendering and measurement.
+pub fn text_backend_freetype():bool {
+    return font_ft.ft_available()
+}
+
+// Name of the primary FreeType face file currently in use ('' if unavailable).
+pub fn text_backend_face_path():string {
+    if !font_ft.ft_available() { return '' }
+    return font_ft.ft_face_path(font_ft.FT_FACE_UI)
 }
 
 pub fn text_measure_width(font_t font, string text):f32 {
