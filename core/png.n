@@ -7,10 +7,10 @@ import syscall
 // PNG encoding (RGBA 8-bit, uncompressed deflate blocks) and file output.
 // ---------------------------------------------------------------------------
 
-fn crc32_bytes([u8] bytes):u32 {
-    var crc = 0xffffffff as u32
-    for int i = 0; i < bytes.len(); i += 1 {
-        crc = crc ^ (bytes[i] as u32)
+fn crc32_table():[u32] {
+    [u32] table = vec<u32>.new(0, 256)
+    for int i = 0; i < 256; i += 1 {
+        var crc = i as u32
         for int k = 0; k < 8; k += 1 {
             if (crc & 1 as u32) != 0 {
                 crc = (crc >> 1 as u32) ^ (0xEDB88320 as u32)
@@ -18,42 +18,68 @@ fn crc32_bytes([u8] bytes):u32 {
                 crc = crc >> 1 as u32
             }
         }
+        table[i] = crc
     }
+    return table
+}
+
+fn crc32_update([u32] table, u32 crc, [u8] bytes):u32 {
+    for int i = 0; i < bytes.len(); i += 1 {
+        crc = table[(crc ^ bytes[i] as u32) & 255] ^ (crc >> 8 as u32)
+    }
+    return crc
+}
+
+fn crc32_bytes([u8] bytes):u32 {
+    var crc = crc32_update(crc32_table(), 0xffffffff as u32, bytes)
     return crc ^ (0xffffffff as u32)
 }
 
 fn adler32_bytes([u8] bytes):u32 {
     var s1 = 1 as u32
     var s2 = 0 as u32
-    for int i = 0; i < bytes.len(); i += 1 {
-        s1 = (s1 + bytes[i] as u32) % (65521 as u32)
-        s2 = (s2 + s1) % (65521 as u32)
+    int i = 0
+    for true {
+        if i >= bytes.len() { break }
+        // Defer the modulo: 5552 bytes keeps s2 below 2^32 before reduction.
+        int end = i + 5552
+        if end > bytes.len() {
+            end = bytes.len()
+        }
+        for int j = i; j < end; j += 1 {
+            s1 += bytes[j] as u32
+            s2 += s1
+        }
+        s1 = s1 % (65521 as u32)
+        s2 = s2 % (65521 as u32)
+        i = end
     }
     return (s2 << 16 as u32) | s1
 }
 
 fn png_chunk([u8] chunk_type, [u8] data):[u8] {
-    [u8] body = []
-    for int i = 0; i < chunk_type.len(); i += 1 {
-        body.push(chunk_type[i])
-    }
-    for int i = 0; i < data.len(); i += 1 {
-        body.push(data[i])
-    }
-    var crc = crc32_bytes(body)
-    [u8] out = []
+    // CRC covers chunk_type + data; compute it in two passes so the
+    // intermediate body copy is not materialized.
+    [u32] table = crc32_table()
+    var crc = crc32_update(table, 0xffffffff as u32, chunk_type)
+    crc = crc32_update(table, crc, data)
+    crc = crc ^ (0xffffffff as u32)
     var total = data.len()
-    out.push(((total >> 24) & 255) as u8)
-    out.push(((total >> 16) & 255) as u8)
-    out.push(((total >> 8) & 255) as u8)
-    out.push((total & 255) as u8)
-    for int i = 0; i < body.len(); i += 1 {
-        out.push(body[i])
+    [u8] out = vec<u8>.new(0, 12 + total)
+    out[0] = ((total >> 24) & 255) as u8
+    out[1] = ((total >> 16) & 255) as u8
+    out[2] = ((total >> 8) & 255) as u8
+    out[3] = (total & 255) as u8
+    for int i = 0; i < chunk_type.len(); i += 1 {
+        out[4 + i] = chunk_type[i]
     }
-    out.push(((crc >> 24) & 255) as u8)
-    out.push(((crc >> 16) & 255) as u8)
-    out.push(((crc >> 8) & 255) as u8)
-    out.push((crc & 255) as u8)
+    for int i = 0; i < total; i += 1 {
+        out[4 + chunk_type.len() + i] = data[i]
+    }
+    out[4 + chunk_type.len() + total] = ((crc >> 24) & 255) as u8
+    out[5 + chunk_type.len() + total] = ((crc >> 16) & 255) as u8
+    out[6 + chunk_type.len() + total] = ((crc >> 8) & 255) as u8
+    out[7 + chunk_type.len() + total] = (crc & 255) as u8
     return out
 }
 
@@ -61,9 +87,10 @@ fn png_chunk([u8] chunk_type, [u8] data):[u8] {
 pub fn png_raw_scanlines(canvas_t canvas):[u8] {
     int w = canvas.width_v
     int h = canvas.height_v
-    [u8] raw = []
+    [u8] raw = vec<u8>.new(0, h * (w * 4 + 1))
     for int y = 0; y < h; y += 1 {
-        raw.push(0 as u8)
+        int row = y * (w * 4 + 1)
+        raw[row] = 0 as u8
         for int x = 0; x < w; x += 1 {
             var packed = canvas.pixels[y * w + x]
             var c = color_t.unpack(packed)
@@ -79,97 +106,124 @@ pub fn png_raw_scanlines(canvas_t canvas):[u8] {
                 if g > 255 { g = 255 }
                 if b > 255 { b = 255 }
             }
-            raw.push(r as u8)
-            raw.push(g as u8)
-            raw.push(b as u8)
-            raw.push(a as u8)
+            int off = row + 1 + x * 4
+            raw[off] = r as u8
+            raw[off + 1] = g as u8
+            raw[off + 2] = b as u8
+            raw[off + 3] = a as u8
         }
     }
     return raw
 }
 
 fn zlib_stored([u8] raw):[u8] {
-    [u8] z = []
-    z.push(0x78 as u8)
-    z.push(0x01 as u8)
     int n = raw.len()
-    int pos = 0
-    if n == 0 {
-        z.push(0x01 as u8)
-        z.push(0 as u8)
-        z.push(0 as u8)
-        z.push(255 as u8)
-        z.push(255 as u8)
+    int blocks = (n + 65534) / 65535
+    if blocks == 0 {
+        blocks = 1
     }
+    [u8] z = vec<u8>.new(0, n + 2 + blocks * 5 + 4)
+    var zp = 0
+    z[zp] = 0x78 as u8
+    zp += 1
+    z[zp] = 0x01 as u8
+    zp += 1
+    if n == 0 {
+        z[zp] = 0x01 as u8
+        zp += 1
+        z[zp] = 0 as u8
+        zp += 1
+        z[zp] = 0 as u8
+        zp += 1
+        z[zp] = 255 as u8
+        zp += 1
+        z[zp] = 255 as u8
+        zp += 1
+    }
+    var rp = 0
     for true {
-        if pos >= n { break }
-        var remain = n - pos
+        if rp >= n { break }
+        var remain = n - rp
         var chunk = remain
         if chunk > 65535 { chunk = 65535 }
-        var last = pos + chunk >= n
+        var last = rp + chunk >= n
         var hdr = 0x00 as u8
         if last { hdr = 0x01 as u8 }
-        z.push(hdr)
-        z.push((chunk & 255) as u8)
-        z.push(((chunk >> 8) & 255) as u8)
+        z[zp] = hdr
+        zp += 1
+        z[zp] = (chunk & 255) as u8
+        zp += 1
+        z[zp] = ((chunk >> 8) & 255) as u8
+        zp += 1
         var nlen = (65535 - chunk) & 65535
-        z.push((nlen & 255) as u8)
-        z.push(((nlen >> 8) & 255) as u8)
+        z[zp] = (nlen & 255) as u8
+        zp += 1
+        z[zp] = ((nlen >> 8) & 255) as u8
+        zp += 1
+        var start = zp
         for int i = 0; i < chunk; i += 1 {
-            z.push(raw[pos + i])
+            z[start + i] = raw[rp + i]
         }
-        pos += chunk
+        zp += chunk
+        rp += chunk
     }
     var ad = adler32_bytes(raw)
-    z.push(((ad >> 24) & 255) as u8)
-    z.push(((ad >> 16) & 255) as u8)
-    z.push(((ad >> 8) & 255) as u8)
-    z.push((ad & 255) as u8)
+    z[zp] = ((ad >> 24) & 255) as u8
+    zp += 1
+    z[zp] = ((ad >> 16) & 255) as u8
+    zp += 1
+    z[zp] = ((ad >> 8) & 255) as u8
+    zp += 1
+    z[zp] = (ad & 255) as u8
+    zp += 1
     return z
 }
 
 pub fn png_encode(canvas_t canvas):[u8] {
-    [u8] out = []
-    [u8] sig = [137 as u8, 80 as u8, 78 as u8, 71 as u8, 13 as u8, 10 as u8, 26 as u8, 10 as u8]
-    for int i = 0; i < sig.len(); i += 1 {
-        out.push(sig[i])
-    }
-
     var w = canvas.width_v
     var h = canvas.height_v
-    [u8] ihdr = []
-    ihdr.push(((w >> 24) & 255) as u8)
-    ihdr.push(((w >> 16) & 255) as u8)
-    ihdr.push(((w >> 8) & 255) as u8)
-    ihdr.push((w & 255) as u8)
-    ihdr.push(((h >> 24) & 255) as u8)
-    ihdr.push(((h >> 16) & 255) as u8)
-    ihdr.push(((h >> 8) & 255) as u8)
-    ihdr.push((h & 255) as u8)
-    ihdr.push(8 as u8)
-    ihdr.push(6 as u8)
-    ihdr.push(0 as u8)
-    ihdr.push(0 as u8)
-    ihdr.push(0 as u8)
+    [u8] ihdr = vec<u8>.new(0, 13)
+    ihdr[0] = ((w >> 24) & 255) as u8
+    ihdr[1] = ((w >> 16) & 255) as u8
+    ihdr[2] = ((w >> 8) & 255) as u8
+    ihdr[3] = (w & 255) as u8
+    ihdr[4] = ((h >> 24) & 255) as u8
+    ihdr[5] = ((h >> 16) & 255) as u8
+    ihdr[6] = ((h >> 8) & 255) as u8
+    ihdr[7] = (h & 255) as u8
+    ihdr[8] = 8 as u8
+    ihdr[9] = 6 as u8
+    ihdr[10] = 0 as u8
+    ihdr[11] = 0 as u8
+    ihdr[12] = 0 as u8
     [u8] ihdr_type = [73 as u8, 72 as u8, 68 as u8, 82 as u8]
     var c1 = png_chunk(ihdr_type, ihdr)
-    for int i = 0; i < c1.len(); i += 1 {
-        out.push(c1[i])
-    }
 
     var raw = png_raw_scanlines(canvas)
     var z = zlib_stored(raw)
     [u8] idat_type = [73 as u8, 68 as u8, 65 as u8, 84 as u8]
     var c2 = png_chunk(idat_type, z)
-    for int i = 0; i < c2.len(); i += 1 {
-        out.push(c2[i])
-    }
 
     [u8] iend_type = [73 as u8, 69 as u8, 78 as u8, 68 as u8]
     [u8] empty = []
     var c3 = png_chunk(iend_type, empty)
+
+    [u8] out = vec<u8>.new(0, 8 + c1.len() + c2.len() + c3.len())
+    [u8] sig = [137 as u8, 80 as u8, 78 as u8, 71 as u8, 13 as u8, 10 as u8, 26 as u8, 10 as u8]
+    for int i = 0; i < sig.len(); i += 1 {
+        out[i] = sig[i]
+    }
+    int off = 8
+    for int i = 0; i < c1.len(); i += 1 {
+        out[off + i] = c1[i]
+    }
+    off += c1.len()
+    for int i = 0; i < c2.len(); i += 1 {
+        out[off + i] = c2[i]
+    }
+    off += c2.len()
     for int i = 0; i < c3.len(); i += 1 {
-        out.push(c3[i])
+        out[off + i] = c3[i]
     }
     return out
 }

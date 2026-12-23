@@ -95,8 +95,18 @@ var ft_lib = 0 as anyptr
 var ft_lib_tried = false
 var ft_lib_ok = false
 [ft_face_slot_t; FT_MAX_FACES] ft_faces = []
-[ft_cache_entry_t; FT_CACHE_CAP] ft_cache = []
+// Lazily calloc'd cache: a static 4096 x 8 KB array is 33.5 MB of zero
+// pages embedded in every binary's .data section. Allocating on first
+// use keeps the executable small and the pages untouched until needed.
+ptr<[ft_cache_entry_t; FT_CACHE_CAP]> ft_cache_ptr = null
 var ft_cache_next = 0
+
+fn ft_cache():ptr<[ft_cache_entry_t; FT_CACHE_CAP]> {
+    if ft_cache_ptr == null {
+        ft_cache_ptr = libc.calloc(1, @sizeof([ft_cache_entry_t; FT_CACHE_CAP]) as u64) as ptr<[ft_cache_entry_t; FT_CACHE_CAP]>
+    }
+    return ft_cache_ptr
+}
 
 fn ft_slot_read_i32(anyptr base, int off):i32 {
     var addr = base + ((off) as anyptr)
@@ -290,31 +300,24 @@ fn ft_render(int face_id, int code, int pixel_size, ptr<f32> advance_out):ft_gly
     return out
 }
 
-// Returns a cached (glyph, advance) pair for a codepoint. The advance is
-// in font units at the requested pixel size, converted to logical pixels
-// by dividing by the face's units_per_EM (read once per load).
-pub fn ft_glyph(int face_id, int code, int pixel_size, ptr<f32> advance_out):ft_glyph_t {
-    var hit = -1
+// Finds the cache slot for (face_id, pixel_size, code), or -1. The scan
+// reads the scalar fields in place: copying a whole ft_cache_entry_t (an
+// 8 KB ft_glyph_t) per probed entry made every lookup copy tens of MB
+// before it could hit, which dominated text measurement.
+fn ft_cache_find(int face_id, int code, int pixel_size):int {
+    var cache = ft_cache()
     for int i = 0; i < FT_CACHE_CAP; i += 1 {
-        var e = ft_cache[i]
-        if e.valid && e.face_id == face_id && e.pixel_size == pixel_size && e.code == code {
-            hit = i
-            break
+        if cache[i].valid && cache[i].face_id == face_id && cache[i].pixel_size == pixel_size && cache[i].code == code {
+            return i
         }
     }
-    if hit >= 0 {
-        *advance_out = ft_cache[hit].advance
-        return ft_cache[hit].glyph
-    }
-    var adv = 0.0 as f32
-    var g = ft_render(face_id, code, pixel_size, &adv)
-    if !g.present {
-        *advance_out = 0.0
-        return g
-    }
+    return -1
+}
+
+fn ft_cache_store(int face_id, int code, int pixel_size, ft_glyph_t g, f32 adv) {
     var slot_idx = ft_cache_next
     ft_cache_next = (ft_cache_next + 1) % FT_CACHE_CAP
-    ft_cache[slot_idx] = ft_cache_entry_t{
+    ft_cache()[slot_idx] = ft_cache_entry_t{
         face_id: face_id,
         pixel_size: pixel_size,
         code: code,
@@ -322,6 +325,46 @@ pub fn ft_glyph(int face_id, int code, int pixel_size, ptr<f32> advance_out):ft_
         advance: adv,
         valid: true,
     }
+}
+
+// Advance-only lookup for text measurement. Renders (and caches) on a miss,
+// but returns only the advance, so callers never pay the 8 KB glyph copy
+// that ft_glyph returns. Returns 0.0 when the glyph is missing.
+// Misses are cached too (present=false, advance=0): space is a legitimate
+// blank glyph whose ft_render returns not-present, so without negative
+// caching every space in every measurement re-ran FT_Load_Char and
+// FT_Render_Glyph (~100 us per call, measured).
+pub fn ft_glyph_advance(int face_id, int code, int pixel_size):f32 {
+    var hit = ft_cache_find(face_id, code, pixel_size)
+    if hit >= 0 {
+        return ft_cache()[hit].advance
+    }
+    var adv = 0.0 as f32
+    var g = ft_render(face_id, code, pixel_size, &adv)
+    if !g.present {
+        ft_cache_store(face_id, code, pixel_size, g, 0.0)
+        return 0.0
+    }
+    ft_cache_store(face_id, code, pixel_size, g, adv)
+    return adv
+}
+
+// Returns a cached (glyph, advance) pair for a codepoint. The advance is
+// in font units at the requested pixel size, converted to logical pixels
+// by dividing by the face's units_per_EM (read once per load).
+pub fn ft_glyph(int face_id, int code, int pixel_size, ptr<f32> advance_out):ft_glyph_t {
+    var hit = ft_cache_find(face_id, code, pixel_size)
+    if hit >= 0 {
+        *advance_out = ft_cache()[hit].advance
+        return ft_cache()[hit].glyph
+    }
+    var adv = 0.0 as f32
+    var g = ft_render(face_id, code, pixel_size, &adv)
+    if !g.present {
+        *advance_out = 0.0
+        return g
+    }
+    ft_cache_store(face_id, code, pixel_size, g, adv)
     *advance_out = adv
     return g
 }
