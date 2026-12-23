@@ -1,0 +1,1138 @@
+mod platform
+
+import fmt
+import libc
+import cpui.core as core
+import cpui.ui as ui
+
+// ---------------------------------------------------------------------------
+// Linux X11 native windowing backend (dlopen-based FFI).
+//
+// libX11 is resolved at runtime with dlopen/dlsym instead of static
+// #linkid declarations, so the default `nax build` / `nax test` link graph
+// contains no X11 symbols: under the internal linker `dlopen` resolves to
+// the runtime's stub (returns NULL) and this module simply reports "no
+// native windowing". Native builds use `--ld <gcc shim> --ldflags '-lc'`,
+// which binds the real glibc dlopen and unlocks the X11 event loop.
+//
+// All X11 function pointers are boxed in 16-byte `{envs, addr}` closure
+// pairs (the Nax fn-value representation) before being called; a raw
+// `anyptr as fn_type` cast does NOT produce a callable value.
+// ---------------------------------------------------------------------------
+
+#linkid dlopen
+fn dlopen_fn(anyptr filename, int flags):anyptr
+
+#linkid dlsym
+fn dlsym_fn(anyptr handle, anyptr symbol):anyptr
+
+#linkid dlclose
+fn dlclose_fn(anyptr handle):int
+
+pub const RTLD_LAZY = 1
+
+// --- Resolved X11 symbols (lazy, cached) -----------------------------------
+
+fn x11_box(anyptr raw):anyptr {
+    if raw == 0 as anyptr { return 0 as anyptr }
+    var pair = libc.malloc(16)
+    *(pair as ptr<u64>) = 0
+    *((pair + 8 as anyptr) as ptr<u64>) = raw as u64
+    return pair
+}
+
+anyptr g_x11_lib = 0 as anyptr
+bool g_x11_ready = false
+bool g_x11_failed = false
+
+// Function-value slots for the X11 entry points used by this backend.
+type x_open_display_fn_t = fn(anyptr):anyptr
+type x_close_display_fn_t = fn(anyptr):int
+type x_default_screen_fn_t = fn(anyptr):int
+type x_default_depth_fn_t = fn(anyptr, int):int
+type x_default_visual_fn_t = fn(anyptr, int):anyptr
+type x_root_window_fn_t = fn(anyptr, int):u64
+type x_create_simple_window_fn_t = fn(anyptr, u64, int, int, u64, u64, u64, u64, u64):u64
+type x_map_window_fn_t = fn(anyptr, u64):int
+type x_destroy_window_fn_t = fn(anyptr, u64):int
+type x_select_input_fn_t = fn(anyptr, u64, u64):int
+type x_next_event_fn_t = fn(anyptr, anyptr):void
+type x_pending_fn_t = fn(anyptr):int
+type x_sync_fn_t = fn(anyptr):void
+type x_flush_fn_t = fn(anyptr):int
+type x_put_image_fn_t = fn(anyptr, u64, anyptr, anyptr, int, int, int, int, int, int):int
+type x_get_image_fn_t = fn(anyptr, u64, int, int, int, int, u64, int):anyptr
+type x_create_image_fn_t = fn(anyptr, anyptr, int, int, int, anyptr, u64, u64, int, int):anyptr
+type x_free_fn_t = fn(anyptr):void
+type x_intern_atom_fn_t = fn(anyptr, anyptr, int):u64
+type x_store_name_fn_t = fn(anyptr, u64, anyptr):int
+type x_set_wm_protocols_fn_t = fn(anyptr, u64, anyptr, int):int
+type x_configure_window_fn_t = fn(anyptr, u64, u64, anyptr):int
+type x_get_window_attributes_fn_t = fn(anyptr, u64, anyptr):int
+type x_lookup_string_fn_t = fn(anyptr, anyptr, int, anyptr, anyptr):int
+type x_set_selection_owner_fn_t = fn(anyptr, u64, u64, u64):void
+type x_convert_selection_fn_t = fn(anyptr, u64, u64, u64, u64, u64):void
+type x_get_window_property_fn_t = fn(anyptr, u64, u64, u64, u64, int, u64, anyptr, anyptr, anyptr, anyptr, anyptr):int
+type x_change_property_fn_t = fn(anyptr, u64, u64, u64, int, int, anyptr, int):int
+type x_delete_property_fn_t = fn(anyptr, u64, u64):int
+type x_send_event_fn_t = fn(anyptr, u64, int, u64, anyptr):int
+type x_get_pixel_fn_t = fn(anyptr, int, int):u64
+type x_create_gc_fn_t = fn(anyptr, u64, u64, anyptr):anyptr
+type x_raise_window_fn_t = fn(anyptr, u64):int
+type x_unmap_window_fn_t = fn(anyptr, u64):int
+
+anyptr g_f_open_display = 0 as anyptr
+anyptr g_f_close_display = 0 as anyptr
+anyptr g_f_default_screen = 0 as anyptr
+anyptr g_f_default_depth = 0 as anyptr
+anyptr g_f_default_visual = 0 as anyptr
+anyptr g_f_root_window = 0 as anyptr
+anyptr g_f_create_simple_window = 0 as anyptr
+anyptr g_f_map_window = 0 as anyptr
+anyptr g_f_destroy_window = 0 as anyptr
+anyptr g_f_select_input = 0 as anyptr
+anyptr g_f_next_event = 0 as anyptr
+anyptr g_f_pending = 0 as anyptr
+anyptr g_f_sync = 0 as anyptr
+anyptr g_f_flush = 0 as anyptr
+anyptr g_f_put_image = 0 as anyptr
+anyptr g_f_get_image = 0 as anyptr
+anyptr g_f_create_image = 0 as anyptr
+anyptr g_f_free = 0 as anyptr
+anyptr g_f_intern_atom = 0 as anyptr
+anyptr g_f_store_name = 0 as anyptr
+anyptr g_f_set_wm_protocols = 0 as anyptr
+anyptr g_f_configure_window = 0 as anyptr
+anyptr g_f_get_window_attributes = 0 as anyptr
+anyptr g_f_lookup_string = 0 as anyptr
+anyptr g_f_set_selection_owner = 0 as anyptr
+anyptr g_f_convert_selection = 0 as anyptr
+anyptr g_f_get_window_property = 0 as anyptr
+anyptr g_f_change_property = 0 as anyptr
+anyptr g_f_delete_property = 0 as anyptr
+anyptr g_f_send_event = 0 as anyptr
+anyptr g_f_get_pixel = 0 as anyptr
+anyptr g_f_create_gc = 0 as anyptr
+anyptr g_f_raise_window = 0 as anyptr
+anyptr g_f_unmap_window = 0 as anyptr
+
+fn x11_resolve(anyptr lib, string name, ptr<anyptr> slot) {
+    var sym = dlsym_fn(lib, name.ref())
+    if sym != 0 as anyptr {
+        *slot = x11_box(sym)
+    }
+}
+
+pub fn x11_api_ready():bool {
+    if g_x11_ready { return true }
+    if g_x11_failed { return false }
+    var lib = dlopen_fn('libX11.so.6'.ref(), RTLD_LAZY)
+    if lib == 0 as anyptr {
+        lib = dlopen_fn('libX11.so'.ref(), RTLD_LAZY)
+    }
+    if lib == 0 as anyptr {
+        g_x11_failed = true
+        return false
+    }
+    g_x11_lib = lib
+    x11_resolve(lib, 'XOpenDisplay', &g_f_open_display)
+    x11_resolve(lib, 'XCloseDisplay', &g_f_close_display)
+    x11_resolve(lib, 'XDefaultScreen', &g_f_default_screen)
+    x11_resolve(lib, 'XDefaultDepth', &g_f_default_depth)
+    x11_resolve(lib, 'XDefaultVisual', &g_f_default_visual)
+    x11_resolve(lib, 'XRootWindow', &g_f_root_window)
+    x11_resolve(lib, 'XCreateSimpleWindow', &g_f_create_simple_window)
+    x11_resolve(lib, 'XMapWindow', &g_f_map_window)
+    x11_resolve(lib, 'XDestroyWindow', &g_f_destroy_window)
+    x11_resolve(lib, 'XSelectInput', &g_f_select_input)
+    x11_resolve(lib, 'XNextEvent', &g_f_next_event)
+    x11_resolve(lib, 'XPending', &g_f_pending)
+    x11_resolve(lib, 'XSync', &g_f_sync)
+    x11_resolve(lib, 'XFlush', &g_f_flush)
+    x11_resolve(lib, 'XPutImage', &g_f_put_image)
+    x11_resolve(lib, 'XGetImage', &g_f_get_image)
+    x11_resolve(lib, 'XCreateImage', &g_f_create_image)
+    x11_resolve(lib, 'XFree', &g_f_free)
+    x11_resolve(lib, 'XInternAtom', &g_f_intern_atom)
+    x11_resolve(lib, 'XStoreName', &g_f_store_name)
+    x11_resolve(lib, 'XSetWMProtocols', &g_f_set_wm_protocols)
+    x11_resolve(lib, 'XConfigureWindow', &g_f_configure_window)
+    x11_resolve(lib, 'XGetWindowAttributes', &g_f_get_window_attributes)
+    x11_resolve(lib, 'XLookupString', &g_f_lookup_string)
+    x11_resolve(lib, 'XSetSelectionOwner', &g_f_set_selection_owner)
+    x11_resolve(lib, 'XConvertSelection', &g_f_convert_selection)
+    x11_resolve(lib, 'XGetWindowProperty', &g_f_get_window_property)
+    x11_resolve(lib, 'XChangeProperty', &g_f_change_property)
+    x11_resolve(lib, 'XDeleteProperty', &g_f_delete_property)
+    x11_resolve(lib, 'XSendEvent', &g_f_send_event)
+    x11_resolve(lib, 'XGetPixel', &g_f_get_pixel)
+    x11_resolve(lib, 'XCreateGC', &g_f_create_gc)
+    x11_resolve(lib, 'XRaiseWindow', &g_f_raise_window)
+    x11_resolve(lib, 'XUnmapWindow', &g_f_unmap_window)
+    // Core symbols must all resolve; partial API is not usable.
+    if g_f_open_display == 0 as anyptr || g_f_create_simple_window == 0 as anyptr ||
+       g_f_map_window == 0 as anyptr || g_f_next_event == 0 as anyptr ||
+       g_f_put_image == 0 as anyptr || g_f_create_image == 0 as anyptr ||
+       g_f_intern_atom == 0 as anyptr || g_f_flush == 0 as anyptr {
+        g_x11_failed = true
+        return false
+    }
+    g_x11_ready = true
+    return true
+}
+
+pub fn x11_lib_loaded():bool {
+    return g_x11_ready
+}
+
+// --- Availability probe -----------------------------------------------------
+
+// Honest probe: DISPLAY must be non-empty, libX11 must dlopen, and
+// XOpenDisplay(NULL) must return a real display. The display is closed
+// immediately. Without a native-linked build (internal linker stub),
+// this returns false, matching the headless test expectations.
+pub fn x11_native_available():bool {
+    var disp_name = libc.getenv('DISPLAY'.to_cstr())
+    if disp_name == null {
+        return false
+    }
+    if disp_name.to_string().len() == 0 {
+        return false
+    }
+    if !x11_api_ready() {
+        return false
+    }
+    var open = g_f_open_display as x_open_display_fn_t
+    var dpy = open(0 as anyptr)
+    if dpy == 0 as anyptr {
+        return false
+    }
+    var close = g_f_close_display as x_close_display_fn_t
+    close(dpy)
+    return true
+}
+
+pub fn x11_display_present():bool {
+    var disp_name = libc.getenv('DISPLAY'.to_cstr())
+    if disp_name == null { return false }
+    return disp_name.to_string().len() > 0
+}
+
+// --- Small X11 wrappers -----------------------------------------------------
+
+fn x11_display_open():anyptr {
+    var open = g_f_open_display as x_open_display_fn_t
+    return open(0 as anyptr)
+}
+
+fn x11_display_close(anyptr dpy) {
+    var close = g_f_close_display as x_close_display_fn_t
+    close(dpy)
+}
+
+fn x11_default_screen(anyptr dpy):int {
+    var f = g_f_default_screen as x_default_screen_fn_t
+    return f(dpy)
+}
+
+fn x11_default_depth(anyptr dpy, int screen):int {
+    var f = g_f_default_depth as x_default_depth_fn_t
+    return f(dpy, screen)
+}
+
+fn x11_default_visual(anyptr dpy, int screen):anyptr {
+    var f = g_f_default_visual as x_default_visual_fn_t
+    return f(dpy, screen)
+}
+
+fn x11_root_window(anyptr dpy, int screen):u64 {
+    var f = g_f_root_window as x_root_window_fn_t
+    return f(dpy, screen)
+}
+
+fn x11_intern_atom(anyptr dpy, string name):u64 {
+    var f = g_f_intern_atom as x_intern_atom_fn_t
+    return f(dpy, name.ref(), 0)
+}
+
+fn x11_store_name(anyptr dpy, u64 window, string name) {
+    var f = g_f_store_name as x_store_name_fn_t
+    f(dpy, window, name.ref())
+}
+
+fn x11_create_window(anyptr dpy, int screen, int x, int y, u64 width, u64 height, u64 bg_pixel):u64 {
+    var create = g_f_create_simple_window as x_create_simple_window_fn_t
+    var win = create(dpy, x11_root_window(dpy, screen), x, y, width, height, 0, bg_pixel, 0)
+    return win
+}
+
+fn x11_select_input(anyptr dpy, u64 window, u64 mask) {
+    var f = g_f_select_input as x_select_input_fn_t
+    f(dpy, window, mask)
+}
+
+fn x11_map_window(anyptr dpy, u64 window) {
+    var f = g_f_map_window as x_map_window_fn_t
+    f(dpy, window)
+}
+
+fn x11_destroy_window(anyptr dpy, u64 window) {
+    var f = g_f_destroy_window as x_destroy_window_fn_t
+    f(dpy, window)
+}
+
+fn x11_flush(anyptr dpy) {
+    var f = g_f_flush as x_flush_fn_t
+    f(dpy)
+}
+
+fn x11_sync(anyptr dpy) {
+    var f = g_f_sync as x_sync_fn_t
+    f(dpy)
+}
+
+fn x11_pending(anyptr dpy):int {
+    var f = g_f_pending as x_pending_fn_t
+    return f(dpy)
+}
+
+fn x11_next_event(anyptr dpy, anyptr event_buf) {
+    var f = g_f_next_event as x_next_event_fn_t
+    f(dpy, event_buf)
+}
+
+fn x11_create_image(anyptr dpy, anyptr visual, int depth, int format, int offset, anyptr data, u64 width, u64 height, int bitmap_pad, int bytes_per_line):anyptr {
+    var f = g_f_create_image as x_create_image_fn_t
+    return f(dpy, visual, depth, format, offset, data, width, height, bitmap_pad, bytes_per_line)
+}
+
+fn x11_put_image(anyptr dpy, u64 drawable, anyptr gc, anyptr image, int src_x, int src_y, int dst_x, int dst_y, int width, int height) {
+    var f = g_f_put_image as x_put_image_fn_t
+    f(dpy, drawable, gc, image, src_x, src_y, dst_x, dst_y, width, height)
+}
+
+fn x11_get_image(anyptr dpy, u64 drawable, int x, int y, int width, int height):anyptr {
+    var f = g_f_get_image as x_get_image_fn_t
+    // plane_mask ~0UL: fetch all planes; format XYPixmap (1).
+    return f(dpy, drawable, x, y, width, height, 4294967295, 1)
+}
+
+fn x11_free(anyptr p) {
+    var f = g_f_free as x_free_fn_t
+    f(p)
+}
+
+fn x11_create_gc(anyptr dpy, u64 drawable):anyptr {
+    var f = g_f_create_gc as x_create_gc_fn_t
+    return f(dpy, drawable, 0, 0 as anyptr)
+}
+
+fn x11_get_pixel(anyptr image, int x, int y):u64 {
+    var f = g_f_get_pixel as x_get_pixel_fn_t
+    return f(image, x, y)
+}
+
+fn x11_get_window_attributes(anyptr dpy, u64 window, anyptr attrs):int {
+    var f = g_f_get_window_attributes as x_get_window_attributes_fn_t
+    return f(dpy, window, attrs)
+}
+
+// --- XEvent decoding --------------------------------------------------------
+// XEvent is a 192-byte union. Only offsets verified against Xlib.h are read.
+
+pub fn xev_type(anyptr ev):int {
+    return *(ev as ptr<i32>) as int
+}
+
+pub fn xev_window(anyptr ev):u64 {
+    return *((ev + 32 as anyptr) as ptr<u64>)
+}
+
+// Pointer/keyboard events (XKeyEvent/XButtonEvent/XMotionEvent share layout).
+pub fn xev_x(anyptr ev):int {
+    return *((ev + 64 as anyptr) as ptr<i32>) as int
+}
+
+pub fn xev_y(anyptr ev):int {
+    return *((ev + 68 as anyptr) as ptr<i32>) as int
+}
+
+pub fn xev_state(anyptr ev):u64 {
+    return *((ev + 80 as anyptr) as ptr<u64>)
+}
+
+pub fn xev_detail(anyptr ev):u64 {
+    // keycode for KeyPress/KeyRelease, button number for ButtonPress/Release.
+    return *((ev + 84 as anyptr) as ptr<u64>)
+}
+
+// XConfigureEvent: event@32, window@40, x@48, y@52, width@56, height@60.
+pub fn xev_configure_window(anyptr ev):u64 {
+    return *((ev + 40 as anyptr) as ptr<u64>)
+}
+
+pub fn xev_configure_x(anyptr ev):int {
+    return *((ev + 48 as anyptr) as ptr<i32>) as int
+}
+
+pub fn xev_configure_y(anyptr ev):int {
+    return *((ev + 52 as anyptr) as ptr<i32>) as int
+}
+
+pub fn xev_configure_width(anyptr ev):int {
+    return *((ev + 56 as anyptr) as ptr<i32>) as int
+}
+
+pub fn xev_configure_height(anyptr ev):int {
+    return *((ev + 60 as anyptr) as ptr<i32>) as int
+}
+
+// XClientMessageEvent: window@32, message_type@40, format@48, data@56.
+pub fn xev_client_message_type(anyptr ev):u64 {
+    return *((ev + 40 as anyptr) as ptr<u64>)
+}
+
+pub fn xev_client_message_long(anyptr ev):u64 {
+    return *((ev + 56 as anyptr) as ptr<u64>)
+}
+
+// XSelectionRequestEvent: owner@32, requestor@40, selection@48, target@56, property@64, time@72.
+pub fn xev_selreq_owner(anyptr ev):u64 {
+    return *((ev + 32 as anyptr) as ptr<u64>)
+}
+
+pub fn xev_selreq_requestor(anyptr ev):u64 {
+    return *((ev + 40 as anyptr) as ptr<u64>)
+}
+
+pub fn xev_selreq_selection(anyptr ev):u64 {
+    return *((ev + 48 as anyptr) as ptr<u64>)
+}
+
+pub fn xev_selreq_target(anyptr ev):u64 {
+    return *((ev + 56 as anyptr) as ptr<u64>)
+}
+
+pub fn xev_selreq_property(anyptr ev):u64 {
+    return *((ev + 64 as anyptr) as ptr<u64>)
+}
+
+pub fn xev_selreq_time(anyptr ev):u64 {
+    return *((ev + 72 as anyptr) as ptr<u64>)
+}
+
+// XSelectionEvent: requestor@32, selection@40, target@48, property@56, time@64.
+pub fn xev_sel_requestor(anyptr ev):u64 {
+    return *((ev + 32 as anyptr) as ptr<u64>)
+}
+
+pub fn xev_sel_selection(anyptr ev):u64 {
+    return *((ev + 40 as anyptr) as ptr<u64>)
+}
+
+pub fn xev_sel_target(anyptr ev):u64 {
+    return *((ev + 48 as anyptr) as ptr<u64>)
+}
+
+pub fn xev_sel_property(anyptr ev):u64 {
+    return *((ev + 56 as anyptr) as ptr<u64>)
+}
+
+// --- Keysym mapping ---------------------------------------------------------
+// Keysym values from keysymdef.h; XLookupString fills text + keysym.
+
+pub const XK_SPACE = 0x020
+pub const XK_Tab = 0xff09
+pub const XK_Return = 0xff0d
+pub const XK_Escape = 0xff1b
+pub const XK_BackSpace = 0xff08
+pub const XK_Delete = 0xffff
+pub const XK_Home = 0xff50
+pub const XK_Left = 0xff51
+pub const XK_Up = 0xff52
+pub const XK_Right = 0xff53
+pub const XK_Down = 0xff54
+pub const XK_Page_Up = 0xff55
+pub const XK_Page_Down = 0xff56
+pub const XK_End = 0xff57
+pub const XK_Insert = 0xff63
+pub const XK_F1 = 0xffbe
+pub const XK_F12 = 0xffc9
+
+fn keysym_to_key(u64 keysym):core.key_t {
+    if keysym == XK_SPACE { return core.key_t.SPACE }
+    if keysym == XK_Tab { return core.key_t.TAB }
+    if keysym == XK_Return { return core.key_t.ENTER }
+    if keysym == XK_Escape { return core.key_t.ESCAPE }
+    if keysym == XK_BackSpace { return core.key_t.BACKSPACE }
+    if keysym == XK_Delete { return core.key_t.DELETE }
+    if keysym == XK_Home { return core.key_t.HOME }
+    if keysym == XK_Left { return core.key_t.ARROW_LEFT }
+    if keysym == XK_Up { return core.key_t.ARROW_UP }
+    if keysym == XK_Right { return core.key_t.ARROW_RIGHT }
+    if keysym == XK_Down { return core.key_t.ARROW_DOWN }
+    if keysym == XK_Page_Up { return core.key_t.PAGE_UP }
+    if keysym == XK_Page_Down { return core.key_t.PAGE_DOWN }
+    if keysym == XK_End { return core.key_t.END }
+    if keysym == XK_Insert { return core.key_t.INSERT }
+    if keysym == XK_F1 { return core.key_t.F1 }
+    if keysym == XK_F1 + 1 { return core.key_t.F2 }
+    if keysym == XK_F1 + 2 { return core.key_t.F3 }
+    if keysym == XK_F1 + 3 { return core.key_t.F4 }
+    if keysym == XK_F1 + 4 { return core.key_t.F5 }
+    if keysym == XK_F1 + 5 { return core.key_t.F6 }
+    if keysym == XK_F1 + 6 { return core.key_t.F7 }
+    if keysym == XK_F1 + 7 { return core.key_t.F8 }
+    if keysym == XK_F1 + 8 { return core.key_t.F9 }
+    if keysym == XK_F1 + 9 { return core.key_t.F10 }
+    if keysym == XK_F1 + 10 { return core.key_t.F11 }
+    if keysym == XK_F1 + 11 { return core.key_t.F12 }
+    return core.key_t.CHARACTER
+}
+
+pub fn keysym_to_key_pub(u64 keysym):core.key_t {
+    return keysym_to_key(keysym)
+}
+
+// Modifier masks from X.h.
+pub const MOD_SHIFT = 1 << 0
+pub const MOD_LOCK = 1 << 1
+pub const MOD_CONTROL = 1 << 2
+pub const MOD_ALT = 1 << 3
+pub const MOD_MOD2 = 1 << 4
+pub const MOD_MOD4 = 1 << 6
+
+// Map X modifier state to the framework mods model.
+pub fn x11_mods(u64 state):core.mods_t {
+    var m = core.mods_t{}
+    m.shift = (state & MOD_SHIFT) != 0
+    m.ctrl = (state & MOD_CONTROL) != 0
+    m.alt = (state & MOD_ALT) != 0
+    m.super_key = (state & MOD_MOD4) != 0
+    return m
+}
+
+fn ascii_lower(u8 c):int {
+    var v = c as int
+    if v >= 65 && v <= 90 { return v + 32 }
+    return v
+}
+
+// XLookupString fills keysym + text for a KeyPress event. Returns the number
+// of UTF-8 bytes written into text_buf (up to cap). keysym_out receives the
+// resolved keysym (0 if none). No XIC is created, so IME preedit is not
+// available through this path (honest limitation).
+pub u64 g_last_keysym = 0
+
+pub fn x11_last_keysym():u64 {
+    return g_last_keysym
+}
+
+fn x11_lookup_string(anyptr ev, anyptr text_buf, int cap):u64 {
+    var keysym_slot = libc.malloc(8)
+    *(keysym_slot as ptr<u64>) = 0
+    var compose = libc.malloc(16)
+    libc.memset(compose, 0, 16)
+    var f = g_f_lookup_string as x_lookup_string_fn_t
+    // XLookupString(event, buffer, nbytes, keysym_return, status): the
+    // first argument is the XKeyEvent, NOT the Display.
+    var n = f(ev, text_buf, cap, keysym_slot, compose)
+    g_last_keysym = *(keysym_slot as ptr<u64>)
+    libc.free(keysym_slot)
+    libc.free(compose)
+    return n as u64
+}
+
+// --- Visual / pixel conversion ----------------------------------------------
+
+// Visual struct offsets (Xlib.h): ext_data@0, visualid@8, class@16,
+// red_mask@24, green_mask@32, blue_mask@40.
+fn visual_mask(anyptr visual, int offset):u64 {
+    return *((visual + offset as anyptr) as ptr<u64>)
+}
+
+fn trailing_zeros(u64 v):int {
+    var n = 0
+    if v == 0 { return 0 }
+    var loop = true
+    for loop {
+        if (v & 1) != 0 { break }
+        v = v >> 1
+        n += 1
+    }
+    return n
+}
+
+pub type x11_visual_info_t = struct {
+    u64 red_mask = 0
+    u64 green_mask = 0
+    u64 blue_mask = 0
+    int red_shift = 0
+    int green_shift = 0
+    int blue_shift = 0
+}
+
+pub fn x11_visual_info(anyptr visual):x11_visual_info_t {
+    var info = x11_visual_info_t{}
+    info.red_mask = visual_mask(visual, 24)
+    info.green_mask = visual_mask(visual, 32)
+    info.blue_mask = visual_mask(visual, 40)
+    info.red_shift = trailing_zeros(info.red_mask)
+    info.green_shift = trailing_zeros(info.green_mask)
+    info.blue_shift = trailing_zeros(info.blue_mask)
+    return info
+}
+
+// Convert one canvas pixel (premultiplied (r<<24|g<<16|b<<8|a)) to an X11
+// ZPixmap value composed from the visual masks. Alpha is discarded; the
+// canvas is rendered over an opaque background.
+pub fn x11_convert_pixel(u32 canvas_px, x11_visual_info_t info):u32 {
+    var r = ((canvas_px >> 24) & 0xff) as u32
+    var g = ((canvas_px >> 16) & 0xff) as u32
+    var b = ((canvas_px >> 8) & 0xff) as u32
+    var rs = info.red_shift as u32
+    var gs = info.green_shift as u32
+    var bs = info.blue_shift as u32
+    return (r << rs) | (g << gs) | (b << bs)
+}
+
+// --- Event loop -------------------------------------------------------------
+
+type x11_window_entry_t = struct {
+    ui.window_t window = ui.window_t{}
+    u64 x_window = 0
+    ui.context_t ctx = ui.context_t{}
+    ui.offscreen_t target = ui.offscreen_t{}
+    anyptr gc = 0 as anyptr
+    anyptr image = 0 as anyptr
+    anyptr image_data = 0 as anyptr
+    int width = 0
+    int height = 0
+    int screen = 0
+    bool dirty = true
+}
+
+pub const X_EVENT_KEY_PRESS = 2
+pub const X_EVENT_KEY_RELEASE = 3
+pub const X_EVENT_BUTTON_PRESS = 4
+pub const X_EVENT_BUTTON_RELEASE = 5
+pub const X_EVENT_MOTION_NOTIFY = 6
+pub const X_EVENT_EXPOSE = 12
+pub const X_EVENT_CONFIGURE_NOTIFY = 22
+pub const X_EVENT_SELECTION_CLEAR = 29
+pub const X_EVENT_SELECTION_REQUEST = 30
+pub const X_EVENT_SELECTION_NOTIFY = 31
+pub const X_EVENT_CLIENT_MESSAGE = 33
+
+pub const X_EVENT_MASK_ALL = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 6) |
+    (1 << 15) | (1 << 17) | (1 << 21) | (1 << 22)
+
+pub const X_ZPIXMAP = 2
+
+// Locate an entry by X window handle; -1 if none.
+fn x11_find_entry([x11_window_entry_t] entries, u64 x_window):int {
+    for int i = 0; i < entries.len(); i += 1 {
+        if entries[i].x_window == x_window { return i }
+    }
+    return -1
+}
+
+fn x11_remove_entry([x11_window_entry_t] entries, int idx):[x11_window_entry_t] {
+    [x11_window_entry_t] kept = []
+    for int i = 0; i < entries.len(); i += 1 {
+        if i != idx { kept.push(entries[i]) }
+    }
+    return kept
+}
+
+fn x11_alloc_image_data(int width, int height):anyptr {
+    return libc.malloc((width * height * 4) as u64)
+}
+
+// Present a rendered entry; returns the updated entry (Nax has no proven
+// pointer-to-array-element form, so entries are copied in/out by value).
+fn x11_window_present(anyptr dpy, x11_window_entry_t entry, x11_visual_info_t info, int depth, anyptr visual):x11_window_entry_t {
+    if entry.width <= 0 || entry.height <= 0 { return entry }
+    if entry.image == 0 as anyptr {
+        entry.image_data = x11_alloc_image_data(entry.width, entry.height)
+        if entry.image_data == 0 as anyptr { return entry }
+        entry.image = x11_create_image(dpy, visual, depth, X_ZPIXMAP, 0, entry.image_data, entry.width as u64, entry.height as u64, 32, entry.width * 4)
+        if entry.image == 0 as anyptr { return entry }
+    }
+    var pixels = entry.target.canvas.pixels
+    var count = entry.width * entry.height
+    for int i = 0; i < count; i += 1 {
+        *((entry.image_data + (i * 4) as anyptr) as ptr<u32>) = x11_convert_pixel(pixels[i], info)
+    }
+    if entry.gc == 0 as anyptr {
+        entry.gc = x11_create_gc(dpy, entry.x_window)
+    }
+    if entry.gc != 0 as anyptr {
+        x11_put_image(dpy, entry.x_window, entry.gc, entry.image, 0, 0, 0, 0, entry.width, entry.height)
+    }
+    return entry
+}
+
+fn x11_window_rebuild(anyptr dpy, x11_window_entry_t entry):x11_window_entry_t {
+    if entry.image != 0 as anyptr {
+        x11_free(entry.image)
+        entry.image = 0 as anyptr
+    }
+    if entry.image_data != 0 as anyptr {
+        libc.free(entry.image_data)
+        entry.image_data = 0 as anyptr
+    }
+    entry.target = ui.offscreen_t.new(entry.width as f32, entry.height as f32, 1.0)
+    entry.target.transparent = false
+    entry.dirty = true
+    return entry
+}
+
+fn x11_handle_key(anyptr dpy, anyptr ev, ptr<core.input_t> input) {
+    var text_buf = libc.malloc(64)
+    libc.memset(text_buf, 0, 64)
+    var n = x11_lookup_string(ev, text_buf, 63)
+    var ks = g_last_keysym
+    var state = xev_state(ev)
+    var mods = x11_mods(state)
+    var text = ''
+    if n > 0 {
+        // text_buf is NUL-terminated by XLookupString.
+        text = (text_buf as libc.cstr).to_string()
+    }
+    if text.len() == 1 {
+        var c = text.char()
+        if mods.ctrl {
+            var lc = ascii_lower(c)
+            if lc == 99 { input.push_shortcut(core.shortcut_t.ctrl(99)); libc.free(text_buf); return }
+            if lc == 118 { input.push_shortcut(core.shortcut_t.ctrl(118)); libc.free(text_buf); return }
+            if lc == 120 { input.push_shortcut(core.shortcut_t.ctrl(120)); libc.free(text_buf); return }
+            if lc == 97 { input.push_shortcut(core.shortcut_t.ctrl(97)); libc.free(text_buf); return }
+            if lc == 122 { input.push_shortcut(core.shortcut_t.ctrl(122)); libc.free(text_buf); return }
+        }
+    }
+    var key = keysym_to_key(ks)
+    if key != core.key_t.NONE {
+        input.push_key(key, text)
+    }
+    if n > 0 && key == core.key_t.CHARACTER {
+        input.text = input.text + text
+    }
+    libc.free(text_buf)
+}
+
+// Clipboard ownership: remember the current text so SelectionRequest events
+// can be answered from the event loop.
+string g_clipboard_owner_text = ''
+
+fn x11_offer_clipboard(anyptr dpy, u64 window, string text) {
+    var clip = x11_intern_atom(dpy, 'CLIPBOARD')
+    var set_owner = g_f_set_selection_owner as x_set_selection_owner_fn_t
+    set_owner(dpy, window, clip, 0)
+    g_clipboard_owner_text = text
+}
+
+fn x11_answer_selection_request(anyptr dpy, anyptr ev, u64 string_atom) {
+    var requestor = xev_selreq_requestor(ev)
+    var selection = xev_selreq_selection(ev)
+    var target = xev_selreq_target(ev)
+    var property = xev_selreq_property(ev)
+    if property == 0 {
+        property = target
+    }
+    if target == string_atom && g_clipboard_owner_text != '' {
+        var change = g_f_change_property as x_change_property_fn_t
+        var cstr = g_clipboard_owner_text.ref()
+        var len = libc.strlen(cstr as libc.cstr)
+        change(dpy, requestor, property, string_atom, 8, 20, cstr, len as int)
+    } else {
+        var del = g_f_delete_property as x_delete_property_fn_t
+        del(dpy, requestor, property)
+    }
+    var sel_atom = x11_intern_atom(dpy, 'CLIPBOARD')
+    var notify = libc.malloc(192)
+    libc.memset(notify, 0, 192)
+    *(notify as ptr<i32>) = X_EVENT_SELECTION_NOTIFY
+    *((notify + 32 as anyptr) as ptr<u64>) = requestor
+    *((notify + 40 as anyptr) as ptr<u64>) = selection
+    *((notify + 48 as anyptr) as ptr<u64>) = target
+    *((notify + 56 as anyptr) as ptr<u64>) = property
+    var send = g_f_send_event as x_send_event_fn_t
+    send(dpy, requestor, 0, 0, notify)
+    libc.free(notify)
+}
+
+pub fn x11_run(ui.options_t options, ui.app_t app):ui.error_t? {
+    if !x11_native_available() {
+        return ui.error_t.new('X11 native windowing is not available: no DISPLAY or libX11 could not be opened')
+    }
+    var dpy = x11_display_open()
+    if dpy == 0 as anyptr {
+        return ui.error_t.new('XOpenDisplay failed')
+    }
+    var screen = x11_default_screen(dpy)
+    var depth = x11_default_depth(dpy, screen)
+    var visual = x11_default_visual(dpy, screen)
+    if visual == 0 as anyptr {
+        x11_display_close(dpy)
+        return ui.error_t.new('XDefaultVisual failed')
+    }
+    var info = x11_visual_info(visual)
+
+    // Main window. Honor an explicit position when requested.
+    var w = options.size_w_v as int
+    var h = options.size_h_v as int
+    if w <= 0 { w = 800 }
+    if h <= 0 { h = 600 }
+    var px = 0
+    var py = 0
+    if options.has_position {
+        px = options.pos_x_v as int
+        py = options.pos_y_v as int
+    }
+    var xw = x11_create_window(dpy, screen, px, py, w as u64, h as u64, 0)
+    // Window id is printed so verification drivers can target the window.
+    fmt.printf('x11: window %d (%dx%d at %d,%d)\n', xw, w, h, px, py)
+    if xw == 0 {
+        x11_display_close(dpy)
+        return ui.error_t.new('XCreateSimpleWindow failed')
+    }
+    x11_select_input(dpy, xw, X_EVENT_MASK_ALL)
+    x11_store_name(dpy, xw, options.title_v)
+    var delete_atom = x11_intern_atom(dpy, 'WM_DELETE_WINDOW')
+    var protocols = libc.malloc(8)
+    *(protocols as ptr<u64>) = delete_atom
+    var set_protocols = g_f_set_wm_protocols as x_set_wm_protocols_fn_t
+    set_protocols(dpy, xw, protocols, 1)
+    libc.free(protocols)
+
+    var theme = options.theme_light_v
+    if options.appearance_v == core.appearance_t.DARK {
+        theme = options.theme_dark_v
+    }
+    var ctx = ui.context_t.new(theme)
+    ctx.set_locale(options.locale_v)
+    ctx.set_zoom(options.zoom_v)
+    ctx.state_v.title = options.title_v
+    ctx.state_v.text_scale = options.text_scale_v
+
+    [x11_window_entry_t] entries = []
+    var main_entry = x11_window_entry_t{}
+    main_entry.window = ui.window_t.main()
+    main_entry.x_window = xw
+    main_entry.ctx = ctx
+    main_entry.target = ui.offscreen_t.new(w as f32, h as f32, 1.0)
+    main_entry.width = w
+    main_entry.height = h
+    main_entry.screen = screen
+    main_entry.dirty = true
+    entries.push(main_entry)
+    x11_map_window(dpy, xw)
+    x11_flush(dpy)
+
+    var quit = false
+    var ev_buf = libc.malloc(256)
+    var string_atom = x11_intern_atom(dpy, 'STRING')
+    var clipboard_atom = x11_intern_atom(dpy, 'CLIPBOARD')
+
+    var iter = 0
+    // Verification hook: X11_PROBE_AUTOQUIT=<seconds> (decimal, first
+    // argument only) makes the loop capture one presented frame and exit.
+    var autoquit_sec = 0
+    var aq = libc.getenv('X11_PROBE_AUTOQUIT'.to_cstr())
+    if aq != null && aq.to_string().len() > 0 {
+        var v = 0
+        var first = true
+        var digits = aq.to_string()
+        // Read digits from the C string byte by byte.
+        for int i = 0; i < digits.len(); i += 1 {
+            var d = *((aq as anyptr + (i as anyptr)) as ptr<u8>) as int
+            if d < 48 || d > 57 {
+                if !first { break }
+                first = false
+                continue
+            }
+            first = false
+            v = v * 10 + (d - 48)
+        }
+        if v > 0 && v <= 60 { autoquit_sec = v }
+    }
+    var captured_resized = false
+    var start_ts = libc.timespec{}
+    libc.clock_gettime(1, &start_ts)
+    for !quit {
+        iter += 1
+        if iter == 1 && autoquit_sec > 0 {
+            // Present once before capturing so the drawable holds the UI.
+            var e0 = entries[0]
+            var out0 = e0.ctx.frame(&e0.target, app)
+            if out0.has_title() {
+                x11_store_name(dpy, e0.x_window, out0.title())
+            }
+            e0 = x11_window_present(dpy, e0, info, depth, visual)
+            entries[0] = e0
+            x11_flush(dpy)
+            fmt.printf('x11_run: capturing drawable=%d %dx%d\n', entries[0].x_window, entries[0].width, entries[0].height)
+            var cap = x11_capture_frame(dpy, entries[0].x_window, entries[0].width, entries[0].height, info)
+            if cap is null {
+                fmt.printf('x11_run: capture failed\n')
+            } else {
+                var ok = core.write_png('x11_probe_frame.png', cap as core.canvas_t)
+                var ok_i = 0
+                if ok { ok_i = 1 }
+                fmt.printf('x11_run: capture ok=%d %dx%d\n', ok_i, entries[0].width, entries[0].height)
+            }
+            fmt.printf('x11_run: map_state=%d (2=viewable)\n', x11_window_map_state(dpy, entries[0].x_window))
+        }
+        if autoquit_sec > 0 && !captured_resized && entries.len() > 0 && (entries[0].width != w || entries[0].height != h) {
+            // A resize changed the entry size: the ConfigureNotify path
+            // rebuilt the target. Capture the new size once.
+            captured_resized = true
+            var e1 = entries[0]
+            var out1 = e1.ctx.frame(&e1.target, app)
+            if out1.has_title() {
+                x11_store_name(dpy, e1.x_window, out1.title())
+            }
+            e1 = x11_window_present(dpy, e1, info, depth, visual)
+            entries[0] = e1
+            x11_flush(dpy)
+            var cap2 = x11_capture_frame(dpy, entries[0].x_window, entries[0].width, entries[0].height, info)
+            if cap2 is null {
+                fmt.printf('x11_run: resized capture failed\n')
+            } else {
+                var ok2 = core.write_png('x11_probe_resized.png', cap2 as core.canvas_t)
+                var ok2_i = 0
+                if ok2 { ok2_i = 1 }
+                fmt.printf('x11_run: resized capture ok=%d %dx%d\n', ok2_i, entries[0].width, entries[0].height)
+            }
+        }
+        if autoquit_sec > 0 {
+            var now_ts = libc.timespec{}
+            libc.clock_gettime(1, &now_ts)
+            if now_ts.tv_sec - start_ts.tv_sec >= autoquit_sec {
+                fmt.printf('x11_run: autoquit after %d iters\n', iter)
+                quit = true
+                break
+            }
+        }
+        // Render + present every dirty window once per iteration.
+        for int ei = 0; ei < entries.len(); ei += 1 {
+            var entry = entries[ei]
+            if entry.dirty {
+                var out = entry.ctx.frame(&entry.target, app)
+                // Clear one-shot input flags AFTER the frame consumed them:
+                // event handlers set pressed/released/keys between iterations,
+                // so the frame must see the edges first. Persistent state
+                // (down, has_pointer, pointer) survives.
+                entry.ctx.input.pressed = false
+                entry.ctx.input.released = false
+                entry.ctx.input.middle_pressed = false
+                entry.ctx.input.middle_released = false
+                entry.ctx.input.keys = []
+                entry.ctx.input.shortcuts = []
+                entry.ctx.input.text = ''
+                if out.has_title() {
+                    x11_store_name(dpy, entry.x_window, out.title())
+                }
+                if out.has_clipboard() {
+                    x11_offer_clipboard(dpy, entry.x_window, out.clipboard_text())
+                }
+                if out.has_window_size() {
+                    var nw = out.window_w() as int
+                    var nh = out.window_h() as int
+                    if nw > 0 && nh > 0 && (nw != entry.width || nh != entry.height) {
+                        entry.width = nw
+                        entry.height = nh
+                        entry = x11_window_rebuild(dpy, entry)
+                        var values = libc.malloc(16)
+                        *(values as ptr<i32>) = nw as i32
+                        *((values + 4 as anyptr) as ptr<i32>) = nh as i32
+                        var configure = g_f_configure_window as x_configure_window_fn_t
+                        configure(dpy, entry.x_window, (1 << 2) | (1 << 3), values)
+                        libc.free(values)
+                    }
+                }
+                if out.quit() { quit = true }
+                if out.close_window() {
+                    // App requested close of the focused window; honor it.
+                    if entries.len() == 1 {
+                        quit = true
+                    } else {
+                        x11_destroy_window(dpy, entry.x_window)
+                        entries = x11_remove_entry(entries, ei)
+                        ei -= 1
+                        continue
+                    }
+                }
+                for int oi = 0; oi < out.open_requests().len(); oi += 1 {
+                    var req = out.open_requests()[oi]
+                    var ow = x11_create_window(dpy, screen, 10, 10, req.options.size_w_v as u64, req.options.size_h_v as u64, 0)
+                    if ow != 0 {
+                        x11_select_input(dpy, ow, X_EVENT_MASK_ALL)
+                        x11_store_name(dpy, ow, req.options.title_v)
+                        var proto = libc.malloc(8)
+                        *(proto as ptr<u64>) = delete_atom
+                        set_protocols(dpy, ow, proto, 1)
+                        libc.free(proto)
+                        var octx = ui.context_t.new(theme)
+                        octx.set_locale(req.options.locale_v)
+                        octx.set_zoom(req.options.zoom_v)
+                        octx.window_v = req.window
+                        var oentry = x11_window_entry_t{}
+                        oentry.window = req.window
+                        oentry.x_window = ow
+                        oentry.ctx = octx
+                        oentry.target = ui.offscreen_t.new(req.options.size_w_v, req.options.size_h_v, 1.0)
+                        oentry.width = req.options.size_w_v as int
+                        oentry.height = req.options.size_h_v as int
+                        oentry.screen = screen
+                        oentry.dirty = true
+                        entries.push(oentry)
+                        x11_map_window(dpy, ow)
+                    }
+                }
+                entry = x11_window_present(dpy, entry, info, depth, visual)
+                entry.dirty = false
+                entries[ei] = entry
+            }
+        }
+        x11_flush(dpy)
+        if quit { break }
+        if x11_pending(dpy) == 0 {
+            // No pending events: let the app update, request a repaint, and
+            // park briefly so the loop does not burn a full core.
+            var control = ui.app_control_t.new([ui.window_t.main()], ui.waker_t.headless())
+            app.update(&control)
+            if control.quit_requested_v { quit = true }
+            for int i = 0; i < entries.len(); i += 1 {
+                entries[i].dirty = true
+            }
+            if quit { break }
+            libc.usleep(20000)
+            continue
+        }
+        x11_next_event(dpy, ev_buf)
+        var etype = xev_type(ev_buf)
+        var win = xev_window(ev_buf)
+        var idx = x11_find_entry(entries, win)
+        if idx < 0 {
+            // Events for the clipboard requestor / unknown windows.
+            if etype == X_EVENT_SELECTION_REQUEST {
+                x11_answer_selection_request(dpy, ev_buf, string_atom)
+            }
+            continue
+        }
+        var entry = entries[idx]
+        if etype == X_EVENT_EXPOSE {
+            entry.dirty = true
+        } else if etype == X_EVENT_CONFIGURE_NOTIFY {
+            var cw = xev_configure_width(ev_buf)
+            var ch = xev_configure_height(ev_buf)
+            if cw > 0 && ch > 0 && (cw != entry.width || ch != entry.height) {
+                entry.width = cw
+                entry.height = ch
+                entry = x11_window_rebuild(dpy, entry)
+            }
+            entry.dirty = true
+        } else if etype == X_EVENT_BUTTON_PRESS {
+            entry.ctx.input.has_pointer = true
+            entry.ctx.input.pointer = core.point_t.new(xev_x(ev_buf) as f32, xev_y(ev_buf) as f32)
+            entry.ctx.input.pressed = true
+            entry.ctx.input.down = true
+            entry.ctx.input.released = false
+            if xev_detail(ev_buf) == 2 {
+                entry.ctx.input.secondary = true
+            }
+            if xev_detail(ev_buf) == 3 {
+                entry.ctx.input.middle_pressed = true
+                entry.ctx.input.middle_down = true
+            }
+            entry.dirty = true
+        } else if etype == X_EVENT_BUTTON_RELEASE {
+            entry.ctx.input.has_pointer = true
+            entry.ctx.input.pointer = core.point_t.new(xev_x(ev_buf) as f32, xev_y(ev_buf) as f32)
+            entry.ctx.input.released = true
+            entry.ctx.input.down = false
+            entry.ctx.input.pressed = false
+            if xev_detail(ev_buf) == 2 {
+                entry.ctx.input.secondary = false
+            }
+            if xev_detail(ev_buf) == 3 {
+                entry.ctx.input.middle_released = true
+                entry.ctx.input.middle_down = false
+            }
+            entry.dirty = true
+        } else if etype == X_EVENT_MOTION_NOTIFY {
+            entry.ctx.input.has_pointer = true
+            entry.ctx.input.pointer = core.point_t.new(xev_x(ev_buf) as f32, xev_y(ev_buf) as f32)
+            entry.dirty = true
+        } else if etype == X_EVENT_KEY_PRESS {
+            x11_handle_key(dpy, ev_buf, &entry.ctx.input)
+            entry.dirty = true
+        } else if etype == X_EVENT_KEY_RELEASE {
+            entry.dirty = true
+        } else if etype == X_EVENT_CLIENT_MESSAGE {
+            if xev_client_message_type(ev_buf) == delete_atom {
+                if app.close_requested(entry.window) {
+                    if entries.len() == 1 {
+                        quit = true
+                    } else {
+                        x11_destroy_window(dpy, entry.x_window)
+                        entries = x11_remove_entry(entries, idx)
+                        continue
+                    }
+                }
+            }
+        } else if etype == X_EVENT_SELECTION_REQUEST {
+            x11_answer_selection_request(dpy, ev_buf, string_atom)
+        }
+        // One-shot input flags are cleared at the top of the render block,
+        // before ctx.frame consumes them.
+        entries[idx] = entry
+    }
+    libc.free(ev_buf)
+    for int i = 0; i < entries.len(); i += 1 {
+        if entries[i].x_window != 0 {
+            x11_destroy_window(dpy, entries[i].x_window)
+        }
+    }
+    x11_display_close(dpy)
+    fmt.printf('cpui-nax x11: loop exited\n')
+    return null
+}
+
+// --- Frame capture (XGetImage) for verification ------------------------------
+
+// Capture the drawable into a canvas_t so callers can write a PNG with
+// core.write_png. Returns null when capture is unavailable.
+pub fn x11_capture_frame(anyptr dpy, u64 drawable, int width, int height, x11_visual_info_t info):core.canvas_t? {
+    if width <= 0 || height <= 0 { return null }
+    var image = x11_get_image(dpy, drawable, 0, 0, width, height)
+    if image == 0 as anyptr { return null }
+    var canvas = core.canvas_t.new(width, height)
+    for int y = 0; y < height; y += 1 {
+        for int x = 0; x < width; x += 1 {
+            var px = x11_get_pixel(image, x, y)
+            var r = ((px >> (info.red_shift as u64)) & 0xff) as u8
+            var g = ((px >> (info.green_shift as u64)) & 0xff) as u8
+            var b = ((px >> (info.blue_shift as u64)) & 0xff) as u8
+            canvas.pixels[y * width + x] = ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | 255
+        }
+    }
+    x11_free(image)
+    return canvas
+}
+
+// Read the XWindowAttributes.map_state field (offset 92 in Xlib.h).
+// Returns 2 when the window is viewable (mapped and ancestors mapped).
+pub fn x11_window_map_state(anyptr dpy, u64 window):int {
+    var attrs = libc.malloc(128)
+    libc.memset(attrs, 0, 128)
+    var rc = x11_get_window_attributes(dpy, window, attrs)
+    var state = 0
+    if rc != 0 {
+        state = *((attrs + 92 as anyptr) as ptr<i32>) as int
+    }
+    libc.free(attrs)
+    return state
+}

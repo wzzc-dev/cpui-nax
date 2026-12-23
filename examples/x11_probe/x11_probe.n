@@ -1,0 +1,80 @@
+mod x11_probe
+
+import fmt
+import cpui.core as core
+import cpui.ui as ui
+import cpui.platform as platform
+
+// ---------------------------------------------------------------------------
+// x11_probe: hello-like counter app driven by the native X11 event loop.
+//
+// Uses platform.run_linux, which dispatches to the X11 backend when DISPLAY
+// and libX11 are available and falls back to the headless one-frame render
+// otherwise. Build with the native linker shim:
+//
+//   ./scripts/nax.sh build --ld scripts/ld-gcc-shim --ldflags '-lc' \
+//       -o /tmp/x11_probe examples/x11_probe/x11_probe.n
+//
+// Run under xvfb-run -a -s "-screen 0 1024x768x24" and click the button or
+// send Ctrl+C / Ctrl+V to exercise the input path. With
+// X11_PROBE_AUTOQUIT=<seconds> the loop captures x11_probe_frame.png (and
+// x11_probe_resized.png if the window is resized) via XGetImage and exits,
+// so the backend can be verified headlessly.
+// ---------------------------------------------------------------------------
+
+type probe_app_t:ui.app_t = struct {
+    int count = 0
+    int sent = 0
+    string name = ''
+}
+
+fn probe_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    ui_p.column().w_fill().p(24.0).gap(14.0).children(fn(ptr<ui.ui_t> b) {
+        var heading_node = b.heading('X11 Probe')
+        var intro = b.text('Native X11 window: click the counter, type in the field, or use Ctrl+V.').muted()
+        b.row().gap(8.0).children(fn(ptr<ui.ui_t> r) {
+            var btn = r.button(fmt.sprintf('Clicked %d', self.count)).primary()
+            if btn.clicked() {
+                self.count += 1
+            }
+            var send = r.button('Send')
+            if send.clicked() {
+                self.sent += 1
+            }
+        })
+        b.row().w_fill().gap(8.0).children(fn(ptr<ui.ui_t> r2) {
+            var ti = r2.text_input(&self.name)
+            var submitted = ti.placeholder('Type here').submitted()
+            if submitted {
+                self.sent += 1
+            }
+        })
+        var status = b.text(fmt.sprintf('Text: %s (sent %d times)', self.name, self.sent)).muted()
+    })
+}
+
+fn probe_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn probe_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn probe_app_t.update(&self, ptr<ui.app_control_t> app) {
+}
+
+fn main() {
+    var native_i = 0
+    if platform.linux_native_windowing_available() { native_i = 1 }
+    fmt.printf('x11_probe: linux_native_windowing_available=%d\n', native_i)
+    fmt.printf('x11_probe: %s\n', platform.platform_summary())
+    var app = new probe_app_t()
+    ui.app_t app_handle = app
+    var opts = ui.options_t.new('X11 Probe').size(640.0, 420.0).position(10.0, 10.0)
+    var err = platform.run_linux(opts, app_handle)
+    if err is null {
+        fmt.printf('x11_probe: run ok count=%d sent=%d name_len=%d\n', app.count, app.sent, app.name.len())
+    } else {
+        fmt.printf('x11_probe: run failed: %s\n', (err as ui.error_t).message())
+    }
+}

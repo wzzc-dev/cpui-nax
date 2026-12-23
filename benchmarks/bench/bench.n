@@ -1,0 +1,365 @@
+mod bench
+
+import fmt
+import fs
+import os
+import syscall
+import libc
+import cpui.core as core
+import cpui.ui as ui
+
+// ---------------------------------------------------------------------------
+// cpui-nax performance benchmarks (headless, serial rasterizer, bitmap font).
+//
+// Subcommands:
+//   bench.n hello    --frames N --warmup W   full UI frame (hello scene, 800x600)
+//   bench.n list     --frames N --warmup W   100k-row virtual list scroll frame
+//   bench.n raster   --frames N --warmup W   raw canvas fill_rect / text raster
+//   bench.n idle     --width W --height H     build one frame, report VmRSS
+//   bench.n startup  (prints nothing; bench.sh times the process externally)
+//
+// Timing uses CLOCK_MONOTONIC via libc.clock_gettime. Each subcommand prints
+// one line of key=value statistics for scripts/bench.sh to fold into JSON.
+// ---------------------------------------------------------------------------
+
+fn now_ns():i64 {
+    var ts = libc.timespec{}
+    libc.clock_gettime(libc.CLOCK_MONOTONIC, &ts)
+    return ts.tv_sec * 1000000000 + ts.tv_nsec
+}
+
+fn sort_i64([i64] a):[i64] {
+    [i64] out = []
+    for int i = 0; i < a.len(); i += 1 {
+        var key = a[i]
+        var j = i - 1
+        for j >= 0 {
+            if a[j] <= key { break }
+            a[j + 1] = a[j]
+            j -= 1
+        }
+        a[j + 1] = key
+        out = a
+    }
+    return out
+}
+
+fn median_ns([i64] a):f64 {
+    if a.len() == 0 { return 0.0 }
+    var sorted = sort_i64(a)
+    var n = sorted.len()
+    if n % 2 == 1 { return sorted[n / 2] as f64 }
+    return (sorted[n / 2 - 1] as f64 + sorted[n / 2] as f64) * 0.5
+}
+
+fn mean_ns([i64] a):f64 {
+    if a.len() == 0 { return 0.0 }
+    var s = 0 as i64
+    for int i = 0; i < a.len(); i += 1 {
+        s += a[i]
+    }
+    return s as f64 / a.len() as f64
+}
+
+fn min_ns([i64] a):i64 {
+    if a.len() == 0 { return 0 }
+    var m = a[0]
+    for int i = 1; i < a.len(); i += 1 {
+        if a[i] < m { m = a[i] }
+    }
+    return m
+}
+
+fn print_stats(string name, [i64] samples, int frames, int warmup) {
+    fmt.printf('%s frames=%d warmup=%d median_ns=%.0f mean_ns=%.0f min_ns=%d median_us=%.3f mean_us=%.3f min_us=%.3f\n',
+        name, frames, warmup, median_ns(samples), mean_ns(samples), min_ns(samples),
+        median_ns(samples) / 1000.0, mean_ns(samples) / 1000.0, min_ns(samples) as f64 / 1000.0)
+}
+
+// Reads VmRSS (KiB) from /proc/self/status after one frame. /proc files
+// report st_size 0, so fs.content() (which sizes its buffer by stat) returns
+// empty; read a fixed buffer directly instead.
+fn read_vmrss_kib():int {
+    var file = fs.open('/proc/self/status', syscall.O_RDONLY, 0) catch e {
+        return -1
+    }
+    [u8] buf = []
+    for int i = 0; i < 8192; i += 1 {
+        buf.push(0 as u8)
+    }
+    var n = file.read(buf) catch e {
+        file.close()
+        return -1
+    }
+    file.close()
+    for int i = 0; i < n && i + 5 < buf.len(); i += 1 {
+        if buf[i] == 86 as u8 && buf[i + 1] == 109 as u8 && buf[i + 2] == 82 as u8 && buf[i + 3] == 83 as u8 && buf[i + 4] == 83 as u8 {
+            var j = i + 6
+            for j < n && (buf[j] == 32 as u8 || buf[j] == 9 as u8) {
+                j += 1
+            }
+            var v = 0
+            for j < n && buf[j] >= 48 as u8 && buf[j] <= 57 as u8 {
+                v = v * 10 + (buf[j] as int - 48)
+                j += 1
+            }
+            return v
+        }
+    }
+    return -1
+}
+
+// ---------------------------------------------------------------------------
+// hello scene (structurally mirrors examples/hello/hello.n, kept local so the
+// example itself stays untouched).
+// ---------------------------------------------------------------------------
+
+type bench_hello_app_t:ui.app_t = struct {
+    int count = 0
+    bool agree = false
+    string name = ''
+    int sent = 0
+}
+
+fn bench_hello_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    ui_p.column().w_fill().p(24.0).gap(14.0).children(fn(ptr<ui.ui_t> b) {
+        var heading_node = b.heading('Hello, CPUI')
+        var intro = b.text('An immediate-mode UI framework rendered on the CPU: no GPU context, less resident memory.').muted()
+        b.row().gap(8.0).children(fn(ptr<ui.ui_t> r) {
+            var btn = r.button(fmt.sprintf('Clicked %d', self.count)).primary()
+            if btn.clicked() { self.count += 1 }
+            var cb = r.checkbox(&self.agree, 'Got it')
+        })
+        b.row().w_fill().gap(8.0).children(fn(ptr<ui.ui_t> r2) {
+            var ti = r2.text_input(&self.name)
+            var submitted = ti.placeholder('Type here; input methods work').submitted()
+            var send = r2.button('Send')
+            if send.clicked() || submitted { self.sent += 1 }
+        })
+        var status = b.text(fmt.sprintf('Text: %s (sent %d times)', self.name, self.sent)).muted()
+    })
+}
+
+fn bench_hello_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {}
+fn bench_hello_app_t.close_requested(&self, ui.window_t window):bool { return true }
+fn bench_hello_app_t.update(&self, ptr<ui.app_control_t> app) {
+    if app.window_count() == 0 { app.quit() }
+}
+
+fn bench_hello(int frames, int warmup, int threads) {
+    var theme = core.theme_t.light()
+    var target = ui.offscreen_t.new(800.0, 600.0, 1.0).with_threads(threads)
+    var ctx = ui.context_t.new(theme)
+    var app = new bench_hello_app_t()
+    ui.app_t handle = app
+    // Full repaint per frame: the static hello scene produces no damage, so
+    // ctx.frame() would skip painting entirely after the first frame. Force
+    // target.dirty before each frame so background + every widget repaint.
+    [i64] samples = []
+    for int i = 0; i < warmup; i += 1 {
+        target.invalidate()
+        ctx.frame(&target, handle)
+    }
+    for int i = 0; i < frames; i += 1 {
+        target.invalidate()
+        var t0 = now_ns()
+        ctx.frame(&target, handle)
+        var t1 = now_ns()
+        samples.push(t1 - t0)
+    }
+    print_stats('hello_full', samples, frames, warmup)
+    fmt.printf('hello_parallel_workers=%d\n', target.parallel_workers())
+    // Static frame: no invalidate, so ctx.frame() does build/layout/damage
+    // only and skips painting (dirty.len() == 0). This isolates the UI-layer
+    // cost from the rasterizer.
+    [i64] static_samples = []
+    for int i = 0; i < warmup; i += 1 {
+        ctx.frame(&target, handle)
+    }
+    for int i = 0; i < frames; i += 1 {
+        var t0 = now_ns()
+        ctx.frame(&target, handle)
+        var t1 = now_ns()
+        static_samples.push(t1 - t0)
+    }
+    print_stats('hello_static', static_samples, frames, warmup)
+    // Idle RSS: after the measured frames, with the framebuffer retained.
+    fmt.printf('hello_idle vmrss_kib=%d\n', read_vmrss_kib())
+}
+
+// ---------------------------------------------------------------------------
+// 100k-row virtual list scene (mirrors the first list of examples/list/list.n).
+// Scrolling is driven through ctx.input.scroll with the pointer over the list
+// viewport, exactly as the example's --simulate wheel test does.
+// ---------------------------------------------------------------------------
+
+type bench_list_app_t:ui.app_t = struct {
+    int rows = 100000
+    int selected = -1
+    int visible = 0
+    f32 last_offset = 0.0
+}
+
+fn bench_list_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    self.visible = 0
+    ui_p.column().w_fill().p(20.0).gap(10.0).children(fn(ptr<ui.ui_t> body) {
+        body.heading('CPUI 100k virtual list on Nax')
+        body.text('A 100,000 row virtual list renders only its visible rows.').muted()
+        var lst = body.list(self.rows).w_fill().h(230.0).row_height(24.0).scrollbar_gutter().bordered().rounded_md()
+        var lresp = lst.show(fn(ptr<ui.ui_t> rowui, int i) {
+            self.visible += 1
+            var btn = rowui.button(fmt.sprintf('Row %d', i + 1)).ghost().small()
+            if btn.clicked() { self.selected = i }
+        })
+        self.last_offset = ui_p.scroll_offset(lresp)
+        var top = ui_p.top_row(lresp)
+        body.text(fmt.sprintf('List: rows=%d offset=%.0f top_row=%d visible=%d selected=%d', self.rows, ui_p.scroll_offset(lresp), top.row(), self.visible, self.selected)).text_sm().muted()
+    })
+}
+
+fn bench_list_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {}
+fn bench_list_app_t.close_requested(&self, ui.window_t window):bool { return true }
+fn bench_list_app_t.update(&self, ptr<ui.app_control_t> app) {
+    if app.window_count() == 0 { app.quit() }
+}
+
+fn find_list_rect(ptr<ui.context_t> ctx):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == ui.node_kind_t.BOX && n.scroll_content_v > 1000.0 { return n.rect }
+    }
+    return core.rect_t{}
+}
+
+fn bench_list(int frames, int warmup) {
+    var theme = core.theme_t.light()
+    var target = ui.offscreen_t.new(900.0, 640.0, 1.0)
+    var ctx = ui.context_t.new(theme)
+    var app = new bench_list_app_t()
+    ui.app_t handle = app
+    ctx.frame(&target, handle)
+    var lrect = find_list_rect(&ctx)
+    if lrect.w <= 0.0 {
+        fmt.printf('list error: list viewport not found\n')
+        return
+    }
+    ctx.input.has_pointer = true
+    ctx.input.pointer = core.point_t.new(lrect.x + lrect.w * 0.5, lrect.y + lrect.h * 0.5)
+    [i64] samples = []
+    var total = 0
+    for int i = 0; i < warmup + frames; i += 1 {
+        // Scroll by one row (24 px) each frame: the offset actually advances,
+        // so the frame must repaint the visible rows each time.
+        ctx.input.scroll = 24.0
+        var t0 = now_ns()
+        ctx.frame(&target, handle)
+        var t1 = now_ns()
+        ctx.input.scroll = 0.0
+        if i >= warmup {
+            samples.push(t1 - t0)
+            total += app.visible
+        }
+    }
+    print_stats('list_scroll', samples, frames, warmup)
+    fmt.printf('list_scroll final_offset=%.0f avg_visible_rows=%.1f nodes=%d\n', app.last_offset, total as f64 / frames as f64, ctx.last_nodes.len())
+}
+
+// ---------------------------------------------------------------------------
+// Raw raster micro-bench: clear + full-screen fill_rect + text, directly on a
+// canvas, isolating framebuffer cost from UI layout/damage work.
+// ---------------------------------------------------------------------------
+
+fn bench_raster(int frames, int warmup, int threads) {
+    var cv = core.canvas_t.new(800, 600)
+    cv.workers_v = threads
+    var theme = core.theme_t.light()
+    var fr = core.frame_t.new(&cv, 1.0, 800.0, 600.0, theme)
+    var full = core.rect_t.new(0.0, 0.0, 800.0, 600.0)
+    var font = core.font_t.new(14.0)
+    [i64] samples = []
+    for int i = 0; i < warmup + frames; i += 1 {
+        var t0 = now_ns()
+        cv.clear()
+        cv.fill_rect(full, theme.background)
+        fr.text(font, core.point_t.new(24.0, 24.0), 'Hello, CPUI - raster micro-benchmark', theme.foreground)
+        var t1 = now_ns()
+        if i >= warmup { samples.push(t1 - t0) }
+    }
+    print_stats('raster', samples, frames, warmup)
+    fmt.printf('raster_parallel_started=%d\n', cv.parallel_started())
+}
+
+// ---------------------------------------------------------------------------
+// Idle RSS: build one hello frame, retain the framebuffer, report VmRSS.
+// ---------------------------------------------------------------------------
+
+fn bench_idle(int width, int height) {
+    var theme = core.theme_t.light()
+    var target = ui.offscreen_t.new(width as f32, height as f32, 1.0)
+    var ctx = ui.context_t.new(theme)
+    var app = new bench_hello_app_t()
+    ui.app_t handle = app
+    ctx.frame(&target, handle)
+    fmt.printf('idle width=%d height=%d vmrss_kib=%d\n', width, height, read_vmrss_kib())
+}
+
+fn arg_int([string] args, int i, int fallback):int {
+    if i + 1 < args.len() { return args[i + 1].to_int() catch e { fallback } }
+    return fallback
+}
+
+fn main() {
+    var args = os.args()
+    var mode = 'hello'
+    if args.len() > 1 { mode = args[1] }
+    var frames = 200
+    var warmup = 20
+    var width = 800
+    var height = 600
+    var threads = 1
+    var i = 2
+    for i < args.len() {
+        var a = args[i]
+        if a == '--frames' {
+            frames = arg_int(args, i, frames)
+            i += 2
+        } else if a == '--warmup' {
+            warmup = arg_int(args, i, warmup)
+            i += 2
+        } else if a == '--width' {
+            width = arg_int(args, i, width)
+            i += 2
+        } else if a == '--height' {
+            height = arg_int(args, i, height)
+            i += 2
+        } else if a == '--threads' {
+            threads = arg_int(args, i, threads)
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    if mode == 'hello' {
+        bench_hello(frames, warmup, threads)
+    } else if mode == 'list' {
+        bench_list(frames, warmup)
+    } else if mode == 'raster' {
+        bench_raster(frames, warmup, threads)
+    } else if mode == 'idle' {
+        bench_idle(width, height)
+    } else if mode == 'startup' {
+        // Process-level startup is timed by scripts/bench.sh; here we only
+        // render one frame and exit, without PNG encoding.
+        var t0 = now_ns()
+        var theme = core.theme_t.light()
+        var target = ui.offscreen_t.new(800.0, 600.0, 1.0)
+        var ctx = ui.context_t.new(theme)
+        var app = new bench_hello_app_t()
+        ui.app_t handle = app
+        ctx.frame(&target, handle)
+        var t1 = now_ns()
+        fmt.printf('startup first_frame_ns=%d\n', t1 - t0)
+    } else {
+        fmt.printf('unknown mode: %s\n', mode)
+    }
+}

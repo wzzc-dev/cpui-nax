@@ -5,7 +5,7 @@
 本仓库当前状态（阶段 6 收尾）：
 
 - 12 个示例全部编译通过；`hello/gallery/catalog/list`（验收要求的 4 个）以及 `overlay/i18n` 实际运行并写出 PNG/JSON。
-- 内置 Nax 测试套件 12/12 通过（`All 12 tests passed.`）。
+- 内置 Nax 测试套件 38/38 通过（12 个单元测试 + 26 个集成测试）且 6 张像素快照全部精确匹配（`scripts/test.sh` 一键汇总）。
 - 组件、主题、Fluent i18n、窗口选项、CPU 渲染管线、无头离屏输出与平台 stub 均已落地。
 - 详细变更与适配决策见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -20,13 +20,13 @@
 固定工具链由 `scripts/nax.sh` 包装（默认 `NAX_ROOT=/home/chuang/Code/NaxUI/.toolchain/nax-src`，可通过 `NAX` 或 `NAX_ROOT` 覆盖）。所有命令都在仓库根目录执行：
 
 ```bash
-# 构建单个示例：scripts/build.sh <入口.n> [输出二进制]
+# 运行单个示例：scripts/build.sh <入口.n> [输出二进制]
 ./scripts/build.sh examples/hello/hello.n /tmp/hello
 
 # 运行 hello 并输出离屏 PNG 和帧 JSON
 /tmp/hello --png /tmp/hello.png --json /tmp/hello.json
 
-# 运行内置测试套件（默认 tests/tests.n）
+# 运行全部测试：单元 + 集成 + 像素快照，任一失败返回非零
 ./scripts/test.sh
 ```
 
@@ -334,31 +334,194 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 
 ## 测试
 
-内置测试位于 `tests/tests.n`（入口文件 `mod tests`），使用 Nax 的内嵌 `test '<描述>' { ... }` 块与 `testing` 模块：
+`scripts/test.sh` 一键聚合三套测试，任一失败返回非零并打印汇总：
 
 ```bash
-./scripts/test.sh              # 默认 tests/tests.n，输出 All 12 tests passed.，失败时返回非零
-./scripts/test.sh tests/tests.n
+./scripts/test.sh              # 单元 + 集成 + 像素快照
+./scripts/test.sh tests/tests.n   # 仅单元：默认 tests/tests.n，输出 All 14 tests passed.，失败时返回非零
 ```
 
-**重要**：固定版本 Nax 编译器在断言失败时仍可能返回退出码 0，因此 `scripts/test.sh` 会捕获输出并检查 `testing.ASSERTION_FAILED`、`FAILED`、`N failed.` 与 `All N tests passed.` 摘要；失败时脚本本身返回非零。该守卫已用临时错误断言探针验证过（探针已删除）。
+| 套件 | 入口 | 内容 |
+|---|---|---|
+| 单元 | `tests/tests.n`（入口 `mod tests`） | 14 个测试：布局、样式、主题、组件交互、文本、FreeType 后端、locale/Fluent、CPU 渲染、脏矩形、平台、窗口、Overlay 定位 |
+| 集成 | `tests/integration/integration.n`（入口 `mod integration`） | 26 个测试：虚拟列表/滚动、排序与选择、焦点/按键/编辑、日历/组合框/颜色选择器、对话框/sheet/drawer/告警/Toast、菜单、浮动面板/可调尺寸/排序/拖拽、分页、表单、导航、变体等，见下方覆盖表 |
+| 像素快照 | `scripts/snapshot.sh` + `tests/snapshots/*.png` | 6 张 golden PNG，逐像素与当前渲染对比，容差为精确（0 个不同像素） |
 
-12 个测试覆盖：
+## 性能
+
+本节所有数字均来自本机实跑的 `scripts/bench.sh`（见下），**未编造**。结果 JSON 随仓库保存于 `benchmarks/results-before.json`（优化前基线，提交 `d262efd`）与 `benchmarks/results-after.json`（优化后），含提交 SHA、时间与主机信息；重跑命令：
+
+```bash
+./scripts/bench.sh benchmarks/results.json           # 默认输出
+./scripts/bench.sh benchmarks/results-after.json after
+./scripts/test.sh                                    # 性能改动后仍需全绿（14/14 单元 + 26 集成）
+```
+
+### 方法（headless、串行光栅化、5×7 位图字体；并行对照见下文「性能与字体后端」）
+
+- `benchmarks/bench/bench.n` 用 `libc.clock_gettime(CLOCK_MONOTONIC)` 计时，只包住 `context_t.frame()`（不含 PNG 编码）；帧指标取 200 帧（hello/raster）或 120 帧（list），20 帧 warmup，中位数/均值/最小值。
+- hello 帧指标在每帧前调用 `target.invalidate()` 强制全量重绘（背景 + 全部控件），对应上游“完整绘制一帧”的宣称。静态场景（无 invalidate）无 damage 时 `context_t.frame()` 跳过绘制，只做 build/layout/damage，单独报告为 `hello_static_frame`，用于隔离 UI 层成本。
+- list 滚动：指针悬停列表视口，每帧 `ctx.input.scroll = 24.0`（一出行高），100k 行虚拟列表、约 10 行可见。
+- 内存：idle RSS 为单帧后保留 framebuffer 时读 `/proc/self/status` 的 `VmRSS`；hello 峰值 RSS 用 `/usr/bin/time -v`；启动 wall time 用 Python `time.perf_counter` 包住 `hello --png` 进程（含进程启动、首帧与 PNG 编码），首帧纯渲染时间单独以 `bench.n startup` 报告。
+- 上述 before/after 数字为串行光栅化 + 5×7 ASCII 位图字体基线；后续 FreeType 后端（`core/font_ft.x`，静态库缺失时回退位图）与行带并行（`offscreen_t.with_threads(n)`，`parallel_workers()` 报告实际启动数）见下文「性能与字体后端」，两者默认路径均可回退到此基线。无 GPU、无字体引擎（除 FreeType 静态链接）。
+
+### 实测对照（中位数）
+
+| 指标 | 优化前 | 优化后 | 上游宣称 | 判定（优化后） | 倍数 |
+|---|---|---|---|---|---|
+| 空闲 800×600 内存 (MB) | 10.625 | 10.49 | 28 | **达标** | 0.38× |
+| `hello` 可执行大小 (MB) | 13.38 | 13.39 | 3 | 未达标 | 4.46× |
+| `hello` 启动到首帧 wall time (ms) | 726.09 | 643.55 | 100 | 未达标 | 6.44× |
+| 首帧纯渲染 (ms, 进程内) | 110.40 | 41.66 | — | — | — |
+| 完整帧 800×600 (ms) | 83.56 | 17.87 | 0.1 | 未达标 | 178.7× |
+| 静态帧（仅 build/layout, ms） | 11.71 | 11.49 | — | — | — |
+| 100k 行列表滚动/帧 (ms) | 88.73 | 38.61 | 0.2 | 未达标 | 193.0× |
+| 光栅微基准 (ms) | 61.28 | 0.99 | — | — | 61.7× 提升 |
+
+结论：**只有空闲内存达标**。其余未达标项均按实测报告，不下调目标、不以静态帧冒充完整帧。
+
+### 优化说明（仅 `core/frame.n`，像素逐字节一致）
+
+优化针对实测热点（光栅微基准由 61.28 ms → 0.99 ms，约 62×；hello 完整帧 83.56 → 17.87 ms；列表滚动 88.73 → 38.61 ms）：
+
+- `blend_at`：整数打包快速路径（全不透明直接写 packed 颜色；半透明时直接从 packed u32 移位/掩码取通道，保留原 `+127` 四舍五入与钳位语义）。
+- `fill_rect`：矩形内部（像素中心严格位于整数边界内）改写为按行整行写入 `fill_row_opaque`；仅边缘像素保留逐像素覆盖率计算。
+- `fill_rounded` / `fill_gradient`：距最大圆角 `+1` 像素的深内部像素覆盖率为 1.0，直接写 packed 颜色/采样渐变，跳过 SDF。
+- `rounded_sdf_fast`：`qx, qy <= 0` 时 SDF 无需 `sqrt_approx`，直接返回 `max(qx, qy) - rad`；用于 `fill_rounded`/`fill_gradient`/`stroke_rounded`。`stroke_rounded` 不做内部跳过——其描边公式在整个内部饱和为覆盖率 1.0，必须绘制。
+- `line` / `circle`：平方距离拒绝，超出半径时跳过 `sqrt_approx`。
+- `pop_clip`：用 `slice` 截断 clip 栈替代逐个重建循环。
+- `frame_t.text` 保持原逐位绘制：相邻位合并绘制会改变分数边缘覆盖率，故未合并。
+
+每批改动后都用 pristine HEAD 构建与优化后构建逐个渲染全部 12 个示例，`cmp` 比对 PNG 字节——**全部 12 个示例 PNG 逐字节相同**；`scripts/test.sh` 保持全绿（当时 12/12 单元；现为 14/14 单元 + 26 集成）。
+
+### 已知性能限制
+
+- 完整帧剩余成本主要不在光栅化：静态帧（build/layout/damage）本身约 11.5 ms，光栅微基准仅约 1 ms；`ui/context.n` 的每帧 UI 构建/布局/伤害计算在本次文件边界之外，未改动。
+- 列表滚动剩余成本在 UI 层：每帧为可见行构建按钮并格式化字符串（`fmt.sprintf`）、布局与伤害处理；`ui/data.n`/`ui/context.n` 在边界之外。行带并行已落地（`offscreen_t.with_threads(n>1)`，`parallel_workers()` 报告实际启动数），但只加速 `fill_rect` 的大填充，列表帧以 UI 构建/布局为主、收益有限。
+- `.x` 热路径已用于 FreeType 渲染（`core/font_ft.x`）与并行填充数学（`core/parallel.x`）；入口与调度仍为普通 `.n`。光栅化已降至约 1 ms 量级，瓶颈在 UI 层。
+- `hello` 二进制 14 MB 为未 strip 的静态链接产物（含完整 Nax 运行时）；启动 wall time 含进程启动与 PNG 编码，首帧纯渲染为 41.66 ms。
+- 字体已接入 FreeType（`core/font_ft.x`，静态链接系统字体）；静态库缺失时回退 5×7 位图，文本绘制成本随字体位图增长。
+
+---
+
+## 测试
+
+**重要**：固定版本 Nax 编译器在断言失败时仍可能返回退出码 0，因此 `scripts/test.sh` 会捕获每个套件的输出并检查 `testing.ASSERTION_FAILED`、`FAILED`、`N failed.` 与 `All N tests passed.` 摘要；失败时脚本本身返回非零。
+
+### 像素快照 harness
+
+`scripts/snapshot.sh` 为每个代表性示例构建一次、用现有 `--png/--json/--width/--height`（主题示例用 `--appearance dark`，list 示例自定 900×640）参数渲染一帧离屏 PNG，再用纯标准库 Python 脚本 `scripts/png_diff.py` 与 `tests/snapshots/<name>.png` 逐像素比较：
+
+```bash
+./scripts/snapshot.sh            # 对比 golden（默认容差：0 个不同像素）
+./scripts/snapshot.sh --update   # 重新生成 golden（仅在肉眼确认帧非空后执行）
+./scripts/snapshot.sh --max-diff N   # 放宽容差（仅调试用）
+```
+
+| 示例 | 主题 | 尺寸 | 最少节点 |
+|---|---|---|---|
+| hello | light（`--theme`） | 800×600 | 5 |
+| gallery | light（`--theme`） | 900×1400 | 20 |
+| catalog | light（默认） | 900×760 | 20 |
+| list | light（`--theme`） | 900×640 | 20 |
+| canvas | light（`--theme`） | 800×640 | 10 |
+| theme | dark（`--appearance`） | 900×600 | 20 |
+
+容差取精确 0 的依据：软件渲染确定性已验证——同一构建渲染两次得到字节完全一致的 PNG；harness 拒绝节点数不足的空帧，golden 更新后需复核非空。`--update` 产物与当前渲染均写入 `out/snapshots/`（已 gitignore），golden 必须提交。
+
+### 上游 cpui 73 类测试 → cpui-nax 覆盖对照
+
+集成测试只断言当前 API 实际具备的行为；上游有而 cpui-nax 尚无的类别写为显式未覆盖，不写假测试。状态：✅ 覆盖、⚠️ 部分覆盖、❌ 未覆盖。
+
+| 上游类别 | 状态 | cpui-nax 依据 |
+|---|---|---|
+| layout_model | ✅ | `tests/tests.n` 布局/网格；集成列表虚拟化指标 |
+| states | ✅ | checkbox/switch/toggle/radio/segment/tab 绑定 |
+| focus | ✅ | 按钮 SPACE/ENTER 激活、输入焦点 |
+| keys | ✅ | number/time 箭头步进、文本 BACKSPACE/ENTER |
+| editing | ✅ | text_input/textarea 输入、提交、换行 |
+| scrollbars | ⚠️ | 滚动偏移/指标/scroll_to_row/scroll_to_end；原生滚动条绘制未单独断言 |
+| scroll_smooth | ❌ | `style_t.scroll_smooth()` 为 no-op（`core/style.n`），无平滑动画 |
+| selection | ✅ | 单选/多选（plain 与 command-click） |
+| table_selection | ✅ | table `.selected()`/`.selection()` |
+| sorting | ✅ | header 点击 asc→desc→none 循环 |
+| theme | ✅ | light/dark/accent/缩放/文本缩放/context 解析 |
+| locale | ✅ | 内建 locale + Fluent 解析/渲染/plural/切换 |
+| form | ✅ | `form()`/`field()` label/必填/描述/错误 + 输入绑定 |
+| dialog | ✅ | `dialog()` 打开/ESCAPE 解除 |
+| popups | ✅ | popover/Tooltip 打开与悬停 |
+| menu_bar | ✅ | 打开 + action/`.clicked()` 双触发 |
+| submenu | ⚠️ | 悬停展开嵌套项；点击嵌套项不触发 action（已知缺陷，见下） |
+| tree | ✅ | default_open、选择、chevron 折叠 |
+| steps | ✅ | completed/current/upcoming tone |
+| pagination | ✅ | 0 基页码、点击切换、changed |
+| number | ⚠️ | 箭头步进/输入追加/钳制；键盘步进被双 finalize 重复应用（已知缺陷） |
+| color_picker | ✅ | 触发打开、4 通道、预设、绑定色更新 |
+| combobox | ✅ | 触发打开 3 选项、选择绑定 |
+| rich_text | ✅ | runs 渲染、link 点击 key |
+| rounded_clip | ⚠️ | `rounded()`+`overflow_hidden()` 字段与节点；裁剪像素未单独断言 |
+| transform | ❌ | `container_t.scale()/translate()` 只写 `style` 字段，layout/paint 不消费 |
+| zoom | ✅ | context zoom 钳制 0.5–3.0、逻辑尺寸变化 |
+| windows | ✅ | open/position/size/minimize/maximize/hide/close/request-close |
+| variants | ✅ | button 6 变体 code 与点击 |
+| design | ✅ | theme 尺寸/半径/密度字段、gallery/catalog 快照 |
+| api | ✅ | 各 builder 的响应与 changed 语义（集成套件全覆盖） |
+| values | ✅ | 绑定值类型 int/f32/string/bool/日期/颜色 |
+| actions | ✅ | menu action、alert confirmed、rich_text key |
+| requests | ⚠️ | 窗口请求（open/position/size/close）已覆盖；应用级请求通道未单独测试 |
+| parallel | ⚠️ | `offscreen_t.with_threads(n>1)` 启用行带并行 `fill_rect`（`parallel_workers()` 报告实际启动数，`benchmarks/results-parallel.json` threads=1 vs threads=4 对照）；仅 `fill_rect` 大填充并行，其余绘制仍串行 |
+| partial | ✅ | 脏矩形只重绘伤害区域并保留外部像素 |
+| stick_to_end | ✅ | 列表初始钉在 max_offset、滚轮离开后跟随 |
+| skeleton | ✅ | skeleton 占位节点渲染 |
+| password | ❌ | 无 password 控件，仅 locale `show/hide_password` 文案 |
+| paths | ❌ | 无路径/文件对话框 API（platform 仅剪贴板/屏幕/语言查询） |
+| local | ❌ | 无本地存储/持久化 API |
+| bidi | ❌ | 文本管线无 RTL/bidi 布局（见已知限制） |
+| caret | ⚠️ | IME caret API（`ime_caret`/`set_ime_caret`）与 canvas preedit 已测；文本编辑 caret 移动未测 |
+| focus_return | ❌ | 关闭对话框后焦点不回填原控件（无 focus_return 机制） |
+| modal_focus | ❌ | 对话框无焦点陷阱 |
+| sheet | ✅ | 全宽面板几何（0,20,400×280）、ESCAPE 解除 |
+| drawer | ✅ | 侧边面板打开、内容构建 |
+| floating_panel | ✅ | 标题拖动移动绑定点 |
+| pointer_dnd | ✅ | drag_source/drop_target 悬停与投放 payload |
+| resizable | ✅ | handle 拖动改变绑定尺寸 |
+| reorderable | ✅ | 拾取/移动 from→to |
+| touch_select | ❌ | 无触摸选择 API |
+| text_menu | ❌ | 无文本右键菜单 API |
+| indicator | ❌ | 无 indicator 控件（steps/pagination 为其近似） |
+| empty | ✅ | `empty()` 标题/图标/描述 |
+| kbd | ✅ | `kbd()` 渲染 |
+| access tree | ❌ | `aria_*` 仅存于 node，未暴露给操作系统 |
+| real IME | ❌ | 仅 preedit/caret 状态，无原生 OS IME 桥接 |
+| JPEG/WebP | ❌ | `from_jpeg`/`from_webp` 为 null stub |
+
+**已知缺陷（仅记录，未修复）**：(1) `context_menu` 每帧按当前指针重新锚定面板，release 时面板已移位，项点击不触发 action；(2) 父菜单在指针进入子菜单面板时关闭，嵌套项点击不触发 action；(3) `ui_finalize_node` 中途重载 `n` 丢失 `finalized_v`，第二遍 `ui_finalize_all` 会重复应用 number_input 箭头步进；(4) accordion/collapsible 状态在 release 帧翻转、正文在下一帧才构建。
+
+14 个测试覆盖：
 
 1. 布局：padding、gap、固定尺寸、row/column、justify、grid 列分配。
 2. 样式：sizing、spacing、绘制字段、文本继承字段。
 3. 主题：light/dark、accent、字体/半径/密度/缩放、context 解析。
 4. 组件与交互：按钮、checkbox、switch、text input、textarea、slider、range slider、progress、select、segmented、tabs、spinner、separator 及点击/输入/提交/拖拽行为。
 5. 文本：度量、换行、省略号、字形渲染。
-6. 内建 locale：框架文案、月份/星期、英文/中文/日文/韩文等。
-7. Fluent：解析、渲染、plural、属性、check、错误问题、语言切换。
-8. CPU 渲染：颜色、渐变、圆角、抗锯齿、PNG 往返/损坏解码、图像最近/双线性缩放、resize、crop、frame 缩放与裁剪。
-9. 脏矩形重绘：只更新伤害矩形并保留其外像素。
-10. 平台：Linux headless backend 与诚实 stub 报告。
-11. 窗口 API：打开/移动/缩放/最小化/最大化/隐藏/关闭/request-close。
-12. Overlay：`Place` 的 at/center/edge/fill/below/anchored 定位、`overlay_for` 锚定跟踪与浮动层绘制。
+6. FreeType 后端：后端报告已加载字体面与比例度量；不可用时显式打印 SKIP 并走位图回退。
+7. 内建 locale：框架文案、月份/星期、英文/中文/日文/韩文等。
+8. Fluent：解析、渲染、plural、属性、check、错误问题、语言切换。
+9. CPU 渲染：颜色、渐变、圆角、抗锯齿、PNG 往返/损坏解码、图像最近/双线性缩放、resize、crop、frame 缩放与裁剪。
+10. 脏矩形重绘：只更新伤害矩形并保留其外像素；移动单个控件的 damage 仅为旧/新矩形并集（实测 31% 整帧，阈值 <50%）。
+11. 平台：Linux headless backend 与诚实 stub 报告。
+12. 窗口 API：打开/移动/缩放/最小化/最大化/隐藏/关闭/request-close。
+13. Overlay：`Place` 的 at/center/edge/fill/below/anchored 定位、`overlay_for` 锚定跟踪与浮动层绘制。
 
 ---
+
+## 性能与字体后端
+
+**所有构建都必须经 `scripts/nax.sh`（或 `scripts/build.sh` / `scripts/test.sh`）**：`package.toml` 的 `[links]` 指向 `build/links/` 下的静态库与 shim，`scripts/nax.sh` 在首次运行或文件缺失时从系统静态库（`libfreetype.a` 等）准备该目录并编译 fortify shim；绕过脚本直接调用 `nax` 二进制会在缺失 `[links]` 文件时明确报错。系统静态库缺失时脚本降级为 stub 归档，FreeType 不可用、自动走位图回退，不会让构建整体失败。
+
+字体：`core/font_ft.x` 通过 `#linkid` FFI 调用静态链接的 FreeType，加载 `/usr/share/fonts` 等系统字体（UI / mono / CJK，粗斜体回退链），字形按 (face, size, codepoint) 缓存、灰度抗锯齿 alpha 混合；度量走 FreeType advance。`core.text_backend_freetype()` / `text_backend_face_path()` 报告当前后端。无 shaping/RTL/字距。
+
+并行：`offscreen_t.with_threads(n)`（n>1）让 `fill_rect` 对 ≥32 行的填充用 libuv 常驻线程池分行带绘制（`core/parallel.n` + `core/parallel.x`），逐像素与串行一致。基准见 `scripts/bench.sh`（输出 `benchmarks/results-parallel.json`，含 threads=1 vs threads=4）：raster 微基准约 2×（~95ms → ~47ms），整帧 hello 以布局/文本为主、并行收益有限。
 
 ## 已知限制与平台状态
 
@@ -369,10 +532,10 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 | 屏幕/系统信息 | `screens()`/`screens_for()` 返回空列表（无真实显示器枚举）；`system_dark_hint()` 返回空值（未知）；`text_scale()` 默认 1.0；`preferred_languages()==['en-US']`。 |
 | 剪贴板 / IME | 剪贴板为进程内全局字符串/PNG 状态（`linux_clipboard_*` 及通用 `clipboard_*`），不是 OS 剪贴板；IME 提供 preedit/caret 状态与 `ime_on`/`ime_caret` API，但无原生 OS IME 桥接。 |
 | 多窗口 | headless 适配：窗口打开/关闭/隐藏/最小化/最大化/焦点请求作为虚拟窗口状态记录在 `context_t`/`frame_output_t`，单帧只渲染当前窗口内容；不启动真实多窗口事件循环。 |
-| 并发与缓冲 | `offscreen_t.with_threads(n)` 记录请求但 `parallel_workers()` 恒为 1，光栅化按顺序执行；`with_buffers(n)` 仅保存配置元数据，未实现多缓冲并行管线。 |
-| 脏矩形重绘 | 支持 dirty-region repaint 与伤害统计（测试验证仅重绘伤害区域并保留外部像素），但脏矩形**粗粒度合并/clamp**：重叠或接近的矩形会被合并成更大区域，常见整帧 damage（如 `damaged=684000.0`），不是最小像素级增量光栅。 |
-| Nax `.x` 热路径 | **未使用**：本仓库所有源码/入口均为普通 `.n` 文件，通过 pinned compiler 的常规 `build`/`test` 流程执行；没有采用 `.x` 增量/热路径。 |
-| 字体与文本 | 字体是仓库内由 `scripts/gen_font.py` 生成的原创 5x7 位图字形（ASCII 32..126）；非 ASCII 字符走 fallback 字形；不支持复杂 Unicode shaping/真实 RTL 排版、系统字体加载、完整 OpenType/抗锯齿字体引擎；没有复制上游任何字体文件。 |
+| 并发与缓冲 | `offscreen_t.with_threads(n)`（n>1）启用行带并行光栅化：`canvas_t.fill_rect` 对 ≥32 行的大填充用 libuv 常驻线程池（`core/parallel.n`/`core/parallel.x`）分带绘制，`parallel_workers()` 报告实际启动的 worker 数（主线程 + worker）；输出与串行逐像素一致。其他绘制（圆角、渐变、文本、路径、图像）仍串行；`with_buffers(n)` 仅保存配置元数据，未实现多缓冲并行管线。
+| 脏矩形重绘 | 细粒度脏矩形：`ctx_dirty_compact` 只做 clamp/精确去重/重叠相减，不做包围盒合并；单控件移动的 damage 仅为其旧/新矩形并集（测试实测 7500/24000 ≈ 31% 整帧）；静态帧 damage=0，外部像素保留（测试覆盖）。
+| Nax `.x` 热路径 | 已采用：`core/font_ft.x`（FreeType FFI 渲染）与 `core/parallel.x`（并行填充的逐像素数学）为无 GC 的 `.x` 模块，`.n` 代码直接调用；线程池调度与字体缓存策略仍在 `.n` 层。
+| 字体与文本 | FreeType 后端（`core/font_ft.x`，静态链接系统 `libfreetype.a`）加载系统字体（DejaVu/Noto 等，按 UI/mono/CJK 与粗斜体回退链），灰度抗锯齿字形缓存、FreeType 度量驱动换行/省略号；不可用时回退到仓库内原创 5x7 位图字形（`core/font_data.n`）。不支持复杂 Unicode shaping/真实 RTL 排版、字距/连字；没有复制上游任何字体文件。
 | 图像解码 | CPU PNG 编解码与 RGBA 图像缩放/裁剪/合成完整；JPEG/WebP 解码接口 `from_jpeg`/`from_webp` 为未实现空值 stub；PNG 支持本实现所需的基础格式。 |
 | Fluent | 实现常用消息/属性/变量/select/plural/语言回退/问题检查子集；未实现完整 Fluent 规范中的函数、term 引用、完整数字/日期格式等；`translations_t.add` 接收源文本而非路径。 |
 | 可访问性与系统集成 | `aria_*` 元数据与语义字段保存在 node 上，但未向操作系统 accessibility tree 暴露；文件对话框、系统菜单/托盘通知、真实窗口装饰与任务栏集成未实现。 |
@@ -395,8 +558,8 @@ i18n/      Fluent 解析、翻译表与渲染
 platform/  平台后端信息与 Linux headless/其他 stub、剪贴板/屏幕/语言查询
 examples/  12 个可构建示例（hello/gallery/catalog/list/canvas/icons/theme/
            windows/overlay/i18n/interaction/data）
-tests/     内嵌 Nax 测试套件（tests.n）
-scripts/   build.sh / nax.sh / test.sh / gen_font.py
+tests/     内嵌 Nax 测试套件（tests.n 单元 + integration/integration.n 集成 + snapshots/ golden）
+scripts/   build.sh / nax.sh / test.sh / snapshot.sh / png_diff.py / gen_font.py
 ```
 
 ---

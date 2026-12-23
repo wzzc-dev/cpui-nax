@@ -1,5 +1,9 @@
 mod core
 
+import fmt
+import "font_ft.x"
+import "parallel.x"
+
 
 // ---------------------------------------------------------------------------
 // Software framebuffer (Canvas) and drawing surface (Frame).
@@ -11,6 +15,8 @@ pub type canvas_t = struct {
     int height_v = 0
     [u32] pixels = []
     [rect_t] clips = []
+    int workers_v = 1
+    int started_workers_v = 0
 }
 
 pub fn canvas_t.new(int w, int h):canvas_t {
@@ -57,11 +63,7 @@ pub fn canvas_t.push_clip(*self, rect_t r) {
 
 pub fn canvas_t.pop_clip(*self) {
     if self.clips.len() > 0 {
-        [rect_t] kept = []
-        for int i = 0; i < self.clips.len() - 1; i += 1 {
-            kept.push(self.clips[i])
-        }
-        self.clips = kept
+        self.clips = self.clips.slice(0, self.clips.len() - 1)
     }
 }
 
@@ -103,29 +105,41 @@ pub fn color_t.premul(color_t c, f32 coverage):u32 {
     return ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | (a * 255.0 + 0.5) as u32
 }
 
+// Blends one premultiplied pixel. Hot path: integer arithmetic only, no
+// struct construction, and the fully-opaque fast path writes the packed
+// source color directly.
 pub fn canvas_t.blend_at(*self, int x, int y, color_t color, f32 coverage) {
     if x < 0 || y < 0 || x >= self.width_v || y >= self.height_v { return }
+    if coverage <= 0.0 { return }
+    if coverage >= 1.0 && color.a == 255 {
+        self.pixels[y * self.width_v + x] = color.pack()
+        return
+    }
     var cov = clamp_f(coverage, 0.0, 1.0)
-    if cov <= 0.0 { return }
     var cov_i = (cov * 255.0 + 0.5) as int
     var cov_a = (cov_i * (color.a as int) + 127) / 255
     if cov_a <= 0 { return }
     var keep = 255 - cov_a
     var idx = y * self.width_v + x
-    var dst = color_t.unpack(self.pixels[idx])
-    var out_red = ((color.r as int) * cov_a + 127) / 255 + ((dst.r as int) * keep + 127) / 255
-    var out_green = ((color.g as int) * cov_a + 127) / 255 + ((dst.g as int) * keep + 127) / 255
-    var out_blue = ((color.b as int) * cov_a + 127) / 255 + ((dst.b as int) * keep + 127) / 255
-    var out_alpha = cov_a + ((dst.a as int) * keep + 127) / 255
+    var dst = self.pixels[idx]
+    var out_red = ((color.r as int) * cov_a + 127) / 255 + (((dst >> 24) & 0xff) as int * keep + 127) / 255
+    var out_green = ((color.g as int) * cov_a + 127) / 255 + (((dst >> 16) & 0xff) as int * keep + 127) / 255
+    var out_blue = ((color.b as int) * cov_a + 127) / 255 + (((dst >> 8) & 0xff) as int * keep + 127) / 255
+    var out_alpha = cov_a + ((dst & 0xff) as int * keep + 127) / 255
     if out_red > 255 { out_red = 255 }
     if out_green > 255 { out_green = 255 }
     if out_blue > 255 { out_blue = 255 }
     if out_alpha > 255 { out_alpha = 255 }
-    var ur = out_red as u32
-    var ug = out_green as u32
-    var ub = out_blue as u32
-    var ua = out_alpha as u32
-    self.pixels[idx] = (ur << 24) | (ug << 16) | (ub << 8) | ua
+    self.pixels[idx] = (out_red as u32 << 24) | (out_green as u32 << 16) | (out_blue as u32 << 8) | (out_alpha as u32)
+}
+
+// Row-run blend for the interior of a fill: coverage 1.0 and a fixed color,
+// so the packed result is computed once per row and written directly.
+fn fill_row_opaque(ptr<canvas_t> c, int y, int x0, int x1, u32 packed) {
+    var base = y * c.width_v
+    for int x = x0; x < x1; x += 1 {
+        c.pixels[base + x] = packed
+    }
 }
 
 pub fn canvas_t.fill_rect(*self, rect_t rect, color_t color) {
@@ -136,11 +150,66 @@ pub fn canvas_t.fill_rect(*self, rect_t rect, color_t color) {
     var iy0 = floor_i(r.y)
     var ix1 = ceil_i(r.right())
     var iy1 = ceil_i(r.bottom())
+    // Parallel row bands for large fills when workers were requested;
+    // par_fill_rect returns 0 (and draws nothing) when it cannot fan
+    // out, in which case the serial loop below runs unchanged.
+    if self.workers_v > 1 && iy1 - iy0 >= 32 && self.pixels.len() > 0 {
+        var job = parallel.fill_job_t{
+            pixels: self.pixels.ref() as anyptr,
+            stride: self.width_v,
+            x0: ix0,
+            x1: ix1,
+            y0: iy0,
+            y1: iy1,
+            rx0: r.x,
+            rx1: r.right(),
+            ry0: r.y,
+            ry1: r.bottom(),
+            color: ((color.r as u32) << 24) | ((color.g as u32) << 16) | ((color.b as u32) << 8) | color.a as u32,
+        }
+        var started = par_fill_rect(&job, self.workers_v - 1)
+        if started > 0 {
+            self.started_workers_v = started
+            return
+        }
+    }
+    // Interior pixels (fully covered in both axes) skip per-pixel coverage
+    // math entirely; only the one-pixel-wide edges do partial blending.
+    // A pixel x is interior only when its whole unit square [x, x+1) lies
+    // inside [r.x, r.right()): x >= ceil(r.x) and x+1 <= floor(r.right()).
+    // The same test applies to rows. When the interior range is empty the
+    // generic loop runs.
+    var interior_x0 = ceil_i(r.x)
+    var interior_x1 = floor_i(r.right())
+    var interior_y0 = ceil_i(r.y)
+    var interior_y1 = floor_i(r.bottom())
+    var opaque = color.a == 255
+    var packed = color.pack()
     for int y = iy0; y < iy1; y += 1 {
         var fy0 = y as f32
         var fy1 = fy0 + 1.0
         var cov_y = clamp_f(ry_overlap(fy0, fy1, r.y, r.bottom()), 0.0, 1.0)
         if cov_y <= 0.0 { continue }
+        if y >= interior_y0 && y < interior_y1 && interior_x0 < interior_x1 {
+            if opaque && cov_y >= 1.0 {
+                fill_row_opaque(self, y, interior_x0, interior_x1, packed)
+            } else {
+                for int x = interior_x0; x < interior_x1; x += 1 {
+                    self.blend_at(x, y, color, cov_y)
+                }
+            }
+            if ix0 < interior_x0 {
+                var fx0 = ix0 as f32
+                var cov_x = clamp_f(ry_overlap(fx0, fx0 + 1.0, r.x, r.right()), 0.0, 1.0)
+                if cov_x > 0.0 { self.blend_at(ix0, y, color, cov_x * cov_y) }
+            }
+            if interior_x1 < ix1 {
+                var fx0 = (ix1 - 1) as f32
+                var cov_x = clamp_f(ry_overlap(fx0, fx0 + 1.0, r.x, r.right()), 0.0, 1.0)
+                if cov_x > 0.0 { self.blend_at(ix1 - 1, y, color, cov_x * cov_y) }
+            }
+            continue
+        }
         for int x = ix0; x < ix1; x += 1 {
             var fx0 = x as f32
             var fx1 = fx0 + 1.0
@@ -150,6 +219,9 @@ pub fn canvas_t.fill_rect(*self, rect_t rect, color_t color) {
         }
     }
 }
+
+// Worker count actually started by the last parallel fill (0 if none).
+pub fn canvas_t.parallel_started(self):int { return self.started_workers_v }
 
 fn ry_overlap(f32 a0, f32 a1, f32 b0, f32 b1):f32 {
     var lo = a0
@@ -188,6 +260,40 @@ pub fn rounded_sdf(rect_t r, corners_t corners, f32 px, f32 py):f32 {
     return m + len - rad
 }
 
+// Same result as rounded_sdf, but skips the sqrt when both q components are
+// <= 0 (strictly inside the rect, where len is 0 anyway). Interior pixels
+// dominate large fills, so this removes most sqrt_approx calls.
+fn rounded_sdf_fast(rect_t r, corners_t corners, f32 px, f32 py):f32 {
+    var cx = r.x + r.w * 0.5
+    var cy = r.y + r.h * 0.5
+    var hx = r.w * 0.5
+    var hy = r.h * 0.5
+    var rad = corners.tl
+    if px >= cx && py < cy { rad = corners.tr }
+    if px >= cx && py >= cy { rad = corners.br }
+    if px < cx && py >= cy { rad = corners.bl }
+    var maxr = hx
+    if hy < maxr { maxr = hy }
+    if rad > maxr { rad = maxr }
+    if rad < 0.0 { rad = 0.0 }
+    var qx = abs_f(px - cx) - hx + rad
+    var qy = abs_f(py - cy) - hy + rad
+    if qx <= 0.0 && qy <= 0.0 {
+        var m0 = qx
+        if qy > m0 { m0 = qy }
+        return m0 - rad
+    }
+    var mx = qx
+    if mx < 0.0 { mx = 0.0 }
+    var my = qy
+    if my < 0.0 { my = 0.0 }
+    var len = sqrt_approx(mx * mx + my * my)
+    var m = qx
+    if qy > m { m = qy }
+    if m > 0.0 { m = 0.0 }
+    return m + len - rad
+}
+
 fn sqrt_approx(f32 v):f32 {
     if v <= 0.0 { return 0.0 }
     var x = v * 0.5
@@ -206,11 +312,29 @@ pub fn canvas_t.fill_rounded(*self, rect_t rect, corners_t corners, color_t colo
     var iy0 = floor_i(r.y)
     var ix1 = ceil_i(r.right())
     var iy1 = ceil_i(r.bottom())
+    // Pixels strictly inside the rect by more than the largest corner radius
+    // have SDF <= -1, i.e. coverage 1.0, so they can be filled directly.
+    var maxr = corners.tl
+    if corners.tr > maxr { maxr = corners.tr }
+    if corners.br > maxr { maxr = corners.br }
+    if corners.bl > maxr { maxr = corners.bl }
+    var inset = maxr + 1.0
+    var opaque = color.a == 255
+    var packed = color.pack()
     for int y = iy0; y < iy1; y += 1 {
         var py = y as f32 + 0.5
+        var in_y = py > r.y + inset && py < r.bottom() - inset
         for int x = ix0; x < ix1; x += 1 {
             var px = x as f32 + 0.5
-            var sdf = rounded_sdf(rect, corners, px, py)
+            if in_y && px > r.x + inset && px < r.right() - inset {
+                if opaque {
+                    self.pixels[y * self.width_v + x] = packed
+                } else {
+                    self.blend_at(x, y, color, 1.0)
+                }
+                continue
+            }
+            var sdf = rounded_sdf_fast(rect, corners, px, py)
             var cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
             if cov > 0.0 {
                 self.blend_at(x, y, color, cov)
@@ -227,13 +351,26 @@ pub fn canvas_t.fill_gradient(*self, rect_t rect, corners_t corners, gradient_t 
     var iy0 = floor_i(r.y)
     var ix1 = ceil_i(r.right())
     var iy1 = ceil_i(r.bottom())
+    // Same interior skip as fill_rounded: coverage 1.0 inside the radius
+    // inset, so only the gradient sample is needed there.
+    var maxr = corners.tl
+    if corners.tr > maxr { maxr = corners.tr }
+    if corners.br > maxr { maxr = corners.br }
+    if corners.bl > maxr { maxr = corners.bl }
+    var inset = maxr + 1.0
     for int y = iy0; y < iy1; y += 1 {
         var py = y as f32 + 0.5
         var v = clamp_f((py - rect.y) / rect.h, 0.0, 1.0)
+        var in_y = py > r.y + inset && py < r.bottom() - inset
         for int x = ix0; x < ix1; x += 1 {
             var px = x as f32 + 0.5
             var u = clamp_f((px - rect.x) / rect.w, 0.0, 1.0)
-            var sdf = rounded_sdf(rect, corners, px, py)
+            if in_y && px > r.x + inset && px < r.right() - inset {
+                var c = gradient_sample(grad, u, v, rect.w, rect.h)
+                self.blend_at(x, y, c, 1.0)
+                continue
+            }
+            var sdf = rounded_sdf_fast(rect, corners, px, py)
             var cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
             if cov > 0.0 {
                 var c = gradient_sample(grad, u, v, rect.w, rect.h)
@@ -258,6 +395,9 @@ pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width,
     if ic.br > width { ic.br = ic.br - width } else { ic.br = 0.0 }
     ic.bl = corners.bl
     if ic.bl > width { ic.bl = ic.bl - width } else { ic.bl = 0.0 }
+    // Note: this stroke saturates to coverage 1 for every pixel with
+    // sdf <= -0.5 (the whole interior), so no interior skip is possible;
+    // only the SDF sqrt can be avoided (see rounded_sdf_fast).
     var ix0 = floor_i(outer.x)
     var iy0 = floor_i(outer.y)
     var ix1 = ceil_i(outer.right())
@@ -266,7 +406,7 @@ pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width,
         var py = y as f32 + 0.5
         for int x = ix0; x < ix1; x += 1 {
             var px = x as f32 + 0.5
-            var sdf = rounded_sdf(rect, corners, px, py)
+            var sdf = rounded_sdf_fast(rect, corners, px, py)
             var cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
             // The half of the border lying inside the rect (CPUI strokes inside/centered).
             cov = cov * clamp_f((0.5 as f32) - (sdf + width), 0.0, 1.0)
@@ -304,6 +444,10 @@ pub fn canvas_t.line(*self, f32 x0, f32 y0, f32 x1, f32 y1, f32 width, color_t c
     var dx = x1 - x0
     var dy = y1 - y0
     var len2 = dx * dx + dy * dy
+    // Cheap squared-distance rejection: a pixel whose closest point on the
+    // segment is farther than half+0.5 has coverage 0, so skip the sqrt.
+    var reach = half + 0.5
+    var reach2 = reach * reach
     for int y = iy0; y < iy1; y += 1 {
         for int x = ix0; x < ix1; x += 1 {
             var px = x as f32 + 0.5
@@ -316,7 +460,9 @@ pub fn canvas_t.line(*self, f32 x0, f32 y0, f32 x1, f32 y1, f32 width, color_t c
             var qy = y0 + dy * t
             var ddx = px - qx
             var ddy = py - qy
-            var dist = sqrt_approx(ddx * ddx + ddy * ddy)
+            var d2 = ddx * ddx + ddy * ddy
+            if d2 >= reach2 { continue }
+            var dist = sqrt_approx(d2)
             var cov = clamp_f((0.5 as f32) + half - dist, 0.0, 1.0)
             if cov > 0.0 { self.blend_at(x, y, color, cov) }
         }
@@ -347,11 +493,16 @@ pub fn canvas_t.circle(*self, f32 cx, f32 cy, f32 radius, f32 width, color_t col
     if iy1 > self.height_v { iy1 = self.height_v }
     var inner = radius - width
     if inner < 0.0 { inner = 0.0 }
+    var outer_r2 = (radius + 0.5) * (radius + 0.5)
     for int y = iy0; y < iy1; y += 1 {
         for int x = ix0; x < ix1; x += 1 {
             var px = x as f32 + 0.5
             var py = y as f32 + 0.5
-            var d = sqrt_approx((px - cx) * (px - cx) + (py - cy) * (py - cy))
+            var dxp = px - cx
+            var dyp = py - cy
+            var d2 = dxp * dxp + dyp * dyp
+            if d2 >= outer_r2 { continue }
+            var d = sqrt_approx(d2)
             var cov = clamp_f((0.5 as f32) + radius - d, 0.0, 1.0)
             if width > 0.0 {
                 var in_cov = clamp_f((0.5 as f32) + inner - d, 0.0, 1.0)
@@ -619,8 +770,92 @@ pub fn frame_t.measure(*self, font_t font, string text):f32 {
     return text_measure_width(font, text)
 }
 
+// FreeType path: renders each codepoint through the glyph cache and
+// alpha-blends the grayscale coverage into the canvas, clipped to
+// bounds_clip() (blend_at itself does not check clips).
+pub fn frame_t.text_ft(*self, font_t font, point_t at, string text, color_t color) {
+    var c = self.canvas_p as ptr<canvas_t>
+    var scale = self.scale_v
+    var line_h = font_line_height(font)
+    var pixel_size = (font.size_v * scale + 0.5) as int
+    if pixel_size < 1 { pixel_size = 1 }
+    var clip = c.bounds_clip()
+    var cx0 = floor_i(clip.x)
+    var cy0 = floor_i(clip.y)
+    var cx1 = ceil_i(clip.right())
+    var cy1 = ceil_i(clip.bottom())
+    var x0 = at.x
+    var cur_x = at.x
+    var cur_y = at.y
+    int i = 0
+    for i < text.len() {
+        var cp = text_decode_at(text, i)
+        var step = text_seq_len(text, i)
+        if cp == 10 {
+            cur_x = x0
+            cur_y += line_h
+            i += step
+            continue
+        }
+        var adv = 0.0 as f32
+        var face_id = ft_face_for(font)
+        var g = font_ft.ft_glyph(face_id, cp, pixel_size, &adv)
+        if !g.present {
+            // CJK fallback face, then the hollow-box fallback.
+            if cp >= 0x2E80 {
+                g = font_ft.ft_glyph(ft_cjk_face_for(font), cp, pixel_size, &adv)
+            }
+            if !g.present {
+                if cp >= 0x80 {
+                    var bx = cur_x * scale
+                    var by = (cur_y + (line_h - font.size_v) * 0.5) * scale
+                    var bw = font.size_v * 0.8 * scale
+                    var bh = font.size_v * 0.8 * scale
+                    var t = font.size_v * 0.08 * scale
+                    if t < 1.0 { t = 1.0 }
+                    c.line(bx, by, bx + bw, by, t, color)
+                    c.line(bx + bw, by, bx + bw, by + bh, t, color)
+                    c.line(bx + bw, by + bh, bx, by + bh, t, color)
+                    c.line(bx, by + bh, bx, by, t, color)
+                }
+                cur_x += glyph_advance(font, cp)
+                i += step
+                continue
+            }
+        }
+        if g.width > 0 && g.rows > 0 {
+            // Glyph origin: baseline at cur_y + ascent (logical), ink top
+            // is bitmap_top pixels above the baseline (physical).
+            var ox = (cur_x * scale) as int + g.left
+            var oy = ((cur_y + font.size_v * 0.88) * scale) as int - g.top
+            for int gy = 0; gy < g.rows; gy += 1 {
+                var py = oy + gy
+                if py < cy0 || py >= cy1 { continue }
+                for int gx = 0; gx < g.width; gx += 1 {
+                    var px = ox + gx
+                    if px < cx0 || px >= cx1 { continue }
+                    var cov = g.cov[gy * g.pitch + gx] as f32 / 255.0
+                    if cov > 0.0 {
+                        c.blend_at(px, py, color, cov)
+                    }
+                }
+            }
+        }
+        if adv > 0.0 {
+            cur_x += adv / scale
+        } else {
+            cur_x += glyph_advance(font, cp)
+        }
+        i += step
+    }
+}
+
 // Draws one line (newlines advance downward). `at` is the top-left of the line box.
 pub fn frame_t.text(*self, font_t font, point_t at, string text, color_t color) {
+    if font_ft.ft_available() {
+        self.text_ft(font, at, text, color)
+        return
+    }
     var c = self.canvas_p as ptr<canvas_t>
     var scale = self.scale_v
     var cell = font.size_v / 9.0
@@ -673,6 +908,10 @@ pub fn frame_t.text(*self, font_t font, point_t at, string text, color_t color) 
         var bold = font.weight_v == font_weight_t.SEMIBOLD || font.weight_v == font_weight_t.BOLD || font.weight_v == font_weight_t.EXTRABOLD || font.weight_v == font_weight_t.BLACK
         var grow = cell_px * 0.08
         if bold { grow = cell_px * 0.14 }
+        // One fill_rect per set bit, exactly as before: merging adjacent
+        // bits into a wider rect changes the fractional coverage of the
+        // edge pixels (the old per-bit rects overlap by `grow`), so the
+        // run optimization is intentionally not used.
         for int row = 0; row < FONT_CELL_H; row += 1 {
             var bits = font_glyph_row(b, row)
             for int col = 0; col < FONT_CELL_W; col += 1 {

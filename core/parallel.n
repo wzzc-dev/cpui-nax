@@ -1,0 +1,156 @@
+mod core
+
+import libc
+import "parallel.x"
+
+// Persistent OS-thread pool for parallel row-band fills. Kept in .n
+// because .x cannot hold a function value for libc.to_cfn; the pixel
+// work itself lives in parallel.x (no GC).
+//
+// Workers are spawned once, on the first eligible fill, and stay parked
+// on a condition variable until a new job generation arrives. Each job
+// assigns disjoint row bands by worker index; the calling thread fills
+// the final band and then waits until every worker reports done. This
+// avoids the per-fill spawn/join cost that made small fills slower
+// than the serial path.
+
+#linkid uv_thread_create
+fn uv_thread_create(anyptr tid, anyptr entry, anyptr arg):int
+#linkid uv_thread_join
+fn uv_thread_join(anyptr tid):void
+#linkid uv_mutex_init
+fn uv_mutex_init(anyptr mutex):int
+#linkid uv_mutex_lock
+fn uv_mutex_lock(anyptr mutex):void
+#linkid uv_mutex_unlock
+fn uv_mutex_unlock(anyptr mutex):void
+#linkid uv_cond_init
+fn uv_cond_init(anyptr cond):int
+#linkid uv_cond_wait
+fn uv_cond_wait(anyptr cond, anyptr mutex):void
+#linkid uv_cond_signal
+fn uv_cond_signal(anyptr cond):void
+#linkid uv_cond_broadcast
+fn uv_cond_broadcast(anyptr cond):void
+
+pub type pool_worker_fn = fn(anyptr):void
+
+// Shared pool state. Pointers are raw libc allocations so the worker
+// loop can read the job without touching Nax collections. The mutex
+// and condition variable guard generation / remaining / job fields.
+var pool_mutex = 0 as anyptr
+var pool_cond = 0 as anyptr
+var pool_started = 0
+var pool_workers = 0
+var pool_generation = 0
+var pool_remaining = 0
+var pool_job = 0 as anyptr
+var pool_bands = 0
+var pool_band_h = 0
+
+// Worker loop: park on the condvar, run one band per generation, signal
+// completion, then park again. Runs until the process exits.
+fn pool_worker(anyptr arg) {
+    var idx = *(arg as ptr<int>)
+    var seen = 0
+    for true {
+        uv_mutex_lock(pool_mutex)
+        for pool_generation == seen {
+            uv_cond_wait(pool_cond, pool_mutex)
+        }
+        seen = pool_generation
+        var job = pool_job
+        var bands = pool_bands
+        var band_h = pool_band_h
+        uv_mutex_unlock(pool_mutex)
+        if job != null && bands > 0 && band_h > 0 {
+            var j = *(job as ptr<parallel.fill_job_t>)
+            var by0 = j.y0 + idx * band_h
+            var by1 = by0 + band_h
+            if by1 > j.y1 { by1 = j.y1 }
+            if by0 < by1 {
+                parallel.par_fill_band(job, by0, by1)
+            }
+        }
+        uv_mutex_lock(pool_mutex)
+        pool_remaining -= 1
+        if pool_remaining == 0 {
+            // Broadcast, not signal: the main thread waits on this same
+            // condvar and a signal could wake a parked worker instead.
+            uv_cond_broadcast(pool_cond)
+        }
+        uv_mutex_unlock(pool_mutex)
+    }
+}
+
+fn pool_ensure(int workers) {
+    if pool_started > 0 || workers < 1 { return }
+    pool_mutex = libc.malloc(64)
+    pool_cond = libc.malloc(64)
+    if pool_mutex == null || pool_cond == null { return }
+    uv_mutex_init(pool_mutex)
+    uv_cond_init(pool_cond)
+    var cb = pool_worker as pool_worker_fn
+    var entry = libc.to_cfn(cb as anyptr)
+    var made = 0
+    [anyptr; 16] args = []
+    for int w = 0; w < workers && made < 16; w += 1 {
+        var slot = libc.malloc(16)
+        if slot == null { break }
+        var tid = libc.malloc(8)
+        if tid == null {
+            libc.free(slot)
+            break
+        }
+        *(slot as ptr<int>) = w
+        // Reuse the args array only for the spawn; each worker keeps its
+        // own slot allocation alive (leaked once, freed at exit).
+        args[made] = tid
+        if uv_thread_create(tid, entry, slot) == 0 {
+            made += 1
+        } else {
+            libc.free(tid)
+            libc.free(slot)
+            break
+        }
+    }
+    if made == 0 {
+        pool_mutex = 0 as anyptr
+        pool_cond = 0 as anyptr
+        return
+    }
+    pool_workers = made
+    pool_started = 1
+}
+
+// Fills rows [job.y0, job.y1) using up to `workers` pooled OS threads
+// plus the calling thread. Returns the number of workers that ran
+// (pool size when the pool is active), or 0 when the caller should
+// run serially.
+pub fn par_fill_rect(ptr<parallel.fill_job_t> job, int workers):int {
+    var total_rows = job.y1 - job.y0
+    if workers < 1 || total_rows < parallel.par_min_rows() { return 0 }
+    pool_ensure(workers)
+    if pool_started == 0 || pool_workers == 0 { return 0 }
+    var bands = pool_workers + 1
+    var band_h = (total_rows + bands - 1) / bands
+    uv_mutex_lock(pool_mutex)
+    pool_job = job as anyptr
+    pool_bands = bands
+    pool_band_h = band_h
+    pool_remaining = pool_workers
+    pool_generation += 1
+    uv_cond_broadcast(pool_cond)
+    uv_mutex_unlock(pool_mutex)
+    // Main thread fills the final band (after all worker bands).
+    var main_y0 = job.y0 + pool_workers * band_h
+    if main_y0 < job.y1 {
+        parallel.par_fill_band(job as anyptr, main_y0, job.y1)
+    }
+    uv_mutex_lock(pool_mutex)
+    for pool_remaining > 0 {
+        uv_cond_wait(pool_cond, pool_mutex)
+    }
+    uv_mutex_unlock(pool_mutex)
+    return pool_workers
+}

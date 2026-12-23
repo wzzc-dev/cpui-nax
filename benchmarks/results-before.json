@@ -1,0 +1,116 @@
+{
+  "tool": "scripts/bench.sh",
+  "phase": "before",
+  "generated_at_utc": "2026-12-23T02:52:34+00:00",
+  "commit": "d262efd920b78f27c461a772b38f68e7adc1ec3a",
+  "branch": "HEAD",
+  "host": {
+    "uname": "Linux-6.8.0-147-generic-x86_64-with-glibc2.39",
+    "cpu_model": "Intel(R) Xeon(R) Gold 5218 CPU @ 2.30GHz",
+    "cpu_count": 32,
+    "mem_total_kib": 65838612
+  },
+  "nax_version": "v0.7.4 (pinned via scripts/nax.sh)",
+  "methodology": {
+    "environment": "headless offscreen software rasterizer, serial (parallel_workers=1), 5x7 bitmap font, no GPU",
+    "frame_timing": "libc CLOCK_MONOTONIC around context_t.frame() only; excludes PNG encoding",
+    "hello_startup": "python time.perf_counter around the hello process with --png; includes process startup, first frame and PNG encoding",
+    "first_frame_render": "bench.n startup mode: monotonic time around the first context_t.frame() call only",
+    "idle_rss": "bench.n reads /proc/self/status VmRSS after the frame is built and the framebuffer retained",
+    "hello_peak_rss": "/usr/bin/time -v maximum resident set size for the hello --png process",
+    "hello_frames": "200 measured frames after 20 warmup frames, 800x600; target.invalidate() before each frame forces a full repaint (background + all widgets), matching the upstream full-frame claim. The static variant (no invalidate) measures build/layout/damage only, since a static scene has no damage and painting is skipped",
+    "list_frames": "120 measured frames after 20 warmup frames, pointer over the list viewport, +24px scroll per frame (100k rows, 10 visible rows)",
+    "raster": "200 measured iterations after 20 warmup: canvas clear + full-screen fill_rect + one text line, 800x600"
+  },
+  "upstream_claims": {
+    "idle_rss_800x600_mb": 28,
+    "hello_executable_mb": 3,
+    "hello_startup_ms": 100,
+    "frame_800x600_ms": 0.1,
+    "list_scroll_frame_ms": 0.2
+  },
+  "metrics": {
+    "hello_executable_bytes": 14034968,
+    "hello_startup_wall_ms": {
+      "runs": [
+        716.2843402475119,
+        726.0853871703148,
+        749.5302027091384
+      ],
+      "median_ms": 726.0853871703148
+    },
+    "hello_first_frame_render_ms": 110.395271,
+    "hello_peak_rss_kib": 27156,
+    "hello_peak_rss_elapsed": "0:00.72",
+    "idle_rss_800x600_kib": 10880,
+    "hello_idle_rss_kib": 17164,
+    "hello_frame": {
+      "frames": 200,
+      "warmup": 20,
+      "median_ms": 83.555964,
+      "mean_ms": 85.6329,
+      "min_ms": 79.725714
+    },
+    "hello_static_frame": {
+      "frames": 200,
+      "warmup": 20,
+      "median_ms": 11.709638,
+      "mean_ms": 13.005629,
+      "min_ms": 10.437073
+    },
+    "list_scroll_frame": {
+      "frames": 120,
+      "warmup": 20,
+      "median_ms": 88.725818,
+      "mean_ms": 90.493112,
+      "min_ms": 81.374494,
+      "final_offset": 3360,
+      "avg_visible_rows": 10.0,
+      "nodes": 26
+    },
+    "raster_micro": {
+      "frames": 200,
+      "warmup": 20,
+      "median_ms": 61.281058,
+      "mean_ms": 61.697229,
+      "min_ms": 59.017712
+    }
+  },
+  "verdicts": {
+    "hello_executable_mb": {
+      "measured": 13.384788513183594,
+      "claim": 3,
+      "unit": "MB",
+      "status": "MISS",
+      "ratio_vs_claim": 4.462
+    },
+    "hello_startup_ms": {
+      "measured": 726.0853871703148,
+      "claim": 100,
+      "unit": "ms",
+      "status": "MISS",
+      "ratio_vs_claim": 7.261
+    },
+    "idle_rss_800x600_mb": {
+      "measured": 10.625,
+      "claim": 28,
+      "unit": "MB",
+      "status": "PASS",
+      "ratio_vs_claim": 0.379
+    },
+    "hello_frame_ms": {
+      "measured": 83.555964,
+      "claim": 0.1,
+      "unit": "ms",
+      "status": "MISS",
+      "ratio_vs_claim": 835.56
+    },
+    "list_scroll_frame_ms": {
+      "measured": 88.725818,
+      "claim": 0.2,
+      "unit": "ms",
+      "status": "MISS",
+      "ratio_vs_claim": 443.629
+    }
+  }
+}
