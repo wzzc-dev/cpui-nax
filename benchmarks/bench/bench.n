@@ -146,9 +146,9 @@ fn bench_hello_app_t.update(&self, ptr<ui.app_control_t> app) {
     if app.window_count() == 0 { app.quit() }
 }
 
-fn bench_hello(int frames, int warmup) {
+fn bench_hello(int frames, int warmup, int threads) {
     var theme = core.theme_t.light()
-    var target = ui.offscreen_t.new(800.0, 600.0, 1.0)
+    var target = ui.offscreen_t.new(800.0, 600.0, 1.0).with_threads(threads)
     var ctx = ui.context_t.new(theme)
     var app = new bench_hello_app_t()
     ui.app_t handle = app
@@ -168,6 +168,7 @@ fn bench_hello(int frames, int warmup) {
         samples.push(t1 - t0)
     }
     print_stats('hello_full', samples, frames, warmup)
+    fmt.printf('hello_parallel_workers=%d\n', target.parallel_workers())
     // Static frame: no invalidate, so ctx.frame() does build/layout/damage
     // only and skips painting (dirty.len() == 0). This isolates the UI-layer
     // cost from the rasterizer.
@@ -268,8 +269,9 @@ fn bench_list(int frames, int warmup) {
 // canvas, isolating framebuffer cost from UI layout/damage work.
 // ---------------------------------------------------------------------------
 
-fn bench_raster(int frames, int warmup) {
+fn bench_raster(int frames, int warmup, int threads) {
     var cv = core.canvas_t.new(800, 600)
+    cv.workers_v = threads
     var theme = core.theme_t.light()
     var fr = core.frame_t.new(&cv, 1.0, 800.0, 600.0, theme)
     var full = core.rect_t.new(0.0, 0.0, 800.0, 600.0)
@@ -284,6 +286,7 @@ fn bench_raster(int frames, int warmup) {
         if i >= warmup { samples.push(t1 - t0) }
     }
     print_stats('raster', samples, frames, warmup)
+    fmt.printf('raster_parallel_started=%d\n', cv.parallel_started())
 }
 
 // ---------------------------------------------------------------------------
@@ -313,6 +316,7 @@ fn main() {
     var warmup = 20
     var width = 800
     var height = 600
+    var threads = 1
     var i = 2
     for i < args.len() {
         var a = args[i]
@@ -328,16 +332,19 @@ fn main() {
         } else if a == '--height' {
             height = arg_int(args, i, height)
             i += 2
+        } else if a == '--threads' {
+            threads = arg_int(args, i, threads)
+            i += 2
         } else {
             i += 1
         }
     }
     if mode == 'hello' {
-        bench_hello(frames, warmup)
+        bench_hello(frames, warmup, threads)
     } else if mode == 'list' {
         bench_list(frames, warmup)
     } else if mode == 'raster' {
-        bench_raster(frames, warmup)
+        bench_raster(frames, warmup, threads)
     } else if mode == 'idle' {
         bench_idle(width, height)
     } else if mode == 'startup' {

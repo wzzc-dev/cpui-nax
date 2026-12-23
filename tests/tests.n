@@ -1,5 +1,6 @@
 mod tests
 
+import fmt
 import testing
 import cpui.core as core
 import cpui.ui as ui
@@ -324,6 +325,7 @@ fn canvas_app_t.update(&self, ptr<ui.app_control_t> app) {
 // ---------------------------------------------------------------------------
 // Layout
 // ---------------------------------------------------------------------------
+
 
 test 'layout computes padding gap fixed sizes row justify and grid columns' {
     var ctx = ui.context_t.new(core.theme_t.light())
@@ -651,6 +653,36 @@ test 'text metrics wrapping ellipsis and glyph rendering work' {
     testing.assert(dark > 5)
 }
 
+// FreeType backend: when static FreeType is linked and a system face loads,
+// the backend must report FreeType with a non-empty face path, and FreeType
+// advances must drive measurement (proportional widths). When FreeType is
+// unavailable the bitmap fallback must still measure and render; that case
+// is reported as an explicit SKIP line, not a silent pass.
+test 'freetype backend reports a loaded face or falls back explicitly' {
+    var font = core.font_t.ui(14.0)
+    if core.text_backend_freetype() {
+        var path = core.text_backend_face_path()
+        testing.assert(path.len() > 0)
+        // FreeType advances are proportional: 'i' is narrower than 'W'.
+        testing.assert(core.text_measure_width(font, 'iii') < core.text_measure_width(font, 'WWW'))
+        // A real face renders glyph ink (gray AA coverage) on a white canvas.
+        var tcv = core.canvas_t.new(60, 24)
+        tcv.fill_rect(core.rect_t.new(0.0, 0.0, 60.0, 24.0), core.color_t.rgb(255, 255, 255))
+        var fr = core.frame_t.new(&tcv, 1.0, 60.0, 24.0, core.theme_t.light())
+        fr.text(font, core.point_t.new(4.0, 4.0), 'Hi', core.color_t.rgb(0, 0, 0))
+        var ink = 0
+        for int i = 0; i < tcv.pixels.len(); i += 1 {
+            var c = core.color_t.unpack(tcv.pixels[i])
+            if c.r < 200 { ink += 1 }
+        }
+        testing.assert(ink > 3)
+    } else {
+        // Bitmap fallback: measurement must still work.
+        testing.assert(core.text_measure_width(font, 'Hello') > 0.0)
+        fmt.printf('SKIP: FreeType backend unavailable, bitmap fallback in use\n')
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Locale and Fluent i18n
 // ---------------------------------------------------------------------------
@@ -925,6 +957,56 @@ test 'context repaints only dirty rects and preserves pixels outside them' {
     testing.assert(near(out4.damaged(), 0.0))
     testing.assert(out4.dirty_count() == 0)
     testing.assert(app.custom_paints == 1)
+}
+
+type move_app_t:ui.app_t = struct {
+    int spacer_h = 10
+}
+
+fn move_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    ui_p.column().w_fill().h(120.0).p(8.0).gap(8.0).children(fn(ptr<ui.ui_t> b) {
+        b.text('Top').w_fill()
+        b.spacer().h(self.spacer_h as f32).w(40.0)
+        b.button('Mover').w(80.0).h(30.0)
+        b.text('Bottom').w_fill()
+    })
+}
+
+fn move_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn move_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn move_app_t.update(&self, ptr<ui.app_control_t> app) {
+}
+
+test 'moving a single control damages only its old and new rects' {
+    var ctx = ui.context_t.new(core.theme_t.light())
+    var app = new move_app_t()
+    ui.app_t app_h = app
+    var target = ui.offscreen_t.new(200.0, 120.0, 1.0)
+    var out = ctx.frame(&target, app_h)
+    testing.assert(out.drawn())
+    testing.assert(near(out.damaged(), 24000.0))
+    var mover_before = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Mover')
+    testing.assert(mover_before.w > 0.0 && mover_before.h > 0.0)
+
+    // Settle to a static frame: no damage.
+    var out2 = ctx.frame(&target, app_h)
+    testing.assert(near(out2.damaged(), 0.0))
+
+    // Grow the spacer above it: only the Mover button moves (and the
+    // spacer itself resizes). Damage must stay well under half the
+    // frame (24000) — old code merged the moved rects into a bounding
+    // box that spanned both positions.
+    app.spacer_h = 40
+    var out3 = ctx.frame(&target, app_h)
+    var mover_after = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Mover')
+    testing.assert(mover_after.y > mover_before.y)
+    testing.assert(out3.damaged() < 12000.0)
+    testing.assert(out3.damaged() > 0.0)
 }
 
 // ---------------------------------------------------------------------------

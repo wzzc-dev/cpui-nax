@@ -6,3 +6,29 @@ license = "Apache-2.0"
 type = "lib"
 
 [dependencies]
+
+# Static libraries prepared by scripts/nax.sh into build/links/ (gitignored).
+# Always build through scripts/nax.sh so the files exist; calling the nax
+# binary directly with missing build/links/ files fails clearly.
+# When the system static libraries are absent, nax.sh prepares a stub
+# archive instead and FreeType calls report unavailable (bitmap fallback).
+[links.ft_shim]
+linux_amd64 = "build/links/ft_shim.o"
+
+[links.freetype]
+linux_amd64 = "build/links/libfreetype.a"
+
+[links.png]
+linux_amd64 = "build/links/libpng16.a"
+
+[links.z]
+linux_amd64 = "build/links/libz.a"
+
+[links.bz2]
+linux_amd64 = "build/links/libbz2.a"
+
+[links.brotlidec]
+linux_amd64 = "build/links/libbrotlidec.a"
+
+[links.brotlicommon]
+linux_amd64 = "build/links/libbrotlicommon.a"

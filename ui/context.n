@@ -365,30 +365,62 @@ fn ctx_clamp_rect(core.rect_t r, core.rect_t bounds):core.rect_t {
     return core.rect_t.new(x0, y0, x1 - x0, y1 - y0)
 }
 
-fn ctx_rects_touch(core.rect_t a, core.rect_t b):bool {
-    if a.w <= 0.0 || a.h <= 0.0 { return false }
-    if b.w <= 0.0 || b.h <= 0.0 { return false }
-    return a.x <= b.right() && b.x <= a.right() && a.y <= b.bottom() && b.y <= a.bottom()
-}
-
+// Fine-grained damage: rects are kept separate (no bounding-box merging
+// of touching regions), clamped to the viewport, deduplicated, and
+// overlapping areas are subtracted so each damaged pixel is counted
+// once. A moved control therefore damages only its old and new rects.
 fn ctx_dirty_compact([core.rect_t] list, core.rect_t bounds):[core.rect_t] {
-    [core.rect_t] out = []
-    [bool] used = []
+    [core.rect_t] clamped = []
     for int i = 0; i < list.len(); i += 1 {
-        used.push(false)
-    }
-    for int i = 0; i < list.len(); i += 1 {
-        if used[i] { continue }
-        var cur = list[i]
-        used[i] = true
-        for int j = i + 1; j < list.len(); j += 1 {
-            if !used[j] && ctx_rects_touch(cur, list[j]) {
-                cur = cur.merge(list[j])
-                used[j] = true
+        var cr = ctx_clamp_rect(list[i], bounds)
+        if cr.w > 0.0 && cr.h > 0.0 {
+            var dup = false
+            for int j = 0; j < clamped.len(); j += 1 {
+                if clamped[j].x == cr.x && clamped[j].y == cr.y && clamped[j].w == cr.w && clamped[j].h == cr.h {
+                    dup = true
+                    break
+                }
             }
+            if !dup { clamped.push(cr) }
         }
-        var cr = ctx_clamp_rect(cur, bounds)
-        if cr.w > 0.0 && cr.h > 0.0 { out.push(cr) }
+    }
+    // Subtract overlaps pairwise: each rect is trimmed against the rects
+    // already emitted, splitting into up to four non-overlapping pieces.
+    [core.rect_t] out = []
+    for int i = 0; i < clamped.len(); i += 1 {
+        [core.rect_t] pieces = [clamped[i]]
+        for int j = 0; j < out.len() && pieces.len() > 0; j += 1 {
+            [core.rect_t] next = []
+            for int k = 0; k < pieces.len(); k += 1 {
+                var inter = pieces[k].intersect(out[j])
+                if inter.w <= 0.0 || inter.h <= 0.0 {
+                    next.push(pieces[k])
+                } else {
+                    // Left and right strips.
+                    if pieces[k].x < inter.x {
+                        next.push(core.rect_t.new(pieces[k].x, pieces[k].y, inter.x - pieces[k].x, pieces[k].h))
+                    }
+                    if inter.right() < pieces[k].right() {
+                        next.push(core.rect_t.new(inter.right(), pieces[k].y, pieces[k].right() - inter.right(), pieces[k].h))
+                    }
+                    // Top and bottom strips between the side strips.
+                    var x0 = inter.x
+                    if x0 < pieces[k].x { x0 = pieces[k].x }
+                    var x1 = inter.right()
+                    if x1 > pieces[k].right() { x1 = pieces[k].right() }
+                    if pieces[k].y < inter.y {
+                        next.push(core.rect_t.new(x0, pieces[k].y, x1 - x0, inter.y - pieces[k].y))
+                    }
+                    if inter.bottom() < pieces[k].bottom() {
+                        next.push(core.rect_t.new(x0, inter.bottom(), x1 - x0, pieces[k].bottom() - inter.bottom()))
+                    }
+                }
+            }
+            pieces = next
+        }
+        for int k = 0; k < pieces.len(); k += 1 {
+            if pieces[k].w > 0.0 && pieces[k].h > 0.0 { out.push(pieces[k]) }
+        }
     }
     return out
 }
@@ -520,8 +552,12 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
         }
     }
 
-    // Damage computation against previous layout: build logical dirty rects,
-    // merge touching regions, then repaint only those regions.
+    // Damage computation against previous layout: emit old and new rects
+    // separately for moved/resized nodes, the current rect for paint-key
+    // changes, old rects for removed nodes, and canvas signature rects.
+    // No bounding-box merging: compaction only clamps, deduplicates and
+    // subtracts overlaps, so a single moved control damages only its
+    // old and new footprints.
     var bounds = core.rect_t.new(0.0, 0.0, u.width_logical, u.height_logical)
     var want_repaint = st.repaint_requested
     st.repaint_requested = false
@@ -534,8 +570,8 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
         var had = i < st.prev_rects.len()
         if had { old = st.prev_rects[i] }
         if !had || context_rect_changed(old, cur) {
-            var merged = cur.merge(old)
-            if merged.w > 0.0 && merged.h > 0.0 { dirty.push(merged) }
+            if cur.w > 0.0 && cur.h > 0.0 { dirty.push(cur) }
+            if had && old.w > 0.0 && old.h > 0.0 { dirty.push(old) }
         }
         var nk = node_paint_key(u.nodes[i])
         cur_keys.push(nk)
@@ -556,9 +592,7 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
     if full {
         dirty = [bounds]
     } else {
-        var d1 = ctx_dirty_compact(dirty, bounds)
-        var d2 = ctx_dirty_compact(d1, bounds)
-        dirty = d2
+        dirty = ctx_dirty_compact(dirty, bounds)
     }
 
     // Paint onto the retained offscreen canvas. Full repaints clear and fill

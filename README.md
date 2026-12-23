@@ -338,11 +338,12 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 
 ```bash
 ./scripts/test.sh              # 单元 + 集成 + 像素快照
+./scripts/test.sh tests/tests.n   # 仅单元：默认 tests/tests.n，输出 All 14 tests passed.，失败时返回非零
 ```
 
 | 套件 | 入口 | 内容 |
 |---|---|---|
-| 单元 | `tests/tests.n`（入口 `mod tests`） | 12 个测试：布局、样式、主题、组件交互、文本、locale/Fluent、CPU 渲染、脏矩形、平台、窗口、Overlay 定位 |
+| 单元 | `tests/tests.n`（入口 `mod tests`） | 14 个测试：布局、样式、主题、组件交互、文本、FreeType 后端、locale/Fluent、CPU 渲染、脏矩形、平台、窗口、Overlay 定位 |
 | 集成 | `tests/integration/integration.n`（入口 `mod integration`） | 26 个测试：虚拟列表/滚动、排序与选择、焦点/按键/编辑、日历/组合框/颜色选择器、对话框/sheet/drawer/告警/Toast、菜单、浮动面板/可调尺寸/排序/拖拽、分页、表单、导航、变体等，见下方覆盖表 |
 | 像素快照 | `scripts/snapshot.sh` + `tests/snapshots/*.png` | 6 张 golden PNG，逐像素与当前渲染对比，容差为精确（0 个不同像素） |
 
@@ -353,16 +354,16 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 ```bash
 ./scripts/bench.sh benchmarks/results.json           # 默认输出
 ./scripts/bench.sh benchmarks/results-after.json after
-./scripts/test.sh                                    # 性能改动后仍需全绿（12/12）
+./scripts/test.sh                                    # 性能改动后仍需全绿（14/14 单元 + 26 集成）
 ```
 
-### 方法（headless、串行光栅化、5×7 位图字体）
+### 方法（headless、串行光栅化、5×7 位图字体；并行对照见下文「性能与字体后端」）
 
 - `benchmarks/bench/bench.n` 用 `libc.clock_gettime(CLOCK_MONOTONIC)` 计时，只包住 `context_t.frame()`（不含 PNG 编码）；帧指标取 200 帧（hello/raster）或 120 帧（list），20 帧 warmup，中位数/均值/最小值。
 - hello 帧指标在每帧前调用 `target.invalidate()` 强制全量重绘（背景 + 全部控件），对应上游“完整绘制一帧”的宣称。静态场景（无 invalidate）无 damage 时 `context_t.frame()` 跳过绘制，只做 build/layout/damage，单独报告为 `hello_static_frame`，用于隔离 UI 层成本。
 - list 滚动：指针悬停列表视口，每帧 `ctx.input.scroll = 24.0`（一出行高），100k 行虚拟列表、约 10 行可见。
 - 内存：idle RSS 为单帧后保留 framebuffer 时读 `/proc/self/status` 的 `VmRSS`；hello 峰值 RSS 用 `/usr/bin/time -v`；启动 wall time 用 Python `time.perf_counter` 包住 `hello --png` 进程（含进程启动、首帧与 PNG 编码），首帧纯渲染时间单独以 `bench.n startup` 报告。
-- 光栅化恒为串行（`offscreen_t.parallel_workers()` 恒为 1）；字体为仓库内 5×7 ASCII 位图字体，无 GPU、无字体引擎。
+- 上述 before/after 数字为串行光栅化 + 5×7 ASCII 位图字体基线；后续 FreeType 后端（`core/font_ft.x`，静态库缺失时回退位图）与行带并行（`offscreen_t.with_threads(n)`，`parallel_workers()` 报告实际启动数）见下文「性能与字体后端」，两者默认路径均可回退到此基线。无 GPU、无字体引擎（除 FreeType 静态链接）。
 
 ### 实测对照（中位数）
 
@@ -391,15 +392,15 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 - `pop_clip`：用 `slice` 截断 clip 栈替代逐个重建循环。
 - `frame_t.text` 保持原逐位绘制：相邻位合并绘制会改变分数边缘覆盖率，故未合并。
 
-每批改动后都用 pristine HEAD 构建与优化后构建逐个渲染全部 12 个示例，`cmp` 比对 PNG 字节——**全部 12 个示例 PNG 逐字节相同**；`scripts/test.sh` 保持 12/12 全绿。
+每批改动后都用 pristine HEAD 构建与优化后构建逐个渲染全部 12 个示例，`cmp` 比对 PNG 字节——**全部 12 个示例 PNG 逐字节相同**；`scripts/test.sh` 保持全绿（当时 12/12 单元；现为 14/14 单元 + 26 集成）。
 
 ### 已知性能限制
 
 - 完整帧剩余成本主要不在光栅化：静态帧（build/layout/damage）本身约 11.5 ms，光栅微基准仅约 1 ms；`ui/context.n` 的每帧 UI 构建/布局/伤害计算在本次文件边界之外，未改动。
-- 列表滚动剩余成本在 UI 层：每帧为可见行构建按钮并格式化字符串（`fmt.sprintf`）、布局与伤害处理；`ui/data.n`/`ui/context.n` 在边界之外。串行光栅化（`parallel_workers()==1`）也未利用多核。
-- 未使用 `.x` 热路径：入口与核心均为普通 `.n`；光栅化已降至约 1 ms 量级，瓶颈在 UI 层，`.x` 收益有限且需保持 `.n` 入口可编译。
+- 列表滚动剩余成本在 UI 层：每帧为可见行构建按钮并格式化字符串（`fmt.sprintf`）、布局与伤害处理；`ui/data.n`/`ui/context.n` 在边界之外。行带并行已落地（`offscreen_t.with_threads(n>1)`，`parallel_workers()` 报告实际启动数），但只加速 `fill_rect` 的大填充，列表帧以 UI 构建/布局为主、收益有限。
+- `.x` 热路径已用于 FreeType 渲染（`core/font_ft.x`）与并行填充数学（`core/parallel.x`）；入口与调度仍为普通 `.n`。光栅化已降至约 1 ms 量级，瓶颈在 UI 层。
 - `hello` 二进制 14 MB 为未 strip 的静态链接产物（含完整 Nax 运行时）；启动 wall time 含进程启动与 PNG 编码，首帧纯渲染为 41.66 ms。
-- 字体为 5×7 位图，文本绘制成本随位图位数增长；真实字体引擎属另一项工作，本次未改字体。
+- 字体已接入 FreeType（`core/font_ft.x`，静态链接系统字体）；静态库缺失时回退 5×7 位图，文本绘制成本随字体位图增长。
 
 ---
 
@@ -468,7 +469,7 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 | values | ✅ | 绑定值类型 int/f32/string/bool/日期/颜色 |
 | actions | ✅ | menu action、alert confirmed、rich_text key |
 | requests | ⚠️ | 窗口请求（open/position/size/close）已覆盖；应用级请求通道未单独测试 |
-| parallel | ❌ | `offscreen_t.with_threads` 记录请求但 `parallel_workers()` 恒为 1 |
+| parallel | ⚠️ | `offscreen_t.with_threads(n>1)` 启用行带并行 `fill_rect`（`parallel_workers()` 报告实际启动数，`benchmarks/results-parallel.json` threads=1 vs threads=4 对照）；仅 `fill_rect` 大填充并行，其余绘制仍串行 |
 | partial | ✅ | 脏矩形只重绘伤害区域并保留外部像素 |
 | stick_to_end | ✅ | 列表初始钉在 max_offset、滚轮离开后跟随 |
 | skeleton | ✅ | skeleton 占位节点渲染 |
@@ -496,22 +497,31 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 
 **已知缺陷（仅记录，未修复）**：(1) `context_menu` 每帧按当前指针重新锚定面板，release 时面板已移位，项点击不触发 action；(2) 父菜单在指针进入子菜单面板时关闭，嵌套项点击不触发 action；(3) `ui_finalize_node` 中途重载 `n` 丢失 `finalized_v`，第二遍 `ui_finalize_all` 会重复应用 number_input 箭头步进；(4) accordion/collapsible 状态在 release 帧翻转、正文在下一帧才构建。
 
-12 个单元测试覆盖：
+14 个测试覆盖：
 
 1. 布局：padding、gap、固定尺寸、row/column、justify、grid 列分配。
 2. 样式：sizing、spacing、绘制字段、文本继承字段。
 3. 主题：light/dark、accent、字体/半径/密度/缩放、context 解析。
 4. 组件与交互：按钮、checkbox、switch、text input、textarea、slider、range slider、progress、select、segmented、tabs、spinner、separator 及点击/输入/提交/拖拽行为。
 5. 文本：度量、换行、省略号、字形渲染。
-6. 内建 locale：框架文案、月份/星期、英文/中文/日文/韩文等。
-7. Fluent：解析、渲染、plural、属性、check、错误问题、语言切换。
-8. CPU 渲染：颜色、渐变、圆角、抗锯齿、PNG 往返/损坏解码、图像最近/双线性缩放、resize、crop、frame 缩放与裁剪。
-9. 脏矩形重绘：只更新伤害矩形并保留其外像素。
-10. 平台：Linux headless backend 与诚实 stub 报告。
-11. 窗口 API：打开/移动/缩放/最小化/最大化/隐藏/关闭/request-close。
-12. Overlay：`Place` 的 at/center/edge/fill/below/anchored 定位、`overlay_for` 锚定跟踪与浮动层绘制。
+6. FreeType 后端：后端报告已加载字体面与比例度量；不可用时显式打印 SKIP 并走位图回退。
+7. 内建 locale：框架文案、月份/星期、英文/中文/日文/韩文等。
+8. Fluent：解析、渲染、plural、属性、check、错误问题、语言切换。
+9. CPU 渲染：颜色、渐变、圆角、抗锯齿、PNG 往返/损坏解码、图像最近/双线性缩放、resize、crop、frame 缩放与裁剪。
+10. 脏矩形重绘：只更新伤害矩形并保留其外像素；移动单个控件的 damage 仅为旧/新矩形并集（实测 31% 整帧，阈值 <50%）。
+11. 平台：Linux headless backend 与诚实 stub 报告。
+12. 窗口 API：打开/移动/缩放/最小化/最大化/隐藏/关闭/request-close。
+13. Overlay：`Place` 的 at/center/edge/fill/below/anchored 定位、`overlay_for` 锚定跟踪与浮动层绘制。
 
 ---
+
+## 性能与字体后端
+
+**所有构建都必须经 `scripts/nax.sh`（或 `scripts/build.sh` / `scripts/test.sh`）**：`package.toml` 的 `[links]` 指向 `build/links/` 下的静态库与 shim，`scripts/nax.sh` 在首次运行或文件缺失时从系统静态库（`libfreetype.a` 等）准备该目录并编译 fortify shim；绕过脚本直接调用 `nax` 二进制会在缺失 `[links]` 文件时明确报错。系统静态库缺失时脚本降级为 stub 归档，FreeType 不可用、自动走位图回退，不会让构建整体失败。
+
+字体：`core/font_ft.x` 通过 `#linkid` FFI 调用静态链接的 FreeType，加载 `/usr/share/fonts` 等系统字体（UI / mono / CJK，粗斜体回退链），字形按 (face, size, codepoint) 缓存、灰度抗锯齿 alpha 混合；度量走 FreeType advance。`core.text_backend_freetype()` / `text_backend_face_path()` 报告当前后端。无 shaping/RTL/字距。
+
+并行：`offscreen_t.with_threads(n)`（n>1）让 `fill_rect` 对 ≥32 行的填充用 libuv 常驻线程池分行带绘制（`core/parallel.n` + `core/parallel.x`），逐像素与串行一致。基准见 `scripts/bench.sh`（输出 `benchmarks/results-parallel.json`，含 threads=1 vs threads=4）：raster 微基准约 2×（~95ms → ~47ms），整帧 hello 以布局/文本为主、并行收益有限。
 
 ## 已知限制与平台状态
 
@@ -522,10 +532,10 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 | 屏幕/系统信息 | `screens()`/`screens_for()` 返回空列表（无真实显示器枚举）；`system_dark_hint()` 返回空值（未知）；`text_scale()` 默认 1.0；`preferred_languages()==['en-US']`。 |
 | 剪贴板 / IME | 剪贴板为进程内全局字符串/PNG 状态（`linux_clipboard_*` 及通用 `clipboard_*`），不是 OS 剪贴板；IME 提供 preedit/caret 状态与 `ime_on`/`ime_caret` API，但无原生 OS IME 桥接。 |
 | 多窗口 | headless 适配：窗口打开/关闭/隐藏/最小化/最大化/焦点请求作为虚拟窗口状态记录在 `context_t`/`frame_output_t`，单帧只渲染当前窗口内容；不启动真实多窗口事件循环。 |
-| 并发与缓冲 | `offscreen_t.with_threads(n)` 记录请求但 `parallel_workers()` 恒为 1，光栅化按顺序执行；`with_buffers(n)` 仅保存配置元数据，未实现多缓冲并行管线。 |
-| 脏矩形重绘 | 支持 dirty-region repaint 与伤害统计（测试验证仅重绘伤害区域并保留外部像素），但脏矩形**粗粒度合并/clamp**：重叠或接近的矩形会被合并成更大区域，常见整帧 damage（如 `damaged=684000.0`），不是最小像素级增量光栅。 |
-| Nax `.x` 热路径 | **未使用**：本仓库所有源码/入口均为普通 `.n` 文件，通过 pinned compiler 的常规 `build`/`test` 流程执行；没有采用 `.x` 增量/热路径。 |
-| 字体与文本 | 字体是仓库内由 `scripts/gen_font.py` 生成的原创 5x7 位图字形（ASCII 32..126）；非 ASCII 字符走 fallback 字形；不支持复杂 Unicode shaping/真实 RTL 排版、系统字体加载、完整 OpenType/抗锯齿字体引擎；没有复制上游任何字体文件。 |
+| 并发与缓冲 | `offscreen_t.with_threads(n)`（n>1）启用行带并行光栅化：`canvas_t.fill_rect` 对 ≥32 行的大填充用 libuv 常驻线程池（`core/parallel.n`/`core/parallel.x`）分带绘制，`parallel_workers()` 报告实际启动的 worker 数（主线程 + worker）；输出与串行逐像素一致。其他绘制（圆角、渐变、文本、路径、图像）仍串行；`with_buffers(n)` 仅保存配置元数据，未实现多缓冲并行管线。
+| 脏矩形重绘 | 细粒度脏矩形：`ctx_dirty_compact` 只做 clamp/精确去重/重叠相减，不做包围盒合并；单控件移动的 damage 仅为其旧/新矩形并集（测试实测 7500/24000 ≈ 31% 整帧）；静态帧 damage=0，外部像素保留（测试覆盖）。
+| Nax `.x` 热路径 | 已采用：`core/font_ft.x`（FreeType FFI 渲染）与 `core/parallel.x`（并行填充的逐像素数学）为无 GC 的 `.x` 模块，`.n` 代码直接调用；线程池调度与字体缓存策略仍在 `.n` 层。
+| 字体与文本 | FreeType 后端（`core/font_ft.x`，静态链接系统 `libfreetype.a`）加载系统字体（DejaVu/Noto 等，按 UI/mono/CJK 与粗斜体回退链），灰度抗锯齿字形缓存、FreeType 度量驱动换行/省略号；不可用时回退到仓库内原创 5x7 位图字形（`core/font_data.n`）。不支持复杂 Unicode shaping/真实 RTL 排版、字距/连字；没有复制上游任何字体文件。
 | 图像解码 | CPU PNG 编解码与 RGBA 图像缩放/裁剪/合成完整；JPEG/WebP 解码接口 `from_jpeg`/`from_webp` 为未实现空值 stub；PNG 支持本实现所需的基础格式。 |
 | Fluent | 实现常用消息/属性/变量/select/plural/语言回退/问题检查子集；未实现完整 Fluent 规范中的函数、term 引用、完整数字/日期格式等；`translations_t.add` 接收源文本而非路径。 |
 | 可访问性与系统集成 | `aria_*` 元数据与语义字段保存在 node 上，但未向操作系统 accessibility tree 暴露；文件对话框、系统菜单/托盘通知、真实窗口装饰与任务栏集成未实现。 |
