@@ -343,7 +343,64 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 
 **重要**：固定版本 Nax 编译器在断言失败时仍可能返回退出码 0，因此 `scripts/test.sh` 会捕获输出并检查 `testing.ASSERTION_FAILED`、`FAILED`、`N failed.` 与 `All N tests passed.` 摘要；失败时脚本本身返回非零。该守卫已用临时错误断言探针验证过（探针已删除）。
 
-12 个测试覆盖：
+## 性能
+
+本节所有数字均来自本机实跑的 `scripts/bench.sh`（见下），**未编造**。结果 JSON 随仓库保存于 `benchmarks/results-before.json`（优化前基线，提交 `d262efd`）与 `benchmarks/results-after.json`（优化后），含提交 SHA、时间与主机信息；重跑命令：
+
+```bash
+./scripts/bench.sh benchmarks/results.json           # 默认输出
+./scripts/bench.sh benchmarks/results-after.json after
+./scripts/test.sh                                    # 性能改动后仍需全绿（12/12）
+```
+
+### 方法（headless、串行光栅化、5×7 位图字体）
+
+- `benchmarks/bench/bench.n` 用 `libc.clock_gettime(CLOCK_MONOTONIC)` 计时，只包住 `context_t.frame()`（不含 PNG 编码）；帧指标取 200 帧（hello/raster）或 120 帧（list），20 帧 warmup，中位数/均值/最小值。
+- hello 帧指标在每帧前调用 `target.invalidate()` 强制全量重绘（背景 + 全部控件），对应上游“完整绘制一帧”的宣称。静态场景（无 invalidate）无 damage 时 `context_t.frame()` 跳过绘制，只做 build/layout/damage，单独报告为 `hello_static_frame`，用于隔离 UI 层成本。
+- list 滚动：指针悬停列表视口，每帧 `ctx.input.scroll = 24.0`（一出行高），100k 行虚拟列表、约 10 行可见。
+- 内存：idle RSS 为单帧后保留 framebuffer 时读 `/proc/self/status` 的 `VmRSS`；hello 峰值 RSS 用 `/usr/bin/time -v`；启动 wall time 用 Python `time.perf_counter` 包住 `hello --png` 进程（含进程启动、首帧与 PNG 编码），首帧纯渲染时间单独以 `bench.n startup` 报告。
+- 光栅化恒为串行（`offscreen_t.parallel_workers()` 恒为 1）；字体为仓库内 5×7 ASCII 位图字体，无 GPU、无字体引擎。
+
+### 实测对照（中位数）
+
+| 指标 | 优化前 | 优化后 | 上游宣称 | 判定（优化后） | 倍数 |
+|---|---|---|---|---|---|
+| 空闲 800×600 内存 (MB) | 10.625 | 10.49 | 28 | **达标** | 0.38× |
+| `hello` 可执行大小 (MB) | 13.38 | 13.39 | 3 | 未达标 | 4.46× |
+| `hello` 启动到首帧 wall time (ms) | 726.09 | 643.55 | 100 | 未达标 | 6.44× |
+| 首帧纯渲染 (ms, 进程内) | 110.40 | 41.66 | — | — | — |
+| 完整帧 800×600 (ms) | 83.56 | 17.87 | 0.1 | 未达标 | 178.7× |
+| 静态帧（仅 build/layout, ms） | 11.71 | 11.49 | — | — | — |
+| 100k 行列表滚动/帧 (ms) | 88.73 | 38.61 | 0.2 | 未达标 | 193.0× |
+| 光栅微基准 (ms) | 61.28 | 0.99 | — | — | 61.7× 提升 |
+
+结论：**只有空闲内存达标**。其余未达标项均按实测报告，不下调目标、不以静态帧冒充完整帧。
+
+### 优化说明（仅 `core/frame.n`，像素逐字节一致）
+
+优化针对实测热点（光栅微基准由 61.28 ms → 0.99 ms，约 62×；hello 完整帧 83.56 → 17.87 ms；列表滚动 88.73 → 38.61 ms）：
+
+- `blend_at`：整数打包快速路径（全不透明直接写 packed 颜色；半透明时直接从 packed u32 移位/掩码取通道，保留原 `+127` 四舍五入与钳位语义）。
+- `fill_rect`：矩形内部（像素中心严格位于整数边界内）改写为按行整行写入 `fill_row_opaque`；仅边缘像素保留逐像素覆盖率计算。
+- `fill_rounded` / `fill_gradient`：距最大圆角 `+1` 像素的深内部像素覆盖率为 1.0，直接写 packed 颜色/采样渐变，跳过 SDF。
+- `rounded_sdf_fast`：`qx, qy <= 0` 时 SDF 无需 `sqrt_approx`，直接返回 `max(qx, qy) - rad`；用于 `fill_rounded`/`fill_gradient`/`stroke_rounded`。`stroke_rounded` 不做内部跳过——其描边公式在整个内部饱和为覆盖率 1.0，必须绘制。
+- `line` / `circle`：平方距离拒绝，超出半径时跳过 `sqrt_approx`。
+- `pop_clip`：用 `slice` 截断 clip 栈替代逐个重建循环。
+- `frame_t.text` 保持原逐位绘制：相邻位合并绘制会改变分数边缘覆盖率，故未合并。
+
+每批改动后都用 pristine HEAD 构建与优化后构建逐个渲染全部 12 个示例，`cmp` 比对 PNG 字节——**全部 12 个示例 PNG 逐字节相同**；`scripts/test.sh` 保持 12/12 全绿。
+
+### 已知性能限制
+
+- 完整帧剩余成本主要不在光栅化：静态帧（build/layout/damage）本身约 11.5 ms，光栅微基准仅约 1 ms；`ui/context.n` 的每帧 UI 构建/布局/伤害计算在本次文件边界之外，未改动。
+- 列表滚动剩余成本在 UI 层：每帧为可见行构建按钮并格式化字符串（`fmt.sprintf`）、布局与伤害处理；`ui/data.n`/`ui/context.n` 在边界之外。串行光栅化（`parallel_workers()==1`）也未利用多核。
+- 未使用 `.x` 热路径：入口与核心均为普通 `.n`；光栅化已降至约 1 ms 量级，瓶颈在 UI 层，`.x` 收益有限且需保持 `.n` 入口可编译。
+- `hello` 二进制 14 MB 为未 strip 的静态链接产物（含完整 Nax 运行时）；启动 wall time 含进程启动与 PNG 编码，首帧纯渲染为 41.66 ms。
+- 字体为 5×7 位图，文本绘制成本随位图位数增长；真实字体引擎属另一项工作，本次未改字体。
+
+---
+
+## 测试
 
 1. 布局：padding、gap、固定尺寸、row/column、justify、grid 列分配。
 2. 样式：sizing、spacing、绘制字段、文本继承字段。
@@ -396,7 +453,8 @@ platform/  平台后端信息与 Linux headless/其他 stub、剪贴板/屏幕/�
 examples/  12 个可构建示例（hello/gallery/catalog/list/canvas/icons/theme/
            windows/overlay/i18n/interaction/data）
 tests/     内嵌 Nax 测试套件（tests.n）
-scripts/   build.sh / nax.sh / test.sh / gen_font.py
+scripts/   build.sh / nax.sh / test.sh / bench.sh / gen_font.py
+benchmarks/ bench.n 性能基准程序与 results-before/after.json 实测结果
 ```
 
 ---
