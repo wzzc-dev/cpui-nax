@@ -325,6 +325,7 @@ fn canvas_app_t.update(&self, ptr<ui.app_control_t> app) {
 // Layout
 // ---------------------------------------------------------------------------
 
+
 test 'layout computes padding gap fixed sizes row justify and grid columns' {
     var ctx = ui.context_t.new(core.theme_t.light())
     var app = new layout_app_t()
@@ -925,6 +926,56 @@ test 'context repaints only dirty rects and preserves pixels outside them' {
     testing.assert(near(out4.damaged(), 0.0))
     testing.assert(out4.dirty_count() == 0)
     testing.assert(app.custom_paints == 1)
+}
+
+type move_app_t:ui.app_t = struct {
+    int spacer_h = 10
+}
+
+fn move_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    ui_p.column().w_fill().h(120.0).p(8.0).gap(8.0).children(fn(ptr<ui.ui_t> b) {
+        b.text('Top').w_fill()
+        b.spacer().h(self.spacer_h as f32).w(40.0)
+        b.button('Mover').w(80.0).h(30.0)
+        b.text('Bottom').w_fill()
+    })
+}
+
+fn move_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn move_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn move_app_t.update(&self, ptr<ui.app_control_t> app) {
+}
+
+test 'moving a single control damages only its old and new rects' {
+    var ctx = ui.context_t.new(core.theme_t.light())
+    var app = new move_app_t()
+    ui.app_t app_h = app
+    var target = ui.offscreen_t.new(200.0, 120.0, 1.0)
+    var out = ctx.frame(&target, app_h)
+    testing.assert(out.drawn())
+    testing.assert(near(out.damaged(), 24000.0))
+    var mover_before = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Mover')
+    testing.assert(mover_before.w > 0.0 && mover_before.h > 0.0)
+
+    // Settle to a static frame: no damage.
+    var out2 = ctx.frame(&target, app_h)
+    testing.assert(near(out2.damaged(), 0.0))
+
+    // Grow the spacer above it: only the Mover button moves (and the
+    // spacer itself resizes). Damage must stay well under half the
+    // frame (24000) — old code merged the moved rects into a bounding
+    // box that spanned both positions.
+    app.spacer_h = 40
+    var out3 = ctx.frame(&target, app_h)
+    var mover_after = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Mover')
+    testing.assert(mover_after.y > mover_before.y)
+    testing.assert(out3.damaged() < 12000.0)
+    testing.assert(out3.damaged() > 0.0)
 }
 
 // ---------------------------------------------------------------------------
