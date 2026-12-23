@@ -451,11 +451,11 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 | dialog | ✅ | `dialog()` 打开/ESCAPE 解除 |
 | popups | ✅ | popover/Tooltip 打开与悬停 |
 | menu_bar | ✅ | 打开 + action/`.clicked()` 双触发 |
-| submenu | ⚠️ | 悬停展开嵌套项；点击嵌套项不触发 action（已知缺陷，见下） |
+| submenu | ✅ | 悬停展开嵌套项；点击嵌套项触发 action，父菜单保持打开 |
 | tree | ✅ | default_open、选择、chevron 折叠 |
 | steps | ✅ | completed/current/upcoming tone |
 | pagination | ✅ | 0 基页码、点击切换、changed |
-| number | ⚠️ | 箭头步进/输入追加/钳制；键盘步进被双 finalize 重复应用（已知缺陷） |
+| number | ✅ | 箭头步进（单次应用）/输入追加/钳制 |
 | color_picker | ✅ | 触发打开、4 通道、预设、绑定色更新 |
 | combobox | ✅ | 触发打开 3 选项、选择绑定 |
 | rich_text | ✅ | runs 渲染、link 点击 key |
@@ -494,8 +494,6 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 | access tree | ❌ | `aria_*` 仅存于 node，未暴露给操作系统 |
 | real IME | ❌ | 仅 preedit/caret 状态，无原生 OS IME 桥接 |
 | JPEG/WebP | ❌ | `from_jpeg`/`from_webp` 为 null stub |
-
-**已知缺陷（仅记录，未修复）**：(1) `context_menu` 每帧按当前指针重新锚定面板，release 时面板已移位，项点击不触发 action；(2) 父菜单在指针进入子菜单面板时关闭，嵌套项点击不触发 action；(3) `ui_finalize_node` 中途重载 `n` 丢失 `finalized_v`，第二遍 `ui_finalize_all` 会重复应用 number_input 箭头步进；(4) accordion/collapsible 状态在 release 帧翻转、正文在下一帧才构建。
 
 14 个测试覆盖：
 

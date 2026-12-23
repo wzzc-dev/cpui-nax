@@ -14,11 +14,6 @@ import cpui.ui as ui
 // decoding, password widget, indicator, text_menu, touch select, focus
 // return, modal focus trap, scroll_smooth animation (style no-op), and the
 // scale/translate transform fields (stored but not applied to layout).
-// Two overlay defects were found while probing and are recorded (not fixed)
-// in the report: context_menu re-anchors to the pointer every frame so an
-// item release lands outside the rebuilt panel, and a parent menu closes
-// when the pointer enters a submenu panel. Those two interactions are
-// therefore covered only up to opening/hover, never action dispatch.
 // ---------------------------------------------------------------------------
 
 fn near(f32 a, f32 b):bool {
@@ -1090,25 +1085,25 @@ test 'number and time inputs step by arrows and typed numbers replace the value'
     testing.assert(numr.w > 0.0)
     click_point(&ctx, &target, h, core.point_t.new(numr.x + numr.w * 0.25, numr.y + numr.h * 0.5))
     testing.assert(fa.num == 5)
-    // KNOWN DEFECT: ui_finalize_node reloads `n` from self.nodes mid-function,
-    // losing the local finalized_v flag, so the second ui_finalize_all pass
-    // in context.frame applies the arrow step twice: 5 -> 7 -> 9. The exact
-    // observed values are asserted so a fix surfaces as a test change.
+    // Each key press must apply exactly one step even though context.frame
+    // finalizes twice (before and after overlay flush). Regression: a
+    // mid-function reload of `n` in ui_finalize_node used to drop the local
+    // finalized_v flag, double-applying the step (5 -> 9).
     key_frame(&ctx, &target, h, core.key_t.ARROW_UP)
-    testing.assert(fa.num == 9)
+    testing.assert(fa.num == 7)
     key_frame(&ctx, &target, h, core.key_t.ARROW_DOWN)
     testing.assert(fa.num == 5)
     // Typed digits append to the displayed value: '5' + '3' -> 53, clamped
-    // to max 10 (idempotent under the double-finalize defect).
+    // to max 10.
     ctx.input.text = '3'
     ctx.frame(&target, h)
     ctx.input.text = ''
     testing.assert(fa.num == 10)
-    // f32 number_input steps by 0.5 (double-applied to 3.5, same defect).
+    // f32 number_input steps by 0.5 exactly once.
     var numr2 = find_kind_rect_nth(&ctx, ui.node_kind_t.NUMBER_INPUT, 1)
     click_point(&ctx, &target, h, core.point_t.new(numr2.x + numr2.w * 0.25, numr2.y + numr2.h * 0.5))
     key_frame(&ctx, &target, h, core.key_t.ARROW_UP)
-    testing.assert(near(fa.fnum, 3.5))
+    testing.assert(near(fa.fnum, 3.0))
     // time_input steps by one minute.
     var timr = find_kind_rect(&ctx, ui.node_kind_t.TIME_INPUT)
     click_point(&ctx, &target, h, core.point_t.new(timr.x + timr.w * 0.25, timr.y + timr.h * 0.5))
@@ -1301,9 +1296,28 @@ test 'submenu opens on hover showing nested items' {
     testing.assert(count_kind(&ctx, ui.node_kind_t.MENU_ITEM) == 3)
     var doca = find_node_rect(&ctx, ui.node_kind_t.MENU_ITEM, 'Doc A')
     testing.assert(doca.w > 0.0 && doca.h > 0.0)
-    // NOTE: clicking a nested item does not fire its action in the current
-    // build (parent menu closes on pointer entry into the submenu panel);
-    // recorded as a known defect, so no action assertion is made here.
+}
+
+test 'submenu nested item click fires its action' {
+    var ctx = ui.context_t.new(core.theme_t.light())
+    var sma = new submenu_app_t()
+    ui.app_t h = sma
+    var target = ui.offscreen_t.new(400.0, 300.0, 1.0)
+    ctx.frame(&target, h)
+    var file = find_node_rect(&ctx, ui.node_kind_t.MENU_BAR_ITEM, 'File')
+    click_point(&ctx, &target, h, rect_center(file))
+    testing.assert(count_kind(&ctx, ui.node_kind_t.MENU_ITEM) == 2)
+    var recent = find_node_rect(&ctx, ui.node_kind_t.MENU_ITEM, 'Recent')
+    ctx.input.has_pointer = true
+    ctx.input.pointer = rect_center(recent)
+    ctx.frame(&target, h)
+    var doca = find_node_rect(&ctx, ui.node_kind_t.MENU_ITEM, 'Doc A')
+    testing.assert(doca.w > 0.0 && doca.h > 0.0)
+    // Let the submenu panel lay out so the click press has a previous rect.
+    ctx.frame(&target, h)
+    doca = find_node_rect(&ctx, ui.node_kind_t.MENU_ITEM, 'Doc A')
+    click_point(&ctx, &target, h, rect_center(doca))
+    testing.assert(sma.actions == 101)
 }
 
 test 'context menu opens on secondary click' {
@@ -1322,8 +1336,29 @@ test 'context menu opens on secondary click' {
     testing.assert(cma.open && count_kind(&ctx, ui.node_kind_t.MENU_ITEM) == 1)
     var doit = find_node_rect(&ctx, ui.node_kind_t.MENU_ITEM, 'Do it')
     testing.assert(doit.w > 0.0 && doit.h > 0.0)
-    // NOTE: item click does not fire in the current build because the panel
-    // re-anchors to the pointer each frame; recorded as a known defect.
+}
+
+test 'context menu item click fires its action' {
+    var ctx = ui.context_t.new(core.theme_t.light())
+    var cma = new ctxmenu_app_t()
+    ui.app_t h = cma
+    var target = ui.offscreen_t.new(400.0, 300.0, 1.0)
+    ctx.frame(&target, h)
+    var tgt = find_node_rect(&ctx, ui.node_kind_t.BUTTON, 'Target')
+    ctx.input.has_pointer = true
+    ctx.input.pointer = rect_center(tgt)
+    ctx.input.secondary = true
+    ctx.frame(&target, h)
+    ctx.input.secondary = false
+    ctx.frame(&target, h)
+    // Let the panel settle at its open-time anchor before clicking an item.
+    ctx.frame(&target, h)
+    var doit = find_node_rect(&ctx, ui.node_kind_t.MENU_ITEM, 'Do it')
+    testing.assert(doit.w > 0.0 && doit.h > 0.0)
+    click_point(&ctx, &target, h, rect_center(doit))
+    testing.assert(cma.actions == 101)
+    ctx.frame(&target, h)
+    testing.assert(!cma.open)
 }
 
 // ---------------------------------------------------------------------------
@@ -1428,19 +1463,17 @@ test 'multi toggle group accumulates values and accordion and collapsible open a
     click_point(&tctx, &tt, th, rect_center(find_node_rect(&tctx, ui.node_kind_t.TOGGLE_GROUP_ITEM, 'Gamma')))
     testing.assert(ta.vals.len() == 2 && ta.vals[1] == 'c')
 
-    // Accordion and collapsible toggle state on release but the body only
-    // builds on the next frame; assert the settled state after one idle frame.
+    // Accordion and collapsible bodies must build in the same frame the
+    // header toggle lands (the release frame), not one frame later.
     var actx = ui.context_t.new(core.theme_t.light())
     var aa = new acc_app_t()
     ui.app_t ah = aa
     var at = ui.offscreen_t.new(400.0, 300.0, 1.0)
     actx.frame(&at, ah)
     click_point(&actx, &at, ah, rect_center(find_node_rect(&actx, ui.node_kind_t.ACCORDION_HEADER, 'First')))
-    actx.frame(&at, ah)
     testing.assert(aa.open_idx == 0 && has_text(&actx, 'first body'))
     click_point(&actx, &at, ah, rect_center(find_node_rect(&actx, ui.node_kind_t.ACCORDION_HEADER, 'First')))
-    actx.frame(&at, ah)
-    testing.assert(aa.open_idx == -1)
+    testing.assert(aa.open_idx == -1 && !has_text(&actx, 'first body'))
 
     var clctx = ui.context_t.new(core.theme_t.light())
     var cla = new coll_app_t()
@@ -1448,7 +1481,6 @@ test 'multi toggle group accumulates values and accordion and collapsible open a
     var clt = ui.offscreen_t.new(400.0, 300.0, 1.0)
     clctx.frame(&clt, clh)
     click_point(&clctx, &clt, clh, rect_center(find_node_rect(&clctx, ui.node_kind_t.COLLAPSIBLE_HEADER, 'Details')))
-    clctx.frame(&clt, clh)
     testing.assert(cla.open && has_text(&clctx, 'collapsible body'))
 }
 
