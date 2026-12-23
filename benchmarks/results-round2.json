@@ -1,0 +1,143 @@
+{
+  "tool": "scripts/bench.sh",
+  "phase": "round2",
+  "generated_at_utc": "2026-12-23T11:30:43+00:00",
+  "commit": "94a4814a6d4f14679b02cf95aaad2aeb9bf155ef",
+  "branch": "wzzc-dev/perf-claims-round2",
+  "host": {
+    "uname": "Linux-6.8.0-147-generic-x86_64-with-glibc2.39",
+    "cpu_model": "Intel(R) Xeon(R) Gold 5218 CPU @ 2.30GHz",
+    "cpu_count": 32,
+    "mem_total_kib": 65838612
+  },
+  "nax_version": "v0.7.4 (pinned via scripts/nax.sh)",
+  "methodology": {
+    "environment": "headless offscreen software rasterizer, FreeType text backend (5x7 bitmap fallback when static FreeType is unavailable), no GPU; parallel comparison uses the libuv row-band worker pool",
+    "frame_timing": "libc CLOCK_MONOTONIC around context_t.frame() only; excludes PNG encoding",
+    "hello_startup": "python time.perf_counter around the hello process with --png; includes process startup, first frame and PNG encoding",
+    "first_frame_render": "bench.n startup mode: monotonic time around the first context_t.frame() call only",
+    "idle_rss": "bench.n reads /proc/self/status VmRSS after the frame is built and the framebuffer retained",
+    "hello_peak_rss": "/usr/bin/time -v maximum resident set size for the hello --png process",
+    "hello_frames": "200 measured frames after 20 warmup frames, 800x600; target.invalidate() before each frame forces a full repaint (background + all widgets), matching the upstream full-frame claim. The static variant (no invalidate) measures build/layout/damage only, since a static scene has no damage and painting is skipped",
+    "list_frames": "120 measured frames after 20 warmup frames, pointer over the list viewport, +24px scroll per frame (100k rows, 10 visible rows)",
+    "raster": "200 measured iterations after 20 warmup: canvas clear + full-screen fill_rect + one text line, 800x600",
+    "parallel_comparison": "hello and raster rerun with --threads 1 (serial) and --threads 4 (3 pooled libuv worker threads plus the calling thread, row-band fill_rect only). hello is layout/text bound, so whole-frame time is expected to barely move; raster isolates the fill cost."
+  },
+  "upstream_claims": {
+    "idle_rss_800x600_mb": 28,
+    "hello_executable_mb": 3,
+    "hello_startup_ms": 100,
+    "frame_800x600_ms": 0.1,
+    "list_scroll_frame_ms": 0.2
+  },
+  "metrics": {
+    "hello_executable_bytes": 16652968,
+    "hello_startup_wall_ms": {
+      "runs": [
+        129.46775928139687,
+        129.66652866452932,
+        130.90540282428265
+      ],
+      "median_ms": 129.66652866452932
+    },
+    "hello_first_frame_render_ms": 34.697438,
+    "hello_peak_rss_kib": 19200,
+    "hello_peak_rss_elapsed": "0:00.13",
+    "idle_rss_800x600_kib": 11928,
+    "hello_idle_rss_kib": 16824,
+    "hello_frame": {
+      "frames": 200,
+      "warmup": 20,
+      "median_ms": 4.348804,
+      "mean_ms": 4.68185,
+      "min_ms": 4.22303
+    },
+    "hello_static_frame": {
+      "frames": 200,
+      "warmup": 20,
+      "median_ms": 0.445968,
+      "mean_ms": 0.522604,
+      "min_ms": 0.384113
+    },
+    "list_scroll_frame": {
+      "frames": 120,
+      "warmup": 20,
+      "median_ms": 6.612108,
+      "mean_ms": 6.886562,
+      "min_ms": 6.434555,
+      "final_offset": 3360,
+      "avg_visible_rows": 10.0,
+      "nodes": 26
+    },
+    "raster_micro": {
+      "frames": 200,
+      "warmup": 20,
+      "median_ms": 1.238584,
+      "mean_ms": 1.26066,
+      "min_ms": 1.057794
+    },
+    "parallel_comparison": {
+      "hello_threads_1": {
+        "parallel_workers": 1,
+        "median_ms": 4.613136,
+        "mean_ms": 4.715757,
+        "min_ms": 4.275818
+      },
+      "hello_threads_4": {
+        "parallel_workers": 4,
+        "median_ms": 16.750764,
+        "mean_ms": 16.976028,
+        "min_ms": 15.993757
+      },
+      "raster_threads_1": {
+        "parallel_started": 0,
+        "median_ms": 1.32468,
+        "mean_ms": 1.311486,
+        "min_ms": 1.234881
+      },
+      "raster_threads_4": {
+        "parallel_started": 3,
+        "median_ms": 12.915124,
+        "mean_ms": 13.317529,
+        "min_ms": 11.874522
+      }
+    }
+  },
+  "verdicts": {
+    "hello_executable_mb": {
+      "measured": 15.881507873535156,
+      "claim": 3,
+      "unit": "MB",
+      "status": "MISS",
+      "ratio_vs_claim": 5.294
+    },
+    "hello_startup_ms": {
+      "measured": 129.66652866452932,
+      "claim": 100,
+      "unit": "ms",
+      "status": "MISS",
+      "ratio_vs_claim": 1.297
+    },
+    "idle_rss_800x600_mb": {
+      "measured": 11.6484375,
+      "claim": 28,
+      "unit": "MB",
+      "status": "PASS",
+      "ratio_vs_claim": 0.416
+    },
+    "hello_frame_ms": {
+      "measured": 4.348804,
+      "claim": 0.1,
+      "unit": "ms",
+      "status": "MISS",
+      "ratio_vs_claim": 43.488
+    },
+    "list_scroll_frame_ms": {
+      "measured": 6.612108,
+      "claim": 0.2,
+      "unit": "ms",
+      "status": "MISS",
+      "ratio_vs_claim": 33.061
+    }
+  }
+}

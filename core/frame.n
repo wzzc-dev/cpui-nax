@@ -312,28 +312,67 @@ pub fn canvas_t.fill_rounded(*self, rect_t rect, corners_t corners, color_t colo
     var iy0 = floor_i(r.y)
     var ix1 = ceil_i(r.right())
     var iy1 = ceil_i(r.bottom())
-    // Pixels strictly inside the rect by more than the largest corner radius
-    // have SDF <= -1, i.e. coverage 1.0, so they can be filled directly.
-    var maxr = corners.tl
-    if corners.tr > maxr { maxr = corners.tr }
-    if corners.br > maxr { maxr = corners.br }
-    if corners.bl > maxr { maxr = corners.bl }
-    var inset = maxr + 1.0
+    // A pixel center at least 1 px inside the rect on both axes has
+    // SDF <= -0.5 (coverage 1.0) unless it is within a corner's radius
+    // of a corner, where the SDF curves. So each row splits into:
+    //   - a straight-edge span (x beyond the corner radius on both
+    //     sides, and y at least 1 px inside): coverage 1.0, filled
+    //     directly without the SDF;
+    //   - corner bands on the left/right and top/bottom rows, which
+    //     still take the SDF path.
+    // The old inset (maxr + 1 from every edge) forced the SDF for the
+    // whole top and bottom radius bands even though only the corner
+    // columns there need it.
     var opaque = color.a == 255
     var packed = color.pack()
     for int y = iy0; y < iy1; y += 1 {
         var py = y as f32 + 0.5
-        var in_y = py > r.y + inset && py < r.bottom() - inset
-        for int x = ix0; x < ix1; x += 1 {
-            var px = x as f32 + 0.5
-            if in_y && px > r.x + inset && px < r.right() - inset {
-                if opaque {
-                    self.pixels[y * self.width_v + x] = packed
-                } else {
+        // Left/right corner radii on this row.
+        var rad_l = corners.tl
+        var rad_r = corners.tr
+        if py >= rect.y + rect.h * 0.5 {
+            rad_l = corners.bl
+            rad_r = corners.br
+        }
+        // Direct-fill span: centers >= 1 px inside the rect and beyond
+        // the corner radii. When the rect is clipped, the span is
+        // computed against the unclipped rect so the SDF (which uses
+        // rect) still sees the true boundary.
+        var sx0 = floor_i(rect.x + rad_l + 1.0)
+        var sx1 = ceil_i(rect.right() - rad_r - 1.0)
+        if sx0 < ix0 { sx0 = ix0 }
+        if sx1 > ix1 { sx1 = ix1 }
+        var straight = py > rect.y + 1.0 && py < rect.bottom() - 1.0
+        if straight && sx0 < sx1 {
+            if opaque {
+                fill_row_opaque(self, y, sx0, sx1, packed)
+            } else {
+                for int x = sx0; x < sx1; x += 1 {
                     self.blend_at(x, y, color, 1.0)
                 }
-                continue
             }
+            // Left corner band.
+            for int x = ix0; x < sx0; x += 1 {
+                var px = x as f32 + 0.5
+                var sdf = rounded_sdf_fast(rect, corners, px, py)
+                var cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
+                if cov > 0.0 {
+                    self.blend_at(x, y, color, cov)
+                }
+            }
+            // Right corner band.
+            for int x = sx1; x < ix1; x += 1 {
+                var px = x as f32 + 0.5
+                var sdf = rounded_sdf_fast(rect, corners, px, py)
+                var cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
+                if cov > 0.0 {
+                    self.blend_at(x, y, color, cov)
+                }
+            }
+            continue
+        }
+        for int x = ix0; x < ix1; x += 1 {
+            var px = x as f32 + 0.5
             var sdf = rounded_sdf_fast(rect, corners, px, py)
             var cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
             if cov > 0.0 {
@@ -395,17 +434,39 @@ pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width,
     if ic.br > width { ic.br = ic.br - width } else { ic.br = 0.0 }
     ic.bl = corners.bl
     if ic.bl > width { ic.bl = ic.bl - width } else { ic.bl = 0.0 }
-    // Note: this stroke saturates to coverage 1 for every pixel with
-    // sdf <= -0.5 (the whole interior), so no interior skip is possible;
-    // only the SDF sqrt can be avoided (see rounded_sdf_fast).
+    // Interior skip: the stroke coverage is cov * clamp(0.5 - (sdf +
+    // width), 0, 1), where the first factor saturates at 1.0 for
+    // sdf <= -0.5. A pixel center strictly inside the rect by more
+    // than width + maxr + 0.5 has sdf <= -(width + maxr + 0.5) + maxr
+    // < -(width + 0.5), so both factors are 1.0 and the pixel is a
+    // plain opaque blend (blend_at with coverage 1.0), exactly what
+    // the generic loop produces. Only the band within that inset of
+    // the border needs the SDF. The previous version computed the
+    // SDF (including its Newton sqrt) for every interior pixel too.
+    var maxr = corners.tl
+    if corners.tr > maxr { maxr = corners.tr }
+    if corners.br > maxr { maxr = corners.br }
+    if corners.bl > maxr { maxr = corners.bl }
+    var inset = width + maxr + 0.5
+    var opaque = color.a == 255
+    var packed = color.pack()
     var ix0 = floor_i(outer.x)
     var iy0 = floor_i(outer.y)
     var ix1 = ceil_i(outer.right())
     var iy1 = ceil_i(outer.bottom())
     for int y = iy0; y < iy1; y += 1 {
         var py = y as f32 + 0.5
+        var in_y = py > outer.y + inset && py < outer.bottom() - inset
         for int x = ix0; x < ix1; x += 1 {
             var px = x as f32 + 0.5
+            if in_y && px > outer.x + inset && px < outer.right() - inset {
+                if opaque {
+                    self.pixels[y * self.width_v + x] = packed
+                } else {
+                    self.blend_at(x, y, color, 1.0)
+                }
+                continue
+            }
             var sdf = rounded_sdf_fast(rect, corners, px, py)
             var cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
             // The half of the border lying inside the rect (CPUI strokes inside/centered).

@@ -175,18 +175,24 @@ fn ft_cjk_face_for(font_t font):int {
 }
 
 fn ft_advance(font_t font, int code, int pixel_size):f32 {
-    var adv = 0.0 as f32
-    var g = font_ft.ft_glyph(ft_face_for(font), code, pixel_size, &adv)
-    if g.present && adv > 0.0 {
+    // Advance-only lookup: measurement must not copy the 8 KB cached
+    // glyph struct per character. ft_glyph_advance returns 0.0 when the
+    // glyph is missing, matching the old `!g.present || adv <= 0` test.
+    // A non-positive result for an ASCII codepoint must not fall through
+    // to the bitmap metrics in glyph_advance: the old code returned the
+    // FreeType advance for space (3.89 px at 14 px), and the fallback
+    // would give 5.88 px, changing measured widths and layout.
+    var adv = font_ft.ft_glyph_advance(ft_face_for(font), code, pixel_size)
+    if adv > 0.0 {
         return adv
     }
     if code >= 0x2E80 {
-        var g2 = font_ft.ft_glyph(ft_cjk_face_for(font), code, pixel_size, &adv)
-        if g2.present && adv > 0.0 {
+        adv = font_ft.ft_glyph_advance(ft_cjk_face_for(font), code, pixel_size)
+        if adv > 0.0 {
             return adv
         }
     }
-    return 0.0
+    return -1.0
 }
 
 pub fn glyph_advance(font_t font, int code):f32 {
@@ -194,9 +200,13 @@ pub fn glyph_advance(font_t font, int code):f32 {
     if pixel_size < 1 { pixel_size = 1 }
     if font_ft.ft_available() {
         var adv = ft_advance(font, code, pixel_size)
-        if adv > 0.0 {
+        if adv >= 0.0 {
             return adv
         }
+        // adv < 0: FreeType is available but rendered no present glyph
+        // for this codepoint (e.g. space, whose bitmap is empty). Fall
+        // through to the bitmap metrics exactly as the old ft_glyph
+        // path did, so measured widths (space = 0.42 em) are unchanged.
     }
     // Bitmap fallback metrics.
     if code < 32 || code > 126 {

@@ -5,7 +5,7 @@
 本仓库当前状态（阶段 6 收尾）：
 
 - 12 个示例全部编译通过；`hello/gallery/catalog/list`（验收要求的 4 个）以及 `overlay/i18n` 实际运行并写出 PNG/JSON。
-- 内置 Nax 测试套件 38/38 通过（12 个单元测试 + 26 个集成测试）且 6 张像素快照全部精确匹配（`scripts/test.sh` 一键汇总）。
+- 内置 Nax 测试套件 42/42 通过（14 个单元测试 + 28 个集成测试）且 6 张像素快照全部精确匹配（`scripts/test.sh` 一键汇总）。
 - 组件、主题、Fluent i18n、窗口选项、CPU 渲染管线、无头离屏输出与平台 stub 均已落地。
 - 详细变更与适配决策见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -344,63 +344,57 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 | 套件 | 入口 | 内容 |
 |---|---|---|
 | 单元 | `tests/tests.n`（入口 `mod tests`） | 14 个测试：布局、样式、主题、组件交互、文本、FreeType 后端、locale/Fluent、CPU 渲染、脏矩形、平台、窗口、Overlay 定位 |
-| 集成 | `tests/integration/integration.n`（入口 `mod integration`） | 26 个测试：虚拟列表/滚动、排序与选择、焦点/按键/编辑、日历/组合框/颜色选择器、对话框/sheet/drawer/告警/Toast、菜单、浮动面板/可调尺寸/排序/拖拽、分页、表单、导航、变体等，见下方覆盖表 |
+| 集成 | `tests/integration/integration.n`（入口 `mod integration`） | 28 个测试：虚拟列表/滚动、排序与选择、焦点/按键/编辑、日历/组合框/颜色选择器、对话框/sheet/drawer/告警/Toast、菜单、浮动面板/可调尺寸/排序/拖拽、分页、表单、导航、变体等，见下方覆盖表 |
 | 像素快照 | `scripts/snapshot.sh` + `tests/snapshots/*.png` | 6 张 golden PNG，逐像素与当前渲染对比，容差为精确（0 个不同像素） |
 
 ## 性能
 
-本节所有数字均来自本机实跑的 `scripts/bench.sh`（见下），**未编造**。结果 JSON 随仓库保存于 `benchmarks/results-before.json`（优化前基线，提交 `d262efd`）与 `benchmarks/results-after.json`（优化后），含提交 SHA、时间与主机信息；重跑命令：
+本节所有数字均来自本机实跑的 `scripts/bench.sh`（见下），**未编造**。结果 JSON 随仓库保存：`benchmarks/results-baseline-round2.json`（本轮基线，提交 `94a4814`，含 FreeType 后端）与 `benchmarks/results-round2.json`（本轮优化后），含提交 SHA、时间与主机信息；更早的 `benchmarks/results-before.json` / `results-after.json` 是位图字体时代（提交 `d262efd`）的数字，**不是本轮的优化前基线**。重跑命令：
 
 ```bash
 ./scripts/bench.sh benchmarks/results.json           # 默认输出
-./scripts/bench.sh benchmarks/results-after.json after
-./scripts/test.sh                                    # 性能改动后仍需全绿（14/14 单元 + 26 集成）
+./scripts/bench.sh benchmarks/results-round2.json round2
+./scripts/test.sh                                    # 性能改动后仍需全绿（14/14 单元 + 28 集成 + 6 快照）
 ```
 
-### 方法（headless、串行光栅化、5×7 位图字体；并行对照见下文「性能与字体后端」）
+### 方法（headless、串行光栅化、FreeType 字体后端；并行对照见下文「性能与字体后端」）
 
 - `benchmarks/bench/bench.n` 用 `libc.clock_gettime(CLOCK_MONOTONIC)` 计时，只包住 `context_t.frame()`（不含 PNG 编码）；帧指标取 200 帧（hello/raster）或 120 帧（list），20 帧 warmup，中位数/均值/最小值。
 - hello 帧指标在每帧前调用 `target.invalidate()` 强制全量重绘（背景 + 全部控件），对应上游“完整绘制一帧”的宣称。静态场景（无 invalidate）无 damage 时 `context_t.frame()` 跳过绘制，只做 build/layout/damage，单独报告为 `hello_static_frame`，用于隔离 UI 层成本。
 - list 滚动：指针悬停列表视口，每帧 `ctx.input.scroll = 24.0`（一出行高），100k 行虚拟列表、约 10 行可见。
 - 内存：idle RSS 为单帧后保留 framebuffer 时读 `/proc/self/status` 的 `VmRSS`；hello 峰值 RSS 用 `/usr/bin/time -v`；启动 wall time 用 Python `time.perf_counter` 包住 `hello --png` 进程（含进程启动、首帧与 PNG 编码），首帧纯渲染时间单独以 `bench.n startup` 报告。
-- 上述 before/after 数字为串行光栅化 + 5×7 ASCII 位图字体基线；后续 FreeType 后端（`core/font_ft.x`，静态库缺失时回退位图）与行带并行（`offscreen_t.with_threads(n)`，`parallel_workers()` 报告实际启动数）见下文「性能与字体后端」，两者默认路径均可回退到此基线。无 GPU、无字体引擎（除 FreeType 静态链接）。
+- 字体后端为 FreeType（`core/font_ft.x` 静态链接系统字体，静态库缺失时回退 5×7 位图）；行带并行（`offscreen_t.with_threads(n)`，`parallel_workers()` 报告实际启动数）见下文「性能与字体后端」。无 GPU。
 
-### 实测对照（中位数）
+### 实测对照（中位数，基线 `94a4814` → 本轮）
 
 | 指标 | 优化前 | 优化后 | 上游宣称 | 判定（优化后） | 倍数 |
 |---|---|---|---|---|---|
-| 空闲 800×600 内存 (MB) | 10.625 | 10.49 | 28 | **达标** | 0.38× |
-| `hello` 可执行大小 (MB) | 13.38 | 13.39 | 3 | 未达标 | 4.46× |
-| `hello` 启动到首帧 wall time (ms) | 726.09 | 643.55 | 100 | 未达标 | 6.44× |
-| 首帧纯渲染 (ms, 进程内) | 110.40 | 41.66 | — | — | — |
-| 完整帧 800×600 (ms) | 83.56 | 17.87 | 0.1 | 未达标 | 178.7× |
-| 静态帧（仅 build/layout, ms） | 11.71 | 11.49 | — | — | — |
-| 100k 行列表滚动/帧 (ms) | 88.73 | 38.61 | 0.2 | 未达标 | 193.0× |
-| 光栅微基准 (ms) | 61.28 | 0.99 | — | — | 61.7× 提升 |
+| 空闲 800×600 内存 (MB) | 43.39 | 11.65 | 28 | **达标** | 0.42× |
+| `hello` 可执行大小 (MB) | 48.21 | 15.88 | 3 | 未达标 | 5.29× |
+| `hello` 启动到首帧 wall time (ms) | 1562.21 | 129.67 | 100 | 未达标 | 1.30× |
+| 首帧纯渲染 (ms, 进程内) | 1253.01 | 34.70 | — | — | — |
+| 完整帧 800×600 (ms) | 909.04 | 4.35 | 0.1 | 未达标 | 43.5× |
+| 静态帧（仅 build/layout, ms） | 581.17 | 0.45 | — | — | — |
+| 100k 行列表滚动/帧 (ms) | 2120.76 | 6.61 | 0.2 | 未达标 | 33.1× |
+| 光栅微基准 (ms) | 29.67 | 1.24 | — | — | 24.0× 提升 |
 
-结论：**只有空闲内存达标**。其余未达标项均按实测报告，不下调目标、不以静态帧冒充完整帧。
+结论：**只有空闲内存达标**。其余未达标项均按实测报告，不下调目标、不以静态帧冒充完整帧。完整帧与列表滚动较基线各降约 200×/320×，但 0.1 ms / 0.2 ms 的宣称仍未达到；启动 wall time 较基线降约 12×，距 100 ms 宣称还差约 30 ms（主要剩首帧纯渲染与 PNG 编码）。
 
-### 优化说明（仅 `core/frame.n`，像素逐字节一致）
+### 本轮优化说明（像素逐字节一致）
 
-优化针对实测热点（光栅微基准由 61.28 ms → 0.99 ms，约 62×；hello 完整帧 83.56 → 17.87 ms；列表滚动 88.73 → 38.61 ms）：
+- **FreeType 字形缓存（`core/font_ft.x`）**：原缓存扫描每次都把 8 KB 的 `ft_glyph_t` 拷出比较；改为原地读取标量字段。新增 advance-only 查询 `ft_glyph_advance`（度量不再拷贝 8 KB 字形），并负缓存空格（此前空格每次重跑 `FT_Load_Char`/`FT_Render_Glyph`）。文本度量 `text_measure` 由约 49 ms/次 降至约 10 µs/次；帧时间随之从 909 ms 降至个位数 ms 量级。缓存数组改为首次使用时 `calloc`，静态 `.data` 中的 33.5 MB 零页不再进入可执行文件（48.21 → 15.88 MB，strip 后约 15.2 MB）。
+- **伤害计算（`ui/context.n`）**：`node_paint_key` 原先每节点每帧做 10 次 `fmt.sprintf` + 字符串拼接（hello 静态帧中占约 7.9 ms）；改为同字段、同量化的 u64 FNV 哈希（`[string]` → `[u64]`）。静态帧的 damage 阶段降至约 0.01 ms。
+- **圆角光栅化（`core/frame.n`）**：`stroke_rounded` 增加内部跳过（中心严格在描边内侧 `width + maxr + 0.5` 时覆盖率必为 1.0）；`fill_rounded` 对远离圆角且深于 1 像素的直线边带按行整行写入，仅角带与上下两行保留 SDF。按钮 130×36 绘制约 274 → 72 µs。
+- **PNG 编码（`core/png.n`）**：原先逐字节 `push` 进反复扩容的切片（558 ms）；改为按精确长度预分配 + 下标写入、表驱动 CRC32、Adler-32 延迟取模，输出字节逐字节相同。`png_encode` 由 558 ms 降至约 85 ms，hello 进程 wall time 由约 600 ms 降至约 130 ms。
 
-- `blend_at`：整数打包快速路径（全不透明直接写 packed 颜色；半透明时直接从 packed u32 移位/掩码取通道，保留原 `+127` 四舍五入与钳位语义）。
-- `fill_rect`：矩形内部（像素中心严格位于整数边界内）改写为按行整行写入 `fill_row_opaque`；仅边缘像素保留逐像素覆盖率计算。
-- `fill_rounded` / `fill_gradient`：距最大圆角 `+1` 像素的深内部像素覆盖率为 1.0，直接写 packed 颜色/采样渐变，跳过 SDF。
-- `rounded_sdf_fast`：`qx, qy <= 0` 时 SDF 无需 `sqrt_approx`，直接返回 `max(qx, qy) - rad`；用于 `fill_rounded`/`fill_gradient`/`stroke_rounded`。`stroke_rounded` 不做内部跳过——其描边公式在整个内部饱和为覆盖率 1.0，必须绘制。
-- `line` / `circle`：平方距离拒绝，超出半径时跳过 `sqrt_approx`。
-- `pop_clip`：用 `slice` 截断 clip 栈替代逐个重建循环。
-- `frame_t.text` 保持原逐位绘制：相邻位合并绘制会改变分数边缘覆盖率，故未合并。
-
-每批改动后都用 pristine HEAD 构建与优化后构建逐个渲染全部 12 个示例，`cmp` 比对 PNG 字节——**全部 12 个示例 PNG 逐字节相同**；`scripts/test.sh` 保持全绿（当时 12/12 单元；现为 14/14 单元 + 26 集成）。
+每批改动后 `scripts/test.sh` 全绿：14/14 单元、28/28 集成、6/6 像素快照精确匹配（0 个不同像素）；`hello` 输出 PNG 与优化前 SHA256 相同（`66f4e73d…`）。
 
 ### 已知性能限制
 
-- 完整帧剩余成本主要不在光栅化：静态帧（build/layout/damage）本身约 11.5 ms，光栅微基准仅约 1 ms；`ui/context.n` 的每帧 UI 构建/布局/伤害计算在本次文件边界之外，未改动。
-- 列表滚动剩余成本在 UI 层：每帧为可见行构建按钮并格式化字符串（`fmt.sprintf`）、布局与伤害处理；`ui/data.n`/`ui/context.n` 在边界之外。行带并行已落地（`offscreen_t.with_threads(n>1)`，`parallel_workers()` 报告实际启动数），但只加速 `fill_rect` 的大填充，列表帧以 UI 构建/布局为主、收益有限。
-- `.x` 热路径已用于 FreeType 渲染（`core/font_ft.x`）与并行填充数学（`core/parallel.x`）；入口与调度仍为普通 `.n`。光栅化已降至约 1 ms 量级，瓶颈在 UI 层。
-- `hello` 二进制 14 MB 为未 strip 的静态链接产物（含完整 Nax 运行时）；启动 wall time 含进程启动与 PNG 编码，首帧纯渲染为 41.66 ms。
-- 字体已接入 FreeType（`core/font_ft.x`，静态链接系统字体）；静态库缺失时回退 5×7 位图，文本绘制成本随字体位图增长。
+- 完整帧 4.35 ms / 列表滚动 6.61 ms 的剩余成本在绘制与布局：阶段计时显示 hello 完整帧 paint 约 3.2–3.4 ms（背景填充 + 控件光栅化）、layout 约 0.25 ms；列表帧 paint 约 4.4–5.7 ms、layout 约 0.8 ms。0.1 ms / 0.2 ms 宣称需要进一步的绘制路径优化（如渐变/文字逐像素混合的批量化），本轮未做。
+- 启动 wall time 129.67 ms：首帧纯渲染 34.70 ms、PNG 编码约 85 ms、进程启动约 10 ms。PNG 编码仍为逐像素解预乘 + 未压缩 deflate；改用压缩编码可显著减小文件，但会增加编码时间，不在本轮范围。
+- `hello` 二进制 15.88 MB 为未 strip 的静态链接产物：Nax 运行时表约 5 MB、`.text` 约 7 MB、FreeType/libpng/libz/bz2/brotli 静态库约 3.5 MB。strip 仅省约 0.6 MB；3 MB 宣称在静态链接运行时下不可达，需要动态链接运行时与裁剪标准库——本轮未做。
+- 行带并行在本轮实测中反而更慢（hello threads=4 16.75 ms vs threads=1 4.61 ms；raster threads=4 12.92 ms vs threads=1 1.32 ms）：帧已足够快，线程启动与同步成本超过填充收益。并行仅对单次大面积填充（如整屏纯色）有利。
 
 ---
 
@@ -469,7 +463,7 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 | values | ✅ | 绑定值类型 int/f32/string/bool/日期/颜色 |
 | actions | ✅ | menu action、alert confirmed、rich_text key |
 | requests | ⚠️ | 窗口请求（open/position/size/close）已覆盖；应用级请求通道未单独测试 |
-| parallel | ⚠️ | `offscreen_t.with_threads(n>1)` 启用行带并行 `fill_rect`（`parallel_workers()` 报告实际启动数，`benchmarks/results-parallel.json` threads=1 vs threads=4 对照）；仅 `fill_rect` 大填充并行，其余绘制仍串行 |
+| parallel | ⚠️ | `offscreen_t.with_threads(n>1)` 启用行带并行 `fill_rect`（`parallel_workers()` 报告实际启动数，`benchmarks/results-round2.json` 的 `parallel_comparison` threads=1 vs threads=4 对照）；仅 `fill_rect` 大填充并行，其余绘制仍串行，当前帧量级下 threads=4 更慢 |
 | partial | ✅ | 脏矩形只重绘伤害区域并保留外部像素 |
 | stick_to_end | ✅ | 列表初始钉在 max_offset、滚轮离开后跟随 |
 | skeleton | ✅ | skeleton 占位节点渲染 |
@@ -519,7 +513,7 @@ fn hello_app_t.update(&self, ptr<ui.app_control_t> app) { }
 
 字体：`core/font_ft.x` 通过 `#linkid` FFI 调用静态链接的 FreeType，加载 `/usr/share/fonts` 等系统字体（UI / mono / CJK，粗斜体回退链），字形按 (face, size, codepoint) 缓存、灰度抗锯齿 alpha 混合；度量走 FreeType advance。`core.text_backend_freetype()` / `text_backend_face_path()` 报告当前后端。无 shaping/RTL/字距。
 
-并行：`offscreen_t.with_threads(n)`（n>1）让 `fill_rect` 对 ≥32 行的填充用 libuv 常驻线程池分行带绘制（`core/parallel.n` + `core/parallel.x`），逐像素与串行一致。基准见 `scripts/bench.sh`（输出 `benchmarks/results-parallel.json`，含 threads=1 vs threads=4）：raster 微基准约 2×（~95ms → ~47ms），整帧 hello 以布局/文本为主、并行收益有限。
+并行：`offscreen_t.with_threads(n)`（n>1）让 `fill_rect` 对 ≥32 行的填充用 libuv 常驻线程池分行带绘制（`core/parallel.n` + `core/parallel.x`），逐像素与串行一致。基准见 `scripts/bench.sh`（输出 `benchmarks/results-round2.json` 的 `parallel_comparison`，含 threads=1 vs threads=4）：在当前帧时间量级下线程启动与同步成本超过填充收益，threads=4 反而更慢（hello 4.61 → 16.75 ms，raster 1.32 → 12.92 ms）；并行仅对单次大面积填充有利。
 
 ## 已知限制与平台状态
 
