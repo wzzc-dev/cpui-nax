@@ -1,0 +1,222 @@
+mod icons
+
+import fmt
+import os
+import cpui.core as core
+import cpui.ui as ui
+
+// ---------------------------------------------------------------------------
+// icons: CPUI built-in icon browser adapted to a headless offscreen run.
+//
+// Lists all 313 built-in icons from ui::ICON_TABLE in a searchable grid.
+// Clicking an icon button copies its name through ui.copy(). Renders PNG/JSON.
+// ---------------------------------------------------------------------------
+
+fn str_contains_ci(string hay, string needle):bool {
+    if needle.len() == 0 { return true }
+    for int i = 0; i + needle.len() <= hay.len(); i += 1 {
+        var same = true
+        for int j = 0; j < needle.len(); j += 1 {
+            var a = hay[i + j] as int
+            var b = needle[j] as int
+            if a >= 65 && a <= 90 { a = a + 32 }
+            if b >= 65 && b <= 90 { b = b + 32 }
+            if a != b {
+                same = false
+                break
+            }
+        }
+        if same { return true }
+    }
+    return false
+}
+
+fn icon_entry_name(string entry):string {
+    var colon = -1
+    for int k = 0; k < entry.len(); k += 1 {
+        if entry[k] as int == 58 {
+            colon = k
+            break
+        }
+    }
+    if colon <= 0 { return '' }
+    return entry.slice(0, colon)
+}
+
+fn icon_names_from_table(string table):[string] {
+    [string] names = []
+    var entries = table.split('|')
+    for int i = 0; i < entries.len(); i += 1 {
+        var nm = icon_entry_name(entries[i])
+        if nm != '' { names.push(nm) }
+    }
+    return names
+}
+
+type icons_app_t:ui.app_t = struct {
+    [string] names = []
+    string query = ''
+    string copied = ''
+    int copied_count = 0
+    int total = 0
+    int shown = 0
+    int frames = 0
+}
+
+fn icons_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    self.frames += 1
+    self.shown = 0
+    self.total = self.names.len()
+    ui_p.set_title('CPUI Icons')
+    var total_text = fmt.sprintf('%d built-in icons', self.total)
+    ui_p.column().w_fill().p(18.0).gap(10.0).children(fn(ptr<ui.ui_t> body) {
+        body.row().w_fill().gap(8.0).items_center().children(fn(ptr<ui.ui_t> head) {
+            var title_node = head.title('CPUI Icons')
+            var sp = head.spacer()
+            var count_node = head.text(total_text).muted()
+        })
+        var search = body.text_input(&self.query).placeholder('Search icon names').w_fill()
+        if self.copied != '' {
+            body.row().gap(10.0).items_center().children(fn(ptr<ui.ui_t> cr) {
+                var ct = cr.text(fmt.sprintf('Copied: %s (%d)', self.copied, self.copied_count)).muted()
+                var ic16 = cr.icon(self.copied).size(16.0)
+                var ic24 = cr.icon(self.copied).size(24.0)
+                var ic32 = cr.icon(self.copied).size(32.0)
+            })
+        } else {
+            body.row().gap(10.0).items_center().children(fn(ptr<ui.ui_t> cr2) {
+                var hint = cr2.text('Click an icon to copy its name.').muted()
+                var st16 = cr2.icon('star').size(16.0)
+                var st24 = cr2.icon('star').size(24.0)
+                var st32 = cr2.icon('star').size(32.0)
+                var st40 = cr2.icon('star').size(40.0)
+            })
+        }
+        var scroll_root = body.scroll().w_fill().h_fill().children(fn(ptr<ui.ui_t> scrollui) {
+            var grid = scrollui.grid_cols(8).w_fill().gap(6.0)
+            grid.children(fn(ptr<ui.ui_t> g) {
+                for int i = 0; i < self.names.len(); i += 1 {
+                    var nm = self.names[i]
+                    if !str_contains_ci(nm, self.query) { continue }
+                    self.shown += 1
+                    var ib = g.button(nm).icon(nm).icon_only().ghost().small().tooltip(nm).aria_label(nm)
+                    if ib.clicked() {
+                        self.copied = nm
+                        self.copied_count += 1
+                        ui_p.copy(nm)
+                    }
+                }
+            })
+        })
+        var shown_text = fmt.sprintf('showing %d of %d icons', self.shown, self.total)
+        var status = body.text(shown_text).text_sm().muted()
+    })
+}
+
+fn icons_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+}
+
+fn icons_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn icons_app_t.update(&self, ptr<ui.app_control_t> app) {
+    if app.window_count() == 0 {
+        app.quit()
+    }
+}
+
+fn main() {
+    var png_path = 'icons.png'
+    var json_path = ''
+    var query = ''
+    var width = 880
+    var height = 640
+    var simulate = false
+    var args = os.args()
+    var i = 1
+    for i < args.len() {
+        var a = args[i]
+        if a == '--png' && i + 1 < args.len() {
+            png_path = args[i + 1]
+            i += 2
+        } else if a == '--json' && i + 1 < args.len() {
+            json_path = args[i + 1]
+            i += 2
+        } else if a == '--query' && i + 1 < args.len() {
+            query = args[i + 1]
+            i += 2
+        } else if a == '--width' && i + 1 < args.len() {
+            width = args[i + 1].to_int() catch e { 880 }
+            i += 2
+        } else if a == '--height' && i + 1 < args.len() {
+            height = args[i + 1].to_int() catch e { 640 }
+            i += 2
+        } else if a == '--simulate' {
+            simulate = true
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+
+    var app = new icons_app_t()
+    app.names = icon_names_from_table(ui.ICON_TABLE)
+    app.query = query
+    var target = ui.offscreen_t.new(width as f32, height as f32, 1.0)
+    var ctx = ui.context_t.new(core.theme_t.light())
+    ui.app_t app_handle = app
+    var out = ctx.frame(&target, app_handle)
+
+    if simulate {
+        // Click an icon button: it copies its name and updates the copied row.
+        var clicked = false
+        for int ni = 0; ni < ctx.last_nodes.len(); ni += 1 {
+            var n = ctx.last_nodes[ni]
+            if n.kind == ui.node_kind_t.BUTTON && n.icon_only_v && !n.hidden_v {
+                var cx = n.rect.x + n.rect.w * 0.5
+                var cy = n.rect.y + n.rect.h * 0.5
+                ctx.input.has_pointer = true
+                ctx.input.pointer = core.point_t.new(cx, cy)
+                ctx.input.pressed = true
+                ctx.input.down = true
+                ctx.input.released = false
+                ctx.frame(&target, app_handle)
+                ctx.input.pressed = false
+                ctx.input.down = false
+                ctx.input.released = true
+                ctx.frame(&target, app_handle)
+                ctx.input.released = false
+                ctx.input.has_pointer = false
+                out = ctx.frame(&target, app_handle)
+                clicked = true
+                break
+            }
+        }
+        var cflag = 0
+        if clicked { cflag = 1 }
+        fmt.printf('icons: simulate clicked=%d copied=%s copies=%d\n', cflag, app.copied, app.copied_count)
+    }
+
+    var png_ok = core.write_png(png_path, target.canvas)
+    var png_state = 'failed'
+    if png_ok { png_state = 'ok' }
+    fmt.printf('icons: frame %dx%d total=%d shown=%d copied=%s copies=%d damaged=%.1f nodes=%d\n',
+        target.canvas.width_v, target.canvas.height_v, app.total, app.shown, app.copied, app.copied_count, out.damaged(), ctx.last_nodes.len())
+    fmt.printf('icons: png %s -> %s\n', png_path, png_state)
+    if json_path != '' {
+        var first_names = ''
+        var count = 0
+        for int i2 = 0; i2 < app.names.len() && count < 8; i2 += 1 {
+            if count > 0 { first_names = first_names + ', ' }
+            first_names = first_names + app.names[i2]
+            count += 1
+        }
+        var j = fmt.sprintf('{"app":"icons","width":%d,"height":%d,"total":%d,"shown":%d,"copied":"%s","copies":%d,"query":"%s","damaged":%.1f,"nodes":%d,"first_names":"%s"}',
+            target.canvas.width_v, target.canvas.height_v, app.total, app.shown, app.copied, app.copied_count, app.query, out.damaged(), ctx.last_nodes.len(), first_names)
+        var json_ok = core.write_text(json_path, j)
+        var json_state = 'failed'
+        if json_ok { json_state = 'ok' }
+        fmt.printf('icons: json %s -> %s\n', json_path, json_state)
+    }
+}

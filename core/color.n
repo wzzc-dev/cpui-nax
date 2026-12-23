@@ -1,0 +1,288 @@
+mod core
+
+import fmt
+import strings
+
+// ---------------------------------------------------------------------------
+// Color, ColorStop, gradients and shading (ports cpui-render color.rs/gradient.rs)
+// ---------------------------------------------------------------------------
+
+pub type color_t = struct {
+    u8 r = 0
+    u8 g = 0
+    u8 b = 0
+    u8 a = 255
+}
+
+pub type color_stop_t = struct {
+    color_t color = color_t{}
+    f32 at = 0.0
+}
+
+pub fn color_stop_t.new(color_t color, f32 at):color_stop_t {
+    return color_stop_t{color: color, at: at}
+}
+
+pub fn color_t.hex(int rgb):color_t {
+    return color_t{
+        r: ((rgb >> 16) & 0xff) as u8,
+        g: ((rgb >> 8) & 0xff) as u8,
+        b: (rgb & 0xff) as u8,
+        a: 255,
+    }
+}
+
+pub fn color_t.rgb(u8 r, u8 g, u8 b):color_t {
+    return color_t{r: r, g: g, b: b, a: 255}
+}
+
+pub fn color_t.rgba(u8 r, u8 g, u8 b, u8 a):color_t {
+    return color_t{r: r, g: g, b: b, a: a}
+}
+
+// Sets the alpha channel from a 0..1 float, as cpui's Color::alpha does.
+pub fn color_t.alpha(self, f32 a):color_t {
+    var x = a
+    if x < 0.0 { x = 0.0 }
+    if x > 1.0 { x = 1.0 }
+    var c = self
+    c.a = (x * 255.0 + 0.5) as u8
+    return c
+}
+
+pub fn color_t.with_alpha(self, u8 a):color_t {
+    var c = self
+    c.a = a
+    return c
+}
+
+pub fn color_t.mix(self, color_t other, f32 t):color_t {
+    var k = t
+    if k < 0.0 { k = 0.0 }
+    if k > 1.0 { k = 1.0 }
+    var inv = (1.0 as f32) - k
+    var out = color_t{
+        r: (self.r as f32 * inv + other.r as f32 * k + 0.5) as u8,
+        g: (self.g as f32 * inv + other.g as f32 * k + 0.5) as u8,
+        b: (self.b as f32 * inv + other.b as f32 * k + 0.5) as u8,
+        a: (self.a as f32 * inv + other.a as f32 * k + 0.5) as u8,
+    }
+    return out
+}
+
+pub fn color_t.channel_scale(self, f32 scale):color_t {
+    var out = self
+    var rs = self.r as f32 * scale
+    var gs = self.g as f32 * scale
+    var bs = self.b as f32 * scale
+    if rs > 255.0 { rs = 255.0 }
+    if gs > 255.0 { gs = 255.0 }
+    if bs > 255.0 { bs = 255.0 }
+    out.r = rs as u8
+    out.g = gs as u8
+    out.b = bs as u8
+    return out
+}
+
+pub fn color_t.pack(self):u32 {
+    return ((self.r as u32) << 24) | ((self.g as u32) << 16) | ((self.b as u32) << 8) | (self.a as u32)
+}
+
+pub fn color_t.unpack(u32 v):color_t {
+    return color_t{
+        r: ((v >> 24) & 0xff) as u8,
+        g: ((v >> 16) & 0xff) as u8,
+        b: ((v >> 8) & 0xff) as u8,
+        a: (v & 0xff) as u8,
+    }
+}
+
+pub fn color_t.luminance(self):f32 {
+    return (0.2126 * self.r as f32 + 0.7152 * self.g as f32 + 0.0722 * self.b as f32) / 255.0
+}
+
+pub fn color_t.is_dark(self):bool {
+    return self.luminance() < 0.55
+}
+
+// White or black, whichever reads better on this color.
+pub fn color_t.on_color(self):color_t {
+    if self.luminance() > 0.62 {
+        return color_t.hex(0x111111)
+    }
+    return color_t.hex(0xffffff)
+}
+
+fn hex_digit(int v):string {
+    if v < 10 { return fmt.sprintf('%d', v) }
+    if v == 10 { return 'a' }
+    if v == 11 { return 'b' }
+    if v == 12 { return 'c' }
+    if v == 13 { return 'd' }
+    if v == 14 { return 'e' }
+    return 'f'
+}
+
+fn hex_byte(int v):string {
+    return hex_digit((v >> 4) & 15) + hex_digit(v & 15)
+}
+
+pub fn color_t.hex_string(self):string {
+    return '#' + hex_byte(self.r as int) + hex_byte(self.g as int) + hex_byte(self.b as int)
+}
+
+pub fn color_t.css(self):string {
+    if self.a == 255 {
+        return fmt.sprintf('rgb(%d,%d,%d)', self.r as int, self.g as int, self.b as int)
+    }
+    return fmt.sprintf('rgba(%d,%d,%d,%.2f)', self.r as int, self.g as int, self.b as int, self.a as f32 / 255.0)
+}
+
+// A sampled gradient: stops plus a shape (0 = linear angle, 1 = radial).
+pub type gradient_shape_t = struct {
+    int kind = 0
+    f32 angle = 90.0
+}
+
+pub fn gradient_shape_t.linear(f32 angle):gradient_shape_t {
+    return gradient_shape_t{kind: 0, angle: angle}
+}
+
+pub fn gradient_shape_t.radial():gradient_shape_t {
+    return gradient_shape_t{kind: 1, angle: 0.0}
+}
+
+pub type gradient_t = struct {
+    gradient_shape_t shape = gradient_shape_t{}
+    [color_stop_t] stops = []
+}
+
+pub fn gradient_t.linear(f32 angle, color_t from, color_t to):gradient_t {
+    return gradient_t{
+        shape: gradient_shape_t.linear(angle),
+        stops: [color_stop_t.new(from, 0.0), color_stop_t.new(to, 1.0)],
+    }
+}
+
+pub fn gradient_t.radial(color_t from, color_t to):gradient_t {
+    return gradient_t{
+        shape: gradient_shape_t.radial(),
+        stops: [color_stop_t.new(from, 0.0), color_stop_t.new(to, 1.0)],
+    }
+}
+
+pub fn gradient_t.via(self, color_t color):gradient_t {
+    var g = self
+    var out = [color_stop_t.new(g.stops[0].color, g.stops[0].at)]
+    out.push(color_stop_t.new(color, 0.5))
+    out.push(g.stops[g.stops.len() - 1])
+    g.stops = out
+    return g
+}
+
+pub fn gradient_t.stops_of(self):[color_stop_t] {
+    return self.stops
+}
+
+// Interpolates a list of stops at t in [0, 1].
+pub fn sample_stops([color_stop_t] stops, f32 t):color_t {
+    if stops.len() == 0 {
+        return color_t{r: 0, g: 0, b: 0, a: 0}
+    }
+    if stops.len() == 1 {
+        return stops[0].color
+    }
+    var x = t
+    if x < 0.0 { x = 0.0 }
+    if x > 1.0 { x = 1.0 }
+    var prev = stops[0]
+    if x <= prev.at {
+        return prev.color
+    }
+    for int i = 1; i < stops.len(); i += 1 {
+        var cur = stops[i]
+        if x <= cur.at {
+            var span = cur.at - prev.at
+            if span <= 0.0 {
+                return cur.color
+            }
+            return prev.color.mix(cur.color, (x - prev.at) / span)
+        }
+        prev = cur
+    }
+    return stops[stops.len() - 1].color
+}
+
+// Samples a gradient in a rect at a normalized local point (u, v), both 0..1.
+// A linear angle follows CSS conventions: 0 points up, 90 right, 180 down.
+pub fn gradient_sample(gradient_t g, f32 u, f32 v, f32 dx, f32 dy):color_t {
+    if g.shape.kind == 1 {
+        var d = 0.5 as f32
+        var ox = u - 0.5
+        var oy = v - 0.5
+        var lx = ox * 2.0
+        var ly = oy * 2.0
+        var t = lx * lx + ly * ly
+        var sq = t
+        if sq < 0.0 { sq = 0.0 }
+        var tt = diagonal_approx_sqrt(sq) * 0.5
+        return sample_stops(g.stops, tt)
+    }
+    var rad = (g.shape.angle - 90.0) * 3.141592653589793 / 180.0
+    var dirx = cos_approx(rad)
+    var diry = sin_approx(rad)
+    var cx = u - 0.5
+    var cy = v - 0.5
+    var len = (dx * 0.5) * abs_f(dirx) + (dy * 0.5) * abs_f(diry)
+    if len <= 0.0 { len = 1.0 }
+    var proj = cx * dirx * dx + cy * diry * dy
+    var t = (0.5 as f32) + proj / (2.0 * len)
+    return sample_stops(g.stops, t)
+}
+
+fn abs_f(f32 x):f32 {
+    if x < 0.0 { return -x }
+    return x
+}
+
+// A small polynomial sin/cos pair; enough for gradient angles and geometry.
+fn sin_approx(f32 x):f32 {
+    var y = x
+    for true {
+        if y <= 3.141592653589793 { break }
+        y -= 6.283185307179586
+    }
+    for true {
+        if y >= -3.141592653589793 { break }
+        y += 6.283185307179586
+    }
+    var y2 = y * y
+    return y * (0.9999999 - y2 / 6.0 + y2 * y2 / 120.0 - y2 * y2 * y2 / 5040.0)
+}
+
+fn cos_approx(f32 x):f32 {
+    var y = x
+    for true {
+        if y <= 3.141592653589793 { break }
+        y -= 6.283185307179586
+    }
+    for true {
+        if y >= -3.141592653589793 { break }
+        y += 6.283185307179586
+    }
+    var y2 = y * y
+    return 1.0 - y2 / 2.0 + y2 * y2 / 24.0 - y2 * y2 * y2 / 720.0
+}
+
+fn diagonal_approx_sqrt(f32 v):f32 {
+    if v <= 0.0 { return 0.0 }
+    var x = v
+    for int i = 0; i < 8; i += 1 {
+        x = 0.5 * (x + v / x)
+    }
+    return x
+}
+
+pub fn gradient_t.sample_at(self, f32 u, f32 v, f32 dx, f32 dy):color_t {
+    return gradient_sample(self, u, v, dx, dy)
+}

@@ -1,0 +1,787 @@
+mod ui
+
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// Container builder and Ui layout factories (row/column/flow/grid/stack/...).
+// ---------------------------------------------------------------------------
+
+pub type container_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub fn container_t.new(ptr<ui_t> ui, int idx):container_t {
+    return container_t{ui_p: ui, idx: idx}
+}
+
+fn ct_ui(container_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+fn ct_node(container_t b):ptr<node_t> {
+    var u = ct_ui(b)
+    return &u.nodes[b.idx]
+}
+
+fn ct_setstyle(container_t b, core.style_t st):container_t {
+    var u = ct_ui(b)
+    var cs = st
+    if u.nodes[b.idx].overlay_float_v {
+        cs.absolute_v = true
+    }
+    u.nodes[b.idx].style = cs
+    return b
+}
+
+// --- floating layer placement (CPUI Place / Side equivalents) ---------------
+
+pub type side_t = enum {
+    TOP,
+    RIGHT,
+    BOTTOM,
+    LEFT,
+}
+
+pub type placement_kind_t = enum {
+    BELOW,
+    ANCHORED,
+    AT,
+    CENTER,
+    FILL,
+    EDGE,
+}
+
+pub type placement_t = struct {
+    placement_kind_t kind_v = placement_kind_t.AT
+    f32 x_v = 0.0
+    f32 y_v = 0.0
+    core.rect_t anchor_v = core.rect_t{}
+    side_t side_v = side_t.BOTTOM
+    core.align_t align_v = core.align_t.START
+}
+
+pub fn placement_t.at(f32 x, f32 y):placement_t {
+    return placement_t{kind_v: placement_kind_t.AT, x_v: x, y_v: y}
+}
+
+pub fn placement_t.below(core.rect_t anchor):placement_t {
+    return placement_t{kind_v: placement_kind_t.BELOW, anchor_v: anchor}
+}
+
+pub fn placement_t.anchored(core.rect_t anchor, side_t side, core.align_t align):placement_t {
+    return placement_t{kind_v: placement_kind_t.ANCHORED, anchor_v: anchor, side_v: side, align_v: align}
+}
+
+pub fn placement_t.center():placement_t {
+    return placement_t{kind_v: placement_kind_t.CENTER}
+}
+
+pub fn placement_t.fill():placement_t {
+    return placement_t{kind_v: placement_kind_t.FILL}
+}
+
+pub fn placement_t.edge(side_t side):placement_t {
+    return placement_t{kind_v: placement_kind_t.EDGE, side_v: side}
+}
+
+fn placement_kind_code(placement_kind_t kind):int {
+    if kind == placement_kind_t.BELOW { return 0 }
+    if kind == placement_kind_t.ANCHORED { return 1 }
+    if kind == placement_kind_t.AT { return 2 }
+    if kind == placement_kind_t.CENTER { return 3 }
+    if kind == placement_kind_t.FILL { return 4 }
+    return 5
+}
+
+fn placement_side_code(side_t side):int {
+    if side == side_t.TOP { return 0 }
+    if side == side_t.RIGHT { return 1 }
+    if side == side_t.BOTTOM { return 2 }
+    return 3
+}
+
+fn placement_align_code(core.align_t align):int {
+    if align == core.align_t.CENTER { return 1 }
+    if align == core.align_t.END { return 2 }
+    return 0
+}
+
+
+// --- creation helper --------------------------------------------------------
+
+fn ui_make_container(ptr<ui_t> self, core.style_t style, node_kind_t kind):container_t {
+    var idx = ui_add_common_node(self, kind)
+    self.nodes[idx].style = style
+    return container_t.new(self, idx)
+}
+
+pub fn ui_t.column(*self):container_t {
+    return ui_make_container(self, core.style_t.column(), node_kind_t.BOX)
+}
+
+pub fn ui_t.row(*self):container_t {
+    return ui_make_container(self, core.style_t.row(), node_kind_t.BOX)
+}
+
+pub fn ui_t.flow(*self):container_t {
+    return ui_make_container(self, core.style_t.flow(), node_kind_t.BOX)
+}
+
+pub fn ui_t.stack(*self):container_t {
+    return ui_make_container(self, core.style_t.stack(), node_kind_t.BOX)
+}
+
+pub fn ui_t.grid_cols(*self, int columns):container_t {
+    return ui_make_container(self, core.style_t.grid_cols(columns), node_kind_t.BOX)
+}
+
+pub fn ui_t.grid(*self, f32 column_min):container_t {
+    return ui_make_container(self, core.style_t.grid(column_min), node_kind_t.BOX)
+}
+
+pub fn ui_t.scroll(*self):container_t {
+    var b = ui_make_container(self, core.style_t.scroll(), node_kind_t.BOX)
+    var u = ct_ui(b)
+    u.nodes[b.idx].style.overflow_hidden_v = true
+    return b
+}
+
+pub fn ui_t.container(*self, core.style_t style):container_t {
+    return ui_make_container(self, style, node_kind_t.BOX)
+}
+
+// A floating layer positioned by `place`: takes no flow space, is parented to
+// the window root, paints above regular content and takes pointer priority.
+pub fn ui_t.overlay(*self, placement_t pl):container_t {
+    var nd = node_t{}
+    nd.kind = node_kind_t.BOX
+    nd.style = core.style_t.column().absolute()
+    nd.interactive_v = true
+    nd.overlay_float_v = true
+    nd.overlay_member_v = true
+    nd.float_place_kind_v = placement_kind_code(pl.kind_v)
+    nd.float_x_v = pl.x_v
+    nd.float_y_v = pl.y_v
+    nd.float_anchor_v = pl.anchor_v
+    nd.float_side_v = placement_side_code(pl.side_v)
+    nd.float_align_v = placement_align_code(pl.align_v)
+    var idx = ui_add_child_at(self, 0, nd)
+    self.overlay_node_ids.push(idx)
+    return container_t.new(self, idx)
+}
+
+// Floating layer tied to a widget response. The anchored rectangle follows
+// the target widget's laid-out rectangle while preserving any inset offsets
+// applied to the response rectangle passed into `place`.
+pub fn ui_t.overlay_for(*self, response_t anchor, placement_t pl):container_t {
+    var b = self.overlay(pl)
+    var u = ct_ui(b)
+    var nd = u.nodes[b.idx]
+    var ar = anchor.rect()
+    var stored = nd.float_anchor_v
+    nd.float_anchor_id_v = anchor.id()
+    nd.float_anchor_dx_v = stored.x - ar.x
+    nd.float_anchor_dy_v = stored.y - ar.y
+    nd.float_anchor_dw_v = stored.w - ar.w
+    nd.float_anchor_dh_v = stored.h - ar.h
+    u.nodes[b.idx] = nd
+    return b
+}
+
+pub fn ui_t.card(*self):container_t {
+    var theme = self.theme_val
+    var style = core.style_t.column().p(theme.spacing * 1.5).rounded(theme.radius_lg).bg(theme.surface).border(1.0, theme.border)
+    return ui_make_container(self, style, node_kind_t.BOX)
+}
+
+pub fn ui_t.skeleton(*self):container_t {
+    var theme = self.theme_val
+    var style = core.style_t.column().bg(theme.muted).rounded(theme.radius)
+    return ui_make_container(self, style, node_kind_t.BOX)
+}
+
+pub fn ui_t.spacer(*self):container_t {
+    return ui_make_container(self, core.style_t.row(), node_kind_t.SPACER)
+}
+
+pub fn ui_t.separator(*self):container_t {
+    var idx = ui_add_common_node(self, node_kind_t.SEPARATOR)
+    self.nodes[idx].style = core.style_t.row()
+    return container_t.new(self, idx)
+}
+
+pub fn ui_t.vertical_separator(*self):container_t {
+    var idx = ui_add_common_node(self, node_kind_t.SEPARATOR)
+    self.nodes[idx].style = core.style_t.row()
+    self.nodes[idx].separator_vertical_v = true
+    return container_t.new(self, idx)
+}
+
+pub fn ui_t.line_break(*self) {
+    // Inserts a forced line break inside flowing text containers (no-op node for now).
+    var idx = ui_add_common_node(self, node_kind_t.SPACER)
+    self.nodes[idx].style = core.style_t.row().w(0.0).h(0.0)
+}
+
+// --- sizing -----------------------------------------------------------------
+
+pub fn container_t.w_fill(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w_fill()
+    return self
+}
+
+pub fn container_t.h_fill(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.h_fill()
+    return self
+}
+
+pub fn container_t.fill(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.fill()
+    return self
+}
+
+pub fn container_t.w(self, f32 width):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w(width)
+    return self
+}
+
+pub fn container_t.h(self, f32 height):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.h(height)
+    return self
+}
+
+pub fn container_t.size(self, f32 width, f32 height):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.size(width, height)
+    return self
+}
+
+pub fn container_t.min_w(self, f32 width):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.min_w(width)
+    return self
+}
+
+pub fn container_t.max_w(self, f32 width):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.max_w(width)
+    return self
+}
+
+pub fn container_t.min_h(self, f32 height):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.min_h(height)
+    return self
+}
+
+pub fn container_t.max_h(self, f32 height):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.max_h(height)
+    return self
+}
+
+// --- spacing ----------------------------------------------------------------
+
+pub fn container_t.p(self, f32 padding):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.p(padding)
+    return self
+}
+
+pub fn container_t.px(self, f32 padding):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.px(padding)
+    return self
+}
+
+pub fn container_t.py(self, f32 padding):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.py(padding)
+    return self
+}
+
+pub fn container_t.pt(self, f32 padding):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.pt(padding)
+    return self
+}
+
+pub fn container_t.pr(self, f32 padding):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.pr(padding)
+    return self
+}
+
+pub fn container_t.pb(self, f32 padding):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.pb(padding)
+    return self
+}
+
+pub fn container_t.pl(self, f32 padding):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.pl(padding)
+    return self
+}
+
+pub fn container_t.gap(self, f32 gap):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.gap(gap)
+    return self
+}
+
+pub fn container_t.gap_x(self, f32 gap):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.gap_x(gap)
+    return self
+}
+
+pub fn container_t.gap_y(self, f32 gap):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.gap_y(gap)
+    return self
+}
+
+pub fn container_t.m(self, f32 margin):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.m(margin)
+    return self
+}
+
+pub fn container_t.mx(self, f32 margin):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.mx(margin)
+    return self
+}
+
+pub fn container_t.my(self, f32 margin):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.my(margin)
+    return self
+}
+
+// --- alignment --------------------------------------------------------------
+
+pub fn container_t.justify_start(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.justify_start()
+    return self
+}
+
+pub fn container_t.justify_center(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.justify_center()
+    return self
+}
+
+pub fn container_t.justify_end(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.justify_end()
+    return self
+}
+
+pub fn container_t.justify_between(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.justify_between()
+    return self
+}
+
+pub fn container_t.items_start(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.items_start()
+    return self
+}
+
+pub fn container_t.items_center(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.items_center()
+    return self
+}
+
+pub fn container_t.items_end(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.items_end()
+    return self
+}
+
+pub fn container_t.items_stretch(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.items_stretch()
+    return self
+}
+
+pub fn container_t.center(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.justify_center().items_center()
+    return self
+}
+
+pub fn container_t.self_start(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.self_start()
+    return self
+}
+
+pub fn container_t.self_center(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.self_center()
+    return self
+}
+
+pub fn container_t.self_end(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.self_end()
+    return self
+}
+
+pub fn container_t.self_stretch(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.self_stretch()
+    return self
+}
+
+pub fn container_t.col_span(self, int columns):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.col_span(columns)
+    return self
+}
+
+pub fn container_t.layout_priority(self, f32 priority):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.layout_priority(priority)
+    return self
+}
+
+pub fn container_t.offset(self, f32 x, f32 y):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.offset(x, y)
+    return self
+}
+
+// --- paint ------------------------------------------------------------------
+
+pub fn container_t.bg(self, core.color_t color):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.bg(color)
+    return self
+}
+
+pub fn container_t.bg_surface(self):container_t {
+    var u = ct_ui(self)
+    var theme = u.theme_val
+    return self.bg(theme.surface)
+}
+
+pub fn container_t.bg_muted(self):container_t {
+    var u = ct_ui(self)
+    var theme = u.theme_val
+    return self.bg(theme.muted)
+}
+
+pub fn container_t.bg_gradient(self, core.gradient_t grad):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.bg_gradient(grad)
+    return self
+}
+
+pub fn container_t.rounded(self, f32 radius):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.rounded(radius)
+    return self
+}
+
+pub fn container_t.rounded_sm(self):container_t {
+    var u = ct_ui(self)
+    return self.rounded(u.theme_val.radius_sm)
+}
+
+pub fn container_t.rounded_md(self):container_t {
+    var u = ct_ui(self)
+    return self.rounded(u.theme_val.radius)
+}
+
+pub fn container_t.rounded_lg(self):container_t {
+    var u = ct_ui(self)
+    return self.rounded(u.theme_val.radius_lg)
+}
+
+pub fn container_t.rounded_full(self):container_t {
+    return self.rounded(9999.0)
+}
+
+pub fn container_t.bordered(self):container_t {
+    var u = ct_ui(self)
+    var theme = u.theme_val
+    return self.border(1.0, theme.border)
+}
+
+pub fn container_t.border(self, f32 width, core.color_t color):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.border(width, color)
+    return self
+}
+
+pub fn container_t.shadow(self, f32 blur, f32 offset, core.color_t color):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.shadow(blur, offset, color)
+    return self
+}
+
+pub fn container_t.shadow_sm(self):container_t {
+    var u = ct_ui(self)
+    var theme = u.theme_val
+    return self.shadow(4.0, 1.0, theme.shadow)
+}
+
+pub fn container_t.shadow_md(self):container_t {
+    var u = ct_ui(self)
+    var theme = u.theme_val
+    return self.shadow(10.0, 2.0, theme.shadow)
+}
+
+pub fn container_t.shadow_lg(self):container_t {
+    var u = ct_ui(self)
+    var theme = u.theme_val
+    return self.shadow(18.0, 4.0, theme.shadow)
+}
+
+pub fn container_t.opacity(self, f32 opacity):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.opacity(opacity)
+    return self
+}
+
+pub fn container_t.overflow_hidden(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.overflow_hidden()
+    return self
+}
+
+pub fn container_t.border_dashed(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style.border_style = core.border_style_t.DASHED
+    return self
+}
+
+pub fn container_t.border_dotted(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style.border_style = core.border_style_t.DOTTED
+    return self
+}
+
+pub fn container_t.scale(self, f32 scale):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.scale(scale)
+    return self
+}
+
+pub fn container_t.translate(self, f32 x, f32 y):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.translate(x, y)
+    return self
+}
+
+// --- text inheritance -------------------------------------------------------
+
+pub fn container_t.text_color(self, core.color_t color):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.text_color(color)
+    return self
+}
+
+pub fn container_t.muted(self):container_t {
+    var u = ct_ui(self)
+    var theme = u.theme_val
+    var st = u.nodes[self.idx].style.text_color(theme.muted_foreground)
+    u.nodes[self.idx].style = st
+    u.nodes[self.idx].muted_v = true
+    return self
+}
+
+pub fn container_t.text_sm(self):container_t {
+    var u = ct_ui(self)
+    var st = u.nodes[self.idx].style.text_sm()
+    u.nodes[self.idx].style = st
+    u.nodes[self.idx].text_size_v = -2.0
+    return self
+}
+
+pub fn container_t.text_size(self, f32 size):container_t {
+    var u = ct_ui(self)
+    var st = u.nodes[self.idx].style.text_size(size)
+    u.nodes[self.idx].style = st
+    u.nodes[self.idx].text_size_v = size
+    return self
+}
+
+pub fn container_t.font_weight(self, core.font_weight_t weight):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.font_weight(weight)
+    u.nodes[self.idx].weight_v = weight
+    return self
+}
+
+pub fn container_t.font_bold(self):container_t {
+    return self.font_weight(core.font_weight_t.BOLD)
+}
+
+pub fn container_t.font_semibold(self):container_t {
+    return self.font_weight(core.font_weight_t.SEMIBOLD)
+}
+
+pub fn container_t.font_mono(self):container_t {
+    var u = ct_ui(self)
+    var st = u.nodes[self.idx].style.mono()
+    u.nodes[self.idx].style = st
+    return self
+}
+
+pub fn container_t.italic(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.italic()
+    return self
+}
+
+pub fn container_t.line_height(self, f32 height):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.line_height(height)
+    u.nodes[self.idx].line_height_v = height
+    return self
+}
+
+pub fn container_t.tabular_nums(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.tabular_nums(true)
+    return self
+}
+
+pub fn container_t.text_align(self, core.text_align_t align):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.text_align(align)
+    u.nodes[self.idx].align_v = align
+    return self
+}
+
+// --- scroll -----------------------------------------------------------------
+
+pub fn container_t.stick_to_end(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.stick_to_end()
+    return self
+}
+
+pub fn container_t.scrollbar(self, core.scrollbar_show_t show):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.scrollbar(show)
+    return self
+}
+
+pub fn container_t.both_axes(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.both_axes()
+    return self
+}
+
+pub fn container_t.snap_start(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.snap_start()
+    return self
+}
+
+pub fn container_t.snap_center(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.snap_center()
+    return self
+}
+
+pub fn container_t.snap_end(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.snap_end()
+    return self
+}
+
+pub fn container_t.drag_window(self):container_t {
+    var u = ct_ui(self)
+    var st = u.state_p as ptr<context_state_t>
+    st.drag_window = true
+    return self
+}
+
+// --- shared element/container settings --------------------------------------
+
+pub fn container_t.disabled(self, bool on):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].disabled_v = on
+    u.nodes[self.idx].style = u.nodes[self.idx].style.dimmed(on)
+    return self
+}
+
+pub fn container_t.tab_stop(self):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].focusable_v = true
+    return self
+}
+
+pub fn container_t.tooltip(self, string text):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].placeholder = text
+    return self
+}
+
+pub fn container_t.aria_label(self, string text):container_t {
+    var u = ct_ui(self)
+    u.nodes[self.idx].label = text
+    return self
+}
+
+pub fn container_t.when(self, bool condition, fn(container_t):container_t f):container_t {
+    if condition {
+        return f(self)
+    }
+    return self
+}
+
+pub fn container_t.style(self, core.style_t style):container_t {
+    return ct_setstyle(self, style)
+}
+
+pub fn container_t.children(self, fn(ptr<ui_t>):void cb):container_t {
+    var u = ct_ui(self)
+    var prev = u.parent
+    u.parent = self.idx
+    cb(u)
+    u.parent = prev
+    return self
+}
+
+pub fn container_t.children_with_response(self, fn(ptr<ui_t>):void cb):response_t {
+    self.children(cb)
+    var u = ct_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn container_t.response(self):response_t {
+    var u = ct_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn container_t.clicked(self):bool {
+    var r = self.response()
+    return r.clicked()
+}
+
+pub fn container_t.hovered(self):bool {
+    var r = self.response()
+    return r.hovered()
+}
+
+pub fn container_t.changed(self):bool {
+    var r = self.response()
+    return r.changed()
+}

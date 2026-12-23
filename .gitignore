@@ -1,0 +1,8 @@
+# build outputs
+/build/
+/out/
+*.png.tmp
+examples/*/*.png
+examples/*/*.json
+# editor
+.DS_Store

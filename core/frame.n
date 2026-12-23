@@ -1,0 +1,696 @@
+mod core
+
+
+// ---------------------------------------------------------------------------
+// Software framebuffer (Canvas) and drawing surface (Frame).
+// Pixels are u32 in R,G,B,A byte order, premultiplied alpha, sRGB.
+// ---------------------------------------------------------------------------
+
+pub type canvas_t = struct {
+    int width_v = 0
+    int height_v = 0
+    [u32] pixels = []
+    [rect_t] clips = []
+}
+
+pub fn canvas_t.new(int w, int h):canvas_t {
+    var c = canvas_t{width_v: w, height_v: h}
+    [u32] px = []
+    int n = w * h
+    for int i = 0; i < n; i += 1 {
+        px.push(0 as u32)
+    }
+    c.pixels = px
+    return c
+}
+
+pub fn canvas_t.size(self):size_t {
+    return size_t{w: self.width_v as f32, h: self.height_v as f32}
+}
+
+pub fn floor_i(f32 x):int {
+    var i = x as int
+    if x < i as f32 { i -= 1 }
+    return i
+}
+
+pub fn ceil_i(f32 x):int {
+    var i = x as int
+    if x > i as f32 { i += 1 }
+    return i
+}
+
+pub fn clamp_f(f32 x, f32 lo, f32 hi):f32 {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+
+pub fn canvas_t.push_clip(*self, rect_t r) {
+    if self.clips.len() == 0 {
+        self.clips.push(r)
+    } else {
+        var prev = self.clips[self.clips.len() - 1]
+        self.clips.push(prev.intersect(r))
+    }
+}
+
+pub fn canvas_t.pop_clip(*self) {
+    if self.clips.len() > 0 {
+        [rect_t] kept = []
+        for int i = 0; i < self.clips.len() - 1; i += 1 {
+            kept.push(self.clips[i])
+        }
+        self.clips = kept
+    }
+}
+
+pub fn canvas_t.clear(*self) {
+    self.clips = []
+}
+pub fn canvas_t.clear_rect(*self, rect_t r) {
+    // Zeroes the pixels in a physical rectangle without touching clips.
+    var ix0 = floor_i(r.x)
+    var iy0 = floor_i(r.y)
+    var ix1 = ceil_i(r.right())
+    var iy1 = ceil_i(r.bottom())
+    if ix0 < 0 { ix0 = 0 }
+    if iy0 < 0 { iy0 = 0 }
+    if ix1 > self.width_v { ix1 = self.width_v }
+    if iy1 > self.height_v { iy1 = self.height_v }
+    for int y = iy0; y < iy1; y += 1 {
+        for int x = ix0; x < ix1; x += 1 {
+            self.pixels[y * self.width_v + x] = 0 as u32
+        }
+    }
+}
+
+
+pub fn canvas_t.bounds_clip(self):rect_t {
+    var bounds = rect_t.new(0.0, 0.0, self.width_v as f32, self.height_v as f32)
+    if self.clips.len() == 0 {
+        return bounds
+    }
+    return self.clips[self.clips.len() - 1].intersect(bounds)
+}
+
+pub fn color_t.premul(color_t c, f32 coverage):u32 {
+    var a = coverage * (c.a as f32) / (255.0 as f32)
+    a = clamp_f(a, 0.0, 1.0)
+    var r = (c.r as f32) * a
+    var g = (c.g as f32) * a
+    var b = (c.b as f32) * a
+    return ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | (a * 255.0 + 0.5) as u32
+}
+
+pub fn canvas_t.blend_at(*self, int x, int y, color_t color, f32 coverage) {
+    if x < 0 || y < 0 || x >= self.width_v || y >= self.height_v { return }
+    var cov = clamp_f(coverage, 0.0, 1.0)
+    if cov <= 0.0 { return }
+    var cov_i = (cov * 255.0 + 0.5) as int
+    var cov_a = (cov_i * (color.a as int) + 127) / 255
+    if cov_a <= 0 { return }
+    var keep = 255 - cov_a
+    var idx = y * self.width_v + x
+    var dst = color_t.unpack(self.pixels[idx])
+    var out_red = ((color.r as int) * cov_a + 127) / 255 + ((dst.r as int) * keep + 127) / 255
+    var out_green = ((color.g as int) * cov_a + 127) / 255 + ((dst.g as int) * keep + 127) / 255
+    var out_blue = ((color.b as int) * cov_a + 127) / 255 + ((dst.b as int) * keep + 127) / 255
+    var out_alpha = cov_a + ((dst.a as int) * keep + 127) / 255
+    if out_red > 255 { out_red = 255 }
+    if out_green > 255 { out_green = 255 }
+    if out_blue > 255 { out_blue = 255 }
+    if out_alpha > 255 { out_alpha = 255 }
+    var ur = out_red as u32
+    var ug = out_green as u32
+    var ub = out_blue as u32
+    var ua = out_alpha as u32
+    self.pixels[idx] = (ur << 24) | (ug << 16) | (ub << 8) | ua
+}
+
+pub fn canvas_t.fill_rect(*self, rect_t rect, color_t color) {
+    var clip = self.bounds_clip()
+    var r = rect.intersect(clip)
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    var ix0 = floor_i(r.x)
+    var iy0 = floor_i(r.y)
+    var ix1 = ceil_i(r.right())
+    var iy1 = ceil_i(r.bottom())
+    for int y = iy0; y < iy1; y += 1 {
+        var fy0 = y as f32
+        var fy1 = fy0 + 1.0
+        var cov_y = clamp_f(ry_overlap(fy0, fy1, r.y, r.bottom()), 0.0, 1.0)
+        if cov_y <= 0.0 { continue }
+        for int x = ix0; x < ix1; x += 1 {
+            var fx0 = x as f32
+            var fx1 = fx0 + 1.0
+            var cov_x = clamp_f(ry_overlap(fx0, fx1, r.x, r.right()), 0.0, 1.0)
+            if cov_x <= 0.0 { continue }
+            self.blend_at(x, y, color, cov_x * cov_y)
+        }
+    }
+}
+
+fn ry_overlap(f32 a0, f32 a1, f32 b0, f32 b1):f32 {
+    var lo = a0
+    if b0 > lo { lo = b0 }
+    var hi = a1
+    if b1 < hi { hi = b1 }
+    var d = hi - lo
+    if d < 0.0 { return 0.0 }
+    return d
+}
+
+// Signed distance to a rounded rectangle (negative inside).
+pub fn rounded_sdf(rect_t r, corners_t corners, f32 px, f32 py):f32 {
+    var cx = r.x + r.w * 0.5
+    var cy = r.y + r.h * 0.5
+    var hx = r.w * 0.5
+    var hy = r.h * 0.5
+    var rad = corners.tl
+    if px >= cx && py < cy { rad = corners.tr }
+    if px >= cx && py >= cy { rad = corners.br }
+    if px < cx && py >= cy { rad = corners.bl }
+    var maxr = hx
+    if hy < maxr { maxr = hy }
+    if rad > maxr { rad = maxr }
+    if rad < 0.0 { rad = 0.0 }
+    var qx = abs_f(px - cx) - hx + rad
+    var qy = abs_f(py - cy) - hy + rad
+    var mx = qx
+    if mx < 0.0 { mx = 0.0 }
+    var my = qy
+    if my < 0.0 { my = 0.0 }
+    var len = sqrt_approx(mx * mx + my * my)
+    var m = qx
+    if qy > m { m = qy }
+    if m > 0.0 { m = 0.0 }
+    return m + len - rad
+}
+
+fn sqrt_approx(f32 v):f32 {
+    if v <= 0.0 { return 0.0 }
+    var x = v * 0.5
+    for int i = 0; i < 8; i += 1 {
+        if x <= 0.0 { x = 1.0 }
+        x = (x + v / x) * 0.5
+    }
+    return x
+}
+
+pub fn canvas_t.fill_rounded(*self, rect_t rect, corners_t corners, color_t color) {
+    var clip = self.bounds_clip()
+    var r = rect.intersect(clip)
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    var ix0 = floor_i(r.x)
+    var iy0 = floor_i(r.y)
+    var ix1 = ceil_i(r.right())
+    var iy1 = ceil_i(r.bottom())
+    for int y = iy0; y < iy1; y += 1 {
+        var py = y as f32 + 0.5
+        for int x = ix0; x < ix1; x += 1 {
+            var px = x as f32 + 0.5
+            var sdf = rounded_sdf(rect, corners, px, py)
+            var cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
+            if cov > 0.0 {
+                self.blend_at(x, y, color, cov)
+            }
+        }
+    }
+}
+
+pub fn canvas_t.fill_gradient(*self, rect_t rect, corners_t corners, gradient_t grad) {
+    var clip = self.bounds_clip()
+    var r = rect.intersect(clip)
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    var ix0 = floor_i(r.x)
+    var iy0 = floor_i(r.y)
+    var ix1 = ceil_i(r.right())
+    var iy1 = ceil_i(r.bottom())
+    for int y = iy0; y < iy1; y += 1 {
+        var py = y as f32 + 0.5
+        var v = clamp_f((py - rect.y) / rect.h, 0.0, 1.0)
+        for int x = ix0; x < ix1; x += 1 {
+            var px = x as f32 + 0.5
+            var u = clamp_f((px - rect.x) / rect.w, 0.0, 1.0)
+            var sdf = rounded_sdf(rect, corners, px, py)
+            var cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
+            if cov > 0.0 {
+                var c = gradient_sample(grad, u, v, rect.w, rect.h)
+                self.blend_at(x, y, c, cov)
+            }
+        }
+    }
+}
+
+pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width, color_t color) {
+    var clip = self.bounds_clip()
+    var outer = rect.intersect(clip)
+    if outer.w <= 0.0 || outer.h <= 0.0 { return }
+    if width <= 0.0 { return }
+    var inner = rect.inset(width, width)
+    var ic = corners
+    ic.tl = corners.tl
+    if ic.tl > width { ic.tl = ic.tl - width } else { ic.tl = 0.0 }
+    ic.tr = corners.tr
+    if ic.tr > width { ic.tr = ic.tr - width } else { ic.tr = 0.0 }
+    ic.br = corners.br
+    if ic.br > width { ic.br = ic.br - width } else { ic.br = 0.0 }
+    ic.bl = corners.bl
+    if ic.bl > width { ic.bl = ic.bl - width } else { ic.bl = 0.0 }
+    var ix0 = floor_i(outer.x)
+    var iy0 = floor_i(outer.y)
+    var ix1 = ceil_i(outer.right())
+    var iy1 = ceil_i(outer.bottom())
+    for int y = iy0; y < iy1; y += 1 {
+        var py = y as f32 + 0.5
+        for int x = ix0; x < ix1; x += 1 {
+            var px = x as f32 + 0.5
+            var sdf = rounded_sdf(rect, corners, px, py)
+            var cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
+            // The half of the border lying inside the rect (CPUI strokes inside/centered).
+            cov = cov * clamp_f((0.5 as f32) - (sdf + width), 0.0, 1.0)
+            if cov > 0.0 {
+                self.blend_at(x, y, color, cov)
+            }
+        }
+    }
+}
+
+pub fn canvas_t.line(*self, f32 x0, f32 y0, f32 x1, f32 y1, f32 width, color_t color) {
+    if width <= 0.0 { return }
+    var clip = self.bounds_clip()
+    var half = width * 0.5
+    var minx = x0
+    if x1 < minx { minx = x1 }
+    var maxx = x0
+    if x1 > maxx { maxx = x1 }
+    var miny = y0
+    if y1 < miny { miny = y1 }
+    var maxy = y0
+    if y1 > maxy { maxy = y1 }
+    minx -= half + 1.0
+    miny -= half + 1.0
+    maxx += half + 1.0
+    maxy += half + 1.0
+    var ix0 = floor_i(max(minx, clip.x))
+    var iy0 = floor_i(max(miny, clip.y))
+    var ix1 = ceil_i(min(maxx, clip.right()))
+    var iy1 = ceil_i(min(maxy, clip.bottom()))
+    if ix0 < 0 { ix0 = 0 }
+    if iy0 < 0 { iy0 = 0 }
+    if ix1 > self.width_v { ix1 = self.width_v }
+    if iy1 > self.height_v { iy1 = self.height_v }
+    var dx = x1 - x0
+    var dy = y1 - y0
+    var len2 = dx * dx + dy * dy
+    for int y = iy0; y < iy1; y += 1 {
+        for int x = ix0; x < ix1; x += 1 {
+            var px = x as f32 + 0.5
+            var py = y as f32 + 0.5
+            var t = 0.0 as f32
+            if len2 > 0.0 {
+                t = clamp_f(((px - x0) * dx + (py - y0) * dy) / len2, 0.0, 1.0)
+            }
+            var qx = x0 + dx * t
+            var qy = y0 + dy * t
+            var ddx = px - qx
+            var ddy = py - qy
+            var dist = sqrt_approx(ddx * ddx + ddy * ddy)
+            var cov = clamp_f((0.5 as f32) + half - dist, 0.0, 1.0)
+            if cov > 0.0 { self.blend_at(x, y, color, cov) }
+        }
+    }
+}
+
+fn max(f32 a, f32 b):f32 {
+    if a > b { return a }
+    return b
+}
+
+fn min(f32 a, f32 b):f32 {
+    if a < b { return a }
+    return b
+}
+
+pub fn canvas_t.circle(*self, f32 cx, f32 cy, f32 radius, f32 width, color_t color) {
+    if radius <= 0.0 { return }
+    var clip = self.bounds_clip()
+    var outer = radius
+    var ix0 = floor_i(max(cx - outer - 1.0, clip.x))
+    var iy0 = floor_i(max(cy - outer - 1.0, clip.y))
+    var ix1 = ceil_i(min(cx + outer + 1.0, clip.right()))
+    var iy1 = ceil_i(min(cy + outer + 1.0, clip.bottom()))
+    if ix0 < 0 { ix0 = 0 }
+    if iy0 < 0 { iy0 = 0 }
+    if ix1 > self.width_v { ix1 = self.width_v }
+    if iy1 > self.height_v { iy1 = self.height_v }
+    var inner = radius - width
+    if inner < 0.0 { inner = 0.0 }
+    for int y = iy0; y < iy1; y += 1 {
+        for int x = ix0; x < ix1; x += 1 {
+            var px = x as f32 + 0.5
+            var py = y as f32 + 0.5
+            var d = sqrt_approx((px - cx) * (px - cx) + (py - cy) * (py - cy))
+            var cov = clamp_f((0.5 as f32) + radius - d, 0.0, 1.0)
+            if width > 0.0 {
+                var in_cov = clamp_f((0.5 as f32) + inner - d, 0.0, 1.0)
+                cov = cov - in_cov
+            }
+            if cov > 0.0 { self.blend_at(x, y, color, cov) }
+        }
+    }
+}
+
+fn is_left(f32 x0, f32 y0, f32 x1, f32 y1, f32 px, f32 py):f32 {
+    return (x1 - x0) * (py - y0) - (px - x0) * (y1 - y0)
+}
+
+pub fn polygon_contains([[f32]] pts, f32 px, f32 py, fill_rule_t rule):bool {
+    int n = pts.len()
+    if n < 3 { return false }
+    if rule == fill_rule_t.EVEN_ODD {
+        int crossings = 0
+        for int i = 0; i < n; i += 1 {
+            var a = pts[i]
+            var b = pts[(i + 1) % n]
+            var ay = a[1]
+            var by = b[1]
+            if (ay <= py && py < by) || (by <= py && py < ay) {
+                var xint = a[0] + (py - ay) * (b[0] - a[0]) / (by - ay)
+                if px < xint {
+                    crossings += 1
+                }
+            }
+        }
+        return crossings % 2 == 1
+    }
+    int wn = 0
+    for int i = 0; i < n; i += 1 {
+        var a = pts[i]
+        var b = pts[(i + 1) % n]
+        var cross = is_left(a[0], a[1], b[0], b[1], px, py)
+        if a[1] <= py {
+            if b[1] > py && cross > 0.0 { wn += 1 }
+        } else {
+            if b[1] <= py && cross < 0.0 { wn -= 1 }
+        }
+    }
+    return wn != 0
+}
+
+pub fn canvas_t.fill_path(*self, path_t path, fill_rule_t rule, color_t color) {
+    var pts = path.polyline(0.4)
+    if pts.len() < 3 { return }
+    var bounds = path.bounds().intersect(self.bounds_clip())
+    if bounds.w <= 0.0 || bounds.h <= 0.0 { return }
+    var ix0 = floor_i(bounds.x)
+    var iy0 = floor_i(bounds.y)
+    var ix1 = ceil_i(bounds.right())
+    var iy1 = ceil_i(bounds.bottom())
+    for int y = iy0; y < iy1; y += 1 {
+        for int x = ix0; x < ix1; x += 1 {
+            int hits = 0
+            for int sy = 0; sy < 2; sy += 1 {
+                for int sx = 0; sx < 2; sx += 1 {
+                    var px = x as f32 + (sx as f32 + 0.5) * 0.5
+                    var py = y as f32 + (sy as f32 + 0.5) * 0.5
+                    if polygon_contains(pts, px, py, rule) { hits += 1 }
+                }
+            }
+            if hits > 0 {
+                self.blend_at(x, y, color, hits as f32 / 4.0)
+            }
+        }
+    }
+}
+
+pub fn canvas_t.fill_path_gradient(*self, path_t path, fill_rule_t rule, gradient_t grad, rect_t area) {
+    var pts = path.polyline(0.4)
+    if pts.len() < 3 { return }
+    var bounds = path.bounds().intersect(self.bounds_clip())
+    if bounds.w <= 0.0 || bounds.h <= 0.0 { return }
+    var ix0 = floor_i(bounds.x)
+    var iy0 = floor_i(bounds.y)
+    var ix1 = ceil_i(bounds.right())
+    var iy1 = ceil_i(bounds.bottom())
+    for int y = iy0; y < iy1; y += 1 {
+        var py = y as f32 + 0.5
+        var v = clamp_f((py - area.y) / area.h, 0.0, 1.0)
+        for int x = ix0; x < ix1; x += 1 {
+            var px = x as f32 + 0.5
+            var u = clamp_f((px - area.x) / area.w, 0.0, 1.0)
+            int hits = 0
+            for int sy = 0; sy < 2; sy += 1 {
+                for int sx = 0; sx < 2; sx += 1 {
+                    var sx_p = x as f32 + (sx as f32 + 0.5) * 0.5
+                    var sy_p = y as f32 + (sy as f32 + 0.5) * 0.5
+                    if polygon_contains(pts, sx_p, sy_p, rule) { hits += 1 }
+                }
+            }
+            if hits > 0 {
+                var c = gradient_sample(grad, u, v, area.w, area.h)
+                self.blend_at(x, y, c, hits as f32 / 4.0)
+            }
+        }
+    }
+}
+
+pub fn canvas_t.stroke_path(*self, path_t path, stroke_style_t style, color_t color) {
+    var pts = path.polyline(0.4)
+    if pts.len() < 2 { return }
+    var width = style.width
+    for int i = 1; i < pts.len(); i += 1 {
+        var a = pts[i - 1]
+        var b = pts[i]
+        self.line(a[0], a[1], b[0], b[1], width, color)
+    }
+    if pts.len() >= 4 {
+        var first = pts[0]
+        var last = pts[pts.len() - 1]
+        if abs_f(first[0] - last[0]) < 0.01 && abs_f(first[1] - last[1]) < 0.01 {
+            // closing segment already present in polyline for close commands
+        }
+    }
+}
+
+pub fn canvas_t.scale_nearest(*self, int new_w, int new_h):canvas_t {
+    var out = canvas_t.new(new_w, new_h)
+    var sx = self.width_v as f32 / new_w as f32
+    var sy = self.height_v as f32 / new_h as f32
+    for int y = 0; y < new_h; y += 1 {
+        var src_y = (y as f32 * sy) as int
+        if src_y >= self.height_v { src_y = self.height_v - 1 }
+        for int x = 0; x < new_w; x += 1 {
+            var src_x = (x as f32 * sx) as int
+            if src_x >= self.width_v { src_x = self.width_v - 1 }
+            out.pixels[y * new_w + x] = self.pixels[src_y * self.width_v + src_x]
+        }
+    }
+    return out
+}
+
+// ---------------------------------------------------------------------------
+// Frame: logical-coordinate drawing surface backed by a physical Canvas.
+// ---------------------------------------------------------------------------
+
+pub type frame_t = struct {
+    ptr<canvas_t>? canvas_p = null
+    f32 scale_v = 1.0
+    f32 logical_w = 0.0
+    f32 logical_h = 0.0
+    theme_t theme_v = theme_t{}
+    bool opaque_v = false
+}
+
+pub fn frame_t.new(ptr<canvas_t> canvas, f32 scale, f32 logical_w, f32 logical_h, theme_t theme):frame_t {
+    return frame_t{canvas_p: canvas, scale_v: scale, logical_w: logical_w, logical_h: logical_h, theme_v: theme, opaque_v: false}
+}
+
+pub fn frame_t.canvas(self):ptr<canvas_t> {
+    return self.canvas_p as ptr<canvas_t>
+}
+
+pub fn frame_t.bounds(self):rect_t {
+    return rect_t.new(0.0, 0.0, self.logical_w, self.logical_h)
+}
+
+pub fn frame_t.scale(self):f32 {
+    return self.scale_v
+}
+
+pub fn frame_t.theme(self):theme_t {
+    return self.theme_v
+}
+
+pub fn frame_t.push_clip(*self, rect_t r) {
+    var c = self.canvas_p as ptr<canvas_t>
+    c.push_clip(rect_t.new(r.x * self.scale_v, r.y * self.scale_v, r.w * self.scale_v, r.h * self.scale_v))
+}
+
+pub fn frame_t.pop_clip(*self) {
+    var c = self.canvas_p as ptr<canvas_t>
+    c.pop_clip()
+}
+
+pub fn frame_t.rect(*self, rect_t rect, color_t color) {
+    var c = self.canvas_p as ptr<canvas_t>
+    c.fill_rect(rect_t.new(rect.x * self.scale_v, rect.y * self.scale_v, rect.w * self.scale_v, rect.h * self.scale_v), color)
+}
+
+pub fn frame_t.rounded(*self, rect_t rect, f32 radius, color_t color) {
+    var c = self.canvas_p as ptr<canvas_t>
+    c.fill_rounded(rect_t.new(rect.x * self.scale_v, rect.y * self.scale_v, rect.w * self.scale_v, rect.h * self.scale_v), corners_t.new(radius), color)
+}
+
+pub fn frame_t.rounded_corners(*self, rect_t rect, corners_t corners, color_t color) {
+    var c = self.canvas_p as ptr<canvas_t>
+    var cs = corners
+    cs.tl = corners.tl * self.scale_v
+    cs.tr = corners.tr * self.scale_v
+    cs.br = corners.br * self.scale_v
+    cs.bl = corners.bl * self.scale_v
+    c.fill_rounded(rect_t.new(rect.x * self.scale_v, rect.y * self.scale_v, rect.w * self.scale_v, rect.h * self.scale_v), cs, color)
+}
+
+pub fn frame_t.stroke_rounded(*self, rect_t rect, f32 radius, f32 width, color_t color) {
+    var c = self.canvas_p as ptr<canvas_t>
+    c.stroke_rounded(rect_t.new(rect.x * self.scale_v, rect.y * self.scale_v, rect.w * self.scale_v, rect.h * self.scale_v), corners_t.new(radius * self.scale_v), width * self.scale_v, color)
+}
+
+pub fn frame_t.fill_gradient(*self, rect_t rect, f32 radius, gradient_shape_t shape, [color_stop_t] stops) {
+    var grad = gradient_t{shape: shape, stops: stops}
+    var c = self.canvas_p as ptr<canvas_t>
+    c.fill_gradient(rect_t.new(rect.x * self.scale_v, rect.y * self.scale_v, rect.w * self.scale_v, rect.h * self.scale_v), corners_t.new(radius * self.scale_v), grad)
+}
+
+pub fn frame_t.fill_gradient_t(*self, rect_t rect, f32 radius, gradient_t grad) {
+    var c = self.canvas_p as ptr<canvas_t>
+    c.fill_gradient(rect_t.new(rect.x * self.scale_v, rect.y * self.scale_v, rect.w * self.scale_v, rect.h * self.scale_v), corners_t.new(radius * self.scale_v), grad)
+}
+
+pub fn frame_t.line(*self, f32 x0, f32 y0, f32 x1, f32 y1, f32 width, color_t color) {
+    var c = self.canvas_p as ptr<canvas_t>
+    c.line(x0 * self.scale_v, y0 * self.scale_v, x1 * self.scale_v, y1 * self.scale_v, width * self.scale_v, color)
+}
+
+pub fn frame_t.circle(*self, f32 cx, f32 cy, f32 radius, f32 width, color_t color) {
+    var c = self.canvas_p as ptr<canvas_t>
+    c.circle(cx * self.scale_v, cy * self.scale_v, radius * self.scale_v, width * self.scale_v, color)
+}
+
+pub fn frame_t.fill_path(*self, path_t path, fill_rule_t rule, color_t color) {
+    var c = self.canvas_p as ptr<canvas_t>
+    var scaled = scale_path(path, self.scale_v)
+    c.fill_path(scaled, rule, color)
+}
+
+pub fn frame_t.fill_path_gradient(*self, path_t path, fill_rule_t rule, gradient_shape_t shape, [color_stop_t] stops, rect_t area) {
+    var c = self.canvas_p as ptr<canvas_t>
+    var scaled = scale_path(path, self.scale_v)
+    var grad = gradient_t{shape: shape, stops: stops}
+    c.fill_path_gradient(scaled, rule, grad, rect_t.new(area.x * self.scale_v, area.y * self.scale_v, area.w * self.scale_v, area.h * self.scale_v))
+}
+
+pub fn frame_t.stroke_path(*self, path_t path, stroke_style_t style, color_t color) {
+    var c = self.canvas_p as ptr<canvas_t>
+    var scaled = scale_path(path, self.scale_v)
+    var st = style
+    st.width = style.width * self.scale_v
+    c.stroke_path(scaled, st, color)
+}
+
+pub fn scale_path(path_t path, f32 scale):path_t {
+    var out = path_t.new()
+    for int i = 0; i < path.cmds.len(); i += 1 {
+        var cmd = path.cmds[i]
+        var op = cmd[0] as int
+        [f32] c = []
+        c.push(cmd[0])
+        for int k = 1; k < 7; k += 1 {
+            c.push(cmd[k] * scale)
+        }
+        out.cmds.push(c)
+    }
+    return out
+}
+
+pub fn frame_t.measure(*self, font_t font, string text):f32 {
+    return text_measure_width(font, text)
+}
+
+// Draws one line (newlines advance downward). `at` is the top-left of the line box.
+pub fn frame_t.text(*self, font_t font, point_t at, string text, color_t color) {
+    var c = self.canvas_p as ptr<canvas_t>
+    var scale = self.scale_v
+    var cell = font.size_v / 9.0
+    var cell_px = cell * scale
+    var line_h = font_line_height(font)
+    var glyph_top = at.y + (line_h - FONT_CELL_H as f32 * cell) * 0.5
+    var x0 = at.x
+    var cur_x = at.x
+    var cur_y = glyph_top
+    int i = 0
+    for true {
+        if i >= text.len() { break }
+        var b = text[i] as int
+        if b >= 0x80 && b < 0xC0 {
+            i += 1
+            continue
+        }
+        if b == 10 {
+            cur_x = x0
+            cur_y += line_h
+            i += 1
+            continue
+        }
+        if b >= 0x80 {
+            // Missing glyph fallback: hollow box, one em wide.
+            var bx = cur_x * scale
+            var by = cur_y * scale
+            var bw = font.size_v * 0.8 * scale
+            var bh = font.size_v * 0.8 * scale
+            var t = font.size_v * 0.08 * scale
+            if t < 1.0 { t = 1.0 }
+            c.line(bx, by, bx + bw, by, t, color)
+            c.line(bx + bw, by, bx + bw, by + bh, t, color)
+            c.line(bx + bw, by + bh, bx, by + bh, t, color)
+            c.line(bx, by + bh, bx, by, t, color)
+            cur_x += font.size_v * 1.0
+            i += 1
+            continue
+        }
+        if b == 32 {
+            cur_x += glyph_advance(font, 32)
+            i += 1
+            continue
+        }
+        if b < 32 || b > 126 {
+            cur_x += glyph_advance(font, b)
+            i += 1
+            continue
+        }
+        var bold = font.weight_v == font_weight_t.SEMIBOLD || font.weight_v == font_weight_t.BOLD || font.weight_v == font_weight_t.EXTRABOLD || font.weight_v == font_weight_t.BLACK
+        var grow = cell_px * 0.08
+        if bold { grow = cell_px * 0.14 }
+        for int row = 0; row < FONT_CELL_H; row += 1 {
+            var bits = font_glyph_row(b, row)
+            for int col = 0; col < FONT_CELL_W; col += 1 {
+                var mask = 1 << col
+                if (bits & mask) != 0 {
+                    var rx = (cur_x + col as f32 * cell) * scale - grow * 0.5
+                    var ry = (cur_y + row as f32 * cell) * scale - grow * 0.5
+                    var rw = cell_px + grow
+                    var rh = cell_px + grow
+                    c.fill_rect(rect_t.new(rx, ry, rw, rh), color)
+                }
+            }
+        }
+        cur_x += glyph_advance(font, b)
+        i += 1
+    }
+}
+
+pub fn frame_t.opaque(*self) {
+    self.opaque_v = true
+}

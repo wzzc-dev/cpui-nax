@@ -1,0 +1,139 @@
+mod ui
+
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// Offscreen render target and Snapshot (headless software framebuffer).
+// ---------------------------------------------------------------------------
+
+pub type snapshot_t = struct {
+    int width = 0
+    int height = 0
+    [u32] pixels = []
+}
+
+pub fn snapshot_t.pixel_at(self, int x, int y):core.color_t {
+    if x < 0 || y < 0 || x >= self.width || y >= self.height {
+        return core.color_t{r: 0, g: 0, b: 0, a: 0}
+    }
+    return core.color_t.unpack(self.pixels[y * self.width + x])
+}
+
+pub type offscreen_t = struct {
+    core.canvas_t canvas = core.canvas_t{}
+    snapshot_t snap_v = snapshot_t{}
+    int logical_w_v = 0
+    int logical_h_v = 0
+    f32 scale_v = 1.0
+    bool transparent = false
+    bool dirty = true
+    int threads_v = 1
+    int buffers_v = 1
+    bool hinting_v = true
+    [string] fonts_v = []
+}
+
+pub fn offscreen_t.new(f32 width, f32 height, f32 scale):offscreen_t {
+    var s = scale
+    if s <= 0.0 { s = 1.0 }
+    var w = width
+    if w < 1.0 { w = 1.0 }
+    var h = height
+    if h < 1.0 { h = 1.0 }
+    var pw = (w * s + 0.5) as int
+    var ph = (h * s + 0.5) as int
+    if pw < 1 { pw = 1 }
+    if ph < 1 { ph = 1 }
+    var c = core.canvas_t.new(pw, ph)
+    var target = offscreen_t{
+        canvas: c,
+        logical_w_v: w as int,
+        logical_h_v: h as int,
+        scale_v: s,
+        transparent: false,
+        dirty: true,
+        threads_v: 1,
+        buffers_v: 1,
+        hinting_v: true,
+        fonts_v: [],
+    }
+    target.snap_v = snapshot_t{width: pw, height: ph, pixels: []}
+    var snap = snapshot_t{width: pw, height: ph}
+    var pixels = c.pixels
+    snap.pixels = pixels
+    target.snap_v = snap
+    return target
+}
+
+pub fn offscreen_t.new_transparent(f32 width, f32 height, f32 scale):offscreen_t {
+    var t = offscreen_t.new(width, height, scale)
+    t.transparent = true
+    return t
+}
+
+pub fn offscreen_t.with_fonts(self, [string] fonts):offscreen_t {
+    var t = self
+    t.fonts_v = fonts
+    return t
+}
+
+pub fn offscreen_t.transparent_mode(self, bool transparent):offscreen_t {
+    var t = self
+    t.transparent = transparent
+    return t
+}
+
+pub fn offscreen_t.with_hinting(self, bool hinting):offscreen_t {
+    var t = self
+    t.hinting_v = hinting
+    return t
+}
+
+pub fn offscreen_t.with_threads(self, int threads):offscreen_t {
+    // The software rasterizer is deterministic and sequential. The requested
+    // thread count is recorded for callers/diagnostics, but rendering does not
+    // actually fan out across threads (honest sequential fallback).
+    var t = self
+    if threads > 0 { t.threads_v = threads }
+    return t
+}
+
+pub fn offscreen_t.with_buffers(self, int buffers):offscreen_t {
+    var t = self
+    if buffers > 0 { t.buffers_v = buffers }
+    return t
+}
+
+pub fn offscreen_t.threads(self):int { return self.threads_v }
+pub fn offscreen_t.parallel_workers(self):int { return 1 }
+pub fn offscreen_t.buffers(self):int { return self.buffers_v }
+pub fn offscreen_t.hinting(self):bool { return self.hinting_v }
+pub fn offscreen_t.fonts(self):[string] { return self.fonts_v }
+
+pub fn offscreen_t.invalidate(*self) {
+    self.dirty = true
+}
+
+pub fn offscreen_t.logical_width(self):f32 {
+    return self.logical_w_v as f32
+}
+
+pub fn offscreen_t.logical_height(self):f32 {
+    return self.logical_h_v as f32
+}
+
+pub fn offscreen_t.scale_factor(self):f32 {
+    return self.scale_v
+}
+
+pub fn offscreen_t.snapshot(self):snapshot_t {
+    var s = snapshot_t{width: self.canvas.width_v, height: self.canvas.height_v}
+    s.pixels = self.canvas.pixels
+    return s
+}
+
+pub fn offscreen_t.refresh_snapshot(*self) {
+    var s = snapshot_t{width: self.canvas.width_v, height: self.canvas.height_v}
+    s.pixels = self.canvas.pixels
+    self.snap_v = s
+}

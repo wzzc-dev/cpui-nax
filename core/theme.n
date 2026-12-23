@@ -1,0 +1,455 @@
+mod core
+
+import fmt
+
+// ---------------------------------------------------------------------------
+// Theme (ports cpui theme.rs)
+// ---------------------------------------------------------------------------
+
+pub type base_color_t = enum {
+    NEUTRAL,
+    STONE,
+    ZINC,
+    GRAY,
+    SLATE,
+}
+
+pub type appearance_t = enum {
+    SYSTEM,
+    LIGHT,
+    DARK,
+}
+
+pub type text_scale_t = struct {
+    bool system_v = true
+    f32 value = 1.0
+}
+
+pub fn text_scale_t.system():text_scale_t {
+    return text_scale_t{system_v: true, value: 1.0}
+}
+
+pub fn text_scale_t.fixed(f32 scale):text_scale_t {
+    return text_scale_t{system_v: false, value: scale}
+}
+
+pub type theme_t = struct {
+    color_t background = color_t{}
+    color_t foreground = color_t{}
+    color_t surface = color_t{}
+    color_t muted = color_t{}
+    color_t muted_foreground = color_t{}
+    color_t border = color_t{}
+    color_t border_strong = color_t{}
+    color_t accent = color_t{}
+    color_t accent_hover = color_t{}
+    color_t accent_active = color_t{}
+    color_t accent_foreground = color_t{}
+    color_t switch_thumb_off = color_t{}
+
+    color_t secondary = color_t{}
+    color_t secondary_foreground = color_t{}
+
+    color_t danger = color_t{}
+    color_t danger_hover = color_t{}
+    color_t danger_active = color_t{}
+    color_t danger_foreground = color_t{}
+
+    color_t success = color_t{}
+    color_t success_foreground = color_t{}
+    color_t warning = color_t{}
+    color_t warning_foreground = color_t{}
+
+    color_t ring = color_t{}
+    color_t shadow = color_t{}
+    color_t scrim = color_t{}
+    color_t tooltip = color_t{}
+    color_t tooltip_foreground = color_t{}
+    color_t selection = color_t{}
+
+    f32 font_size = 14.0
+    f32 font_size_sm = 12.0
+    f32 font_size_heading = 18.0
+    f32 font_size_title = 24.0
+    f32 text_scale = 1.0
+
+    f32 radius_sm = 4.0
+    f32 radius = 6.0
+    f32 radius_lg = 10.0
+
+    f32 control_height_sm = 24.0
+    f32 control_height = 32.0
+    f32 control_height_lg = 40.0
+    f32 row_height = 28.0
+    f32 spacing = 8.0
+    f32 motion = 0.12
+    motion_effects_t motion_effects = motion_effects_t{}
+    f32 disabled_opacity = 0.5
+
+    int base_color = 2
+}
+
+fn luminance(color_t c):f32 {
+    return (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0
+}
+
+fn round_f32(f32 v):f32 {
+    var x = v
+    if x >= 0.0 {
+        var i = (x + 0.5) as int
+        return i as f32
+    }
+    var j = (x - 0.5) as int
+    return j as f32
+}
+
+fn even_f32(f32 v):f32 {
+    return round_f32(v / 2.0) * 2.0
+}
+
+fn snap_f32(f32 v):f32 {
+    return round_f32(v * 1024.0) / 1024.0
+}
+
+fn sizes_base(theme_t t):theme_t {
+    var s = t
+    s.font_size = 14.0
+    s.font_size_sm = 12.0
+    s.font_size_heading = 18.0
+    s.font_size_title = 24.0
+    s.text_scale = 1.0
+    s.radius_sm = 4.0
+    s.radius = 6.0
+    s.radius_lg = 10.0
+    s.control_height_sm = 24.0
+    s.control_height = 32.0
+    s.control_height_lg = 40.0
+    s.row_height = 28.0
+    s.spacing = 8.0
+    s.motion = 0.12
+    s.motion_effects = motion_effects_t.all()
+    s.disabled_opacity = 0.5
+    s.switch_thumb_off = color_t.hex(0xffffff)
+    return s
+}
+
+pub fn theme_t.light():theme_t {
+    var t = theme_t{}
+    t.background = color_t.hex(0xffffff)
+    t.foreground = color_t.hex(0x18181b)
+    t.surface = color_t.hex(0xffffff)
+    t.muted = color_t.hex(0xf4f4f5)
+    t.muted_foreground = color_t.hex(0x6d6d76)
+    t.border = color_t.hex(0xe4e4e7)
+    t.border_strong = color_t.hex(0xc4c4cc)
+    t.accent = color_t.hex(0x2563eb)
+    t.accent_hover = color_t.hex(0x1d4ed8)
+    t.accent_active = color_t.hex(0x1e40af)
+    t.accent_foreground = color_t.hex(0xffffff)
+    t.secondary = color_t.hex(0xe9e9eb)
+    t.secondary_foreground = color_t.hex(0x18181b)
+    t.danger = color_t.hex(0xdc2626)
+    t.danger_hover = color_t.hex(0xb91c1c)
+    t.danger_active = color_t.hex(0x991b1b)
+    t.danger_foreground = color_t.hex(0xffffff)
+    t.success = color_t.hex(0x16a34a)
+    t.success_foreground = color_t.hex(0x052e16)
+    t.warning = color_t.hex(0xd97706)
+    t.warning_foreground = color_t.hex(0x451a03)
+    t.ring = color_t.hex(0x2563eb).alpha(0.28)
+    t.shadow = color_t.hex(0x000000).alpha(0.07)
+    t.scrim = color_t.hex(0x000000).alpha(0.32)
+    t.tooltip = color_t.hex(0x18181b)
+    t.tooltip_foreground = color_t.hex(0xfafafa)
+    t.selection = color_t.hex(0x2563eb).alpha(0.22)
+    t.base_color = 2
+    return sizes_base(t)
+}
+
+pub fn theme_t.dark():theme_t {
+    var t = theme_t{}
+    t.background = color_t.hex(0x18181b)
+    t.foreground = color_t.hex(0xf4f4f5)
+    t.surface = color_t.hex(0x1f1f23)
+    t.muted = color_t.hex(0x27272a)
+    t.muted_foreground = color_t.hex(0xa1a1aa)
+    t.border = color_t.hex(0x2e2e33)
+    t.border_strong = color_t.hex(0x46464e)
+    t.accent = color_t.hex(0x3b82f6)
+    t.accent_hover = color_t.hex(0x5b95f7)
+    t.accent_active = color_t.hex(0x2563eb)
+    t.accent_foreground = color_t.hex(0x000000)
+    t.secondary = color_t.hex(0x333337)
+    t.secondary_foreground = color_t.hex(0xf4f4f5)
+    t.danger = color_t.hex(0xef4444)
+    t.danger_hover = color_t.hex(0xf26363)
+    t.danger_active = color_t.hex(0xdc2626)
+    t.danger_foreground = color_t.hex(0x000000)
+    t.success = color_t.hex(0x22c55e)
+    t.success_foreground = color_t.hex(0x052e16)
+    t.warning = color_t.hex(0xf59e0b)
+    t.warning_foreground = color_t.hex(0x451a03)
+    t.ring = color_t.hex(0x3b82f6).alpha(0.4)
+    t.shadow = color_t.hex(0x000000).alpha(0.35)
+    t.scrim = color_t.hex(0x000000).alpha(0.6)
+    t.tooltip = color_t.hex(0xf4f4f5)
+    t.tooltip_foreground = color_t.hex(0x18181b)
+    t.selection = color_t.hex(0x3b82f6).alpha(0.38)
+    t.base_color = 2
+    return sizes_base(t)
+}
+
+pub fn theme_t.is_dark(self):bool {
+    return luminance(self.background) < 0.5
+}
+
+pub fn theme_t.has_motion_effect(self, motion_effect_t effect):bool {
+    return self.motion != 0.0 && self.motion_effects.has(effect)
+}
+
+pub fn theme_t.with_text_scale(self, f32 scale):theme_t {
+    var s = scale
+    if s < 0.5 { s = 0.5 }
+    if s > 3.0 { s = 3.0 }
+    if s == self.text_scale {
+        return self
+    }
+    var inv = (1.0 as f32) / self.text_scale
+    var base = self
+    base.font_size = self.font_size * inv
+    base.font_size_sm = self.font_size_sm * inv
+    base.font_size_heading = self.font_size_heading * inv
+    base.font_size_title = self.font_size_title * inv
+    base.text_scale = 1.0
+    var delta = s - 1.0
+    var out = self
+
+    // Body and smaller sizes scale in proportion; larger sizes grow by body delta.
+    if base.font_size_sm <= base.font_size {
+        out.font_size_sm = snap_f32(base.font_size_sm * s)
+    } else {
+        out.font_size_sm = snap_f32(base.font_size_sm + delta * base.font_size)
+    }
+    if base.font_size_heading <= base.font_size {
+        out.font_size_heading = snap_f32(base.font_size_heading * s)
+    } else {
+        out.font_size_heading = snap_f32(base.font_size_heading + delta * base.font_size)
+    }
+    if base.font_size_title <= base.font_size {
+        out.font_size_title = snap_f32(base.font_size_title * s)
+    } else {
+        out.font_size_title = snap_f32(base.font_size_title + delta * base.font_size)
+    }
+    out.font_size = snap_f32(base.font_size * s)
+
+    var extra = base.font_size * delta
+    if extra < 0.0 { extra = 0.0 }
+    out.control_height_sm = even_f32(base.control_height_sm + extra)
+    out.control_height = even_f32(base.control_height + extra)
+    out.control_height_lg = even_f32(base.control_height_lg + extra)
+    out.row_height = even_f32(base.row_height + extra)
+    out.text_scale = s
+    return out
+}
+
+pub fn theme_t.with_base_color(self, base_color_t base):theme_t {
+    var t = self
+    var dark = t.is_dark()
+    t.base_color = base as int
+    if dark {
+        if base == base_color_t.NEUTRAL {
+            t.background = color_t.hex(0x171717)
+            t.foreground = color_t.hex(0xf5f5f5)
+            t.surface = color_t.hex(0x1e1e1e)
+            t.muted = color_t.hex(0x262626)
+            t.muted_foreground = color_t.hex(0xa3a3a3)
+            t.border = color_t.hex(0x2e2e2e)
+            t.border_strong = color_t.hex(0x474747)
+            t.secondary = color_t.hex(0x333333)
+            t.secondary_foreground = color_t.hex(0xf5f5f5)
+        } else if base == base_color_t.STONE {
+            t.background = color_t.hex(0x1c1917)
+            t.foreground = color_t.hex(0xf5f5f4)
+            t.surface = color_t.hex(0x221f1d)
+            t.muted = color_t.hex(0x292524)
+            t.muted_foreground = color_t.hex(0xa8a29e)
+            t.border = color_t.hex(0x312d2b)
+            t.border_strong = color_t.hex(0x4b4743)
+            t.secondary = color_t.hex(0x363230)
+            t.secondary_foreground = color_t.hex(0xf5f5f4)
+        } else if base == base_color_t.ZINC {
+            t.background = color_t.hex(0x18181b)
+            t.foreground = color_t.hex(0xf4f4f5)
+            t.surface = color_t.hex(0x1f1f23)
+            t.muted = color_t.hex(0x27272a)
+            t.muted_foreground = color_t.hex(0xa1a1aa)
+            t.border = color_t.hex(0x2e2e33)
+            t.border_strong = color_t.hex(0x46464e)
+            t.secondary = color_t.hex(0x333337)
+            t.secondary_foreground = color_t.hex(0xf4f4f5)
+        } else if base == base_color_t.GRAY {
+            t.background = color_t.hex(0x111827)
+            t.foreground = color_t.hex(0xf3f4f6)
+            t.surface = color_t.hex(0x18202f)
+            t.muted = color_t.hex(0x1f2937)
+            t.muted_foreground = color_t.hex(0x9ca3af)
+            t.border = color_t.hex(0x26303f)
+            t.border_strong = color_t.hex(0x3e4858)
+            t.secondary = color_t.hex(0x2b3544)
+            t.secondary_foreground = color_t.hex(0xf3f4f6)
+        } else {
+            t.background = color_t.hex(0x0f172a)
+            t.foreground = color_t.hex(0xf1f5f9)
+            t.surface = color_t.hex(0x162032)
+            t.muted = color_t.hex(0x1e293b)
+            t.muted_foreground = color_t.hex(0x94a3b8)
+            t.border = color_t.hex(0x243043)
+            t.border_strong = color_t.hex(0x3a485c)
+            t.secondary = color_t.hex(0x283548)
+            t.secondary_foreground = color_t.hex(0xf1f5f9)
+        }
+    } else {
+        if base == base_color_t.NEUTRAL {
+            t.foreground = color_t.hex(0x171717)
+            t.muted = color_t.hex(0xf5f5f5)
+            t.muted_foreground = color_t.hex(0x737373)
+            t.border = color_t.hex(0xe5e5e5)
+            t.border_strong = color_t.hex(0xc5c5c5)
+            t.secondary = color_t.hex(0xeaeaea)
+            t.secondary_foreground = color_t.hex(0x171717)
+            t.surface = color_t.hex(0xfafafa)
+        } else if base == base_color_t.STONE {
+            t.foreground = color_t.hex(0x1c1917)
+            t.muted = color_t.hex(0xf5f5f4)
+            t.muted_foreground = color_t.hex(0x78716c)
+            t.border = color_t.hex(0xe7e5e4)
+            t.border_strong = color_t.hex(0xc8c4c4)
+            t.secondary = color_t.hex(0xebeae9)
+            t.secondary_foreground = color_t.hex(0x1c1917)
+            t.surface = color_t.hex(0xfafaf9)
+        } else if base == base_color_t.ZINC {
+            t.foreground = color_t.hex(0x18181b)
+            t.muted = color_t.hex(0xf4f4f5)
+            t.muted_foreground = color_t.hex(0x71717a)
+            t.border = color_t.hex(0xe4e4e7)
+            t.border_strong = color_t.hex(0xc4c4cc)
+            t.secondary = color_t.hex(0xe9e9eb)
+            t.secondary_foreground = color_t.hex(0x18181b)
+            t.surface = color_t.hex(0xfafafa)
+        } else if base == base_color_t.GRAY {
+            t.foreground = color_t.hex(0x111827)
+            t.muted = color_t.hex(0xf3f4f6)
+            t.muted_foreground = color_t.hex(0x6b7280)
+            t.border = color_t.hex(0xe5e7eb)
+            t.border_strong = color_t.hex(0xc1c6ce)
+            t.secondary = color_t.hex(0xe9ebee)
+            t.secondary_foreground = color_t.hex(0x111827)
+            t.surface = color_t.hex(0xf9fafb)
+        } else {
+            t.foreground = color_t.hex(0x0f172a)
+            t.muted = color_t.hex(0xf1f5f9)
+            t.muted_foreground = color_t.hex(0x64748b)
+            t.border = color_t.hex(0xe2e8f0)
+            t.border_strong = color_t.hex(0xbbc6d5)
+            t.secondary = color_t.hex(0xe7ecf3)
+            t.secondary_foreground = color_t.hex(0x0f172a)
+            t.surface = color_t.hex(0xf8fafc)
+        }
+    }
+    return t
+}
+
+pub fn theme_t.with_accent(self, color_t accent):theme_t {
+    var t = self
+    var white = color_t.hex(0xffffff)
+    var black = color_t.hex(0x000000)
+    t.accent = accent
+    if t.is_dark() {
+        t.accent_hover = accent.mix(white, 0.16)
+        t.accent_active = accent.mix(black, 0.16)
+        t.ring = accent.alpha(0.4)
+        t.selection = accent.alpha(0.38)
+    } else {
+        t.accent_hover = accent.mix(black, 0.16)
+        t.accent_active = accent.mix(black, 0.32)
+        t.ring = accent.alpha(0.28)
+        t.selection = accent.alpha(0.22)
+    }
+    if luminance(accent) > 0.42 {
+        t.accent_foreground = black
+    } else {
+        t.accent_foreground = white
+    }
+    return t
+}
+
+pub fn theme_t.with_font_size(self, f32 size):theme_t {
+    var base = self.with_text_scale(1.0)
+    var want = size
+    if want < 1.0 { want = 1.0 }
+    var ratio = want / base.font_size
+    var grow = want / base.font_size
+    if base.font_size < 14.0 && want < 14.0 {
+        grow = 1.0
+    } else if want > 14.0 || base.font_size > 14.0 {
+        var hi = want
+        if (14.0 as f32) > hi { hi = 14.0 }
+        var blo = base.font_size
+        if (14.0 as f32) > blo { blo = 14.0 }
+        grow = hi / blo
+    }
+    var t = base
+    t.font_size = want
+    t.font_size_sm = round_f32(base.font_size_sm * ratio)
+    t.font_size_heading = round_f32(base.font_size_heading * ratio)
+    t.font_size_title = round_f32(base.font_size_title * ratio)
+    t.control_height_sm = even_f32(base.control_height_sm * grow)
+    t.control_height = even_f32(base.control_height * grow)
+    t.control_height_lg = even_f32(base.control_height_lg * grow)
+    t.row_height = even_f32(base.row_height * grow)
+    return t.with_text_scale(self.text_scale)
+}
+
+pub fn theme_t.with_radius(self, f32 radius):theme_t {
+    var r = radius
+    if r < 0.0 { r = 0.0 }
+    var t = self
+    t.radius_sm = round_f32(r * 2.0 / 3.0)
+    t.radius = r
+    t.radius_lg = round_f32(r * 5.0 / 3.0)
+    return t
+}
+
+pub fn theme_t.compact(self):theme_t {
+    var base = self.with_text_scale(1.0)
+    var t = base
+    t.spacing = round_f32(self.spacing * 0.75)
+    t.control_height_sm = even_f32(base.control_height_sm * 0.875)
+    t.control_height = even_f32(base.control_height * 0.875)
+    t.control_height_lg = even_f32(base.control_height_lg * 0.875)
+    t.row_height = even_f32(base.row_height * 0.875)
+    return t.with_text_scale(self.text_scale)
+}
+
+pub fn theme_t.with_motion(self, f32 seconds):theme_t {
+    var t = self
+    t.motion = seconds
+    return t
+}
+
+pub fn theme_t.with_motion_effects(self, motion_effects_t effects):theme_t {
+    var t = self
+    t.motion_effects = effects
+    return t
+}
+
+pub fn theme_t.with_disabled_opacity(self, f32 opacity):theme_t {
+    var t = self
+    t.disabled_opacity = opacity
+    return t
+}
+
+// Returns the accent-tinted badge/alert background (a faint tint of a tone color).
+pub fn theme_t.tint(self, color_t tone, f32 strength):color_t {
+    return self.background.mix(tone, strength)
+}

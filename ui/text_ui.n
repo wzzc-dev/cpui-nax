@@ -1,0 +1,227 @@
+mod ui
+
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// Text builders: Text, heading, title.
+// ---------------------------------------------------------------------------
+
+pub type text_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub fn text_t.new(ptr<ui_t> ui, int idx):text_t {
+    return text_t{ui_p: ui, idx: idx}
+}
+
+fn txt_ui(text_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+fn txt_node(text_t b):ptr<node_t> {
+    var u = txt_ui(b)
+    return &u.nodes[b.idx]
+}
+
+fn ui_make_text(ptr<ui_t> self, string text, core.font_weight_t weight, f32 size_sentinel):text_t {
+    var idx = ui_add_common_node(self, node_kind_t.TEXT)
+    self.nodes[idx].text = text
+    self.nodes[idx].weight_v = weight
+    self.nodes[idx].text_size_v = size_sentinel
+    self.nodes[idx].style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit())
+    return text_t.new(self, idx)
+}
+
+pub fn ui_t.text(*self, string text):text_t {
+    return ui_make_text(self, text, core.font_weight_t.NORMAL, -1.0)
+}
+
+pub fn ui_t.heading(*self, string text):text_t {
+    return ui_make_text(self, text, core.font_weight_t.SEMIBOLD, -3.0)
+}
+
+pub fn ui_t.title(*self, string text):text_t {
+    return ui_make_text(self, text, core.font_weight_t.SEMIBOLD, -4.0)
+}
+
+pub fn text_t.text_size(self, f32 size):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].text_size_v = size
+    return self
+}
+
+pub fn text_t.text_sm(self):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].text_size_v = -2.0
+    return self
+}
+
+pub fn text_t.line_height(self, f32 height):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].line_height_v = height
+    return self
+}
+
+pub fn text_t.letter_spacing(self, f32 spacing):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].letter_spacing_v = spacing
+    return self
+}
+
+pub fn text_t.text_color(self, core.color_t color):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.text_color(color)
+    return self
+}
+
+pub fn text_t.muted(self):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].muted_v = true
+    return self
+}
+
+pub fn text_t.font_weight(self, core.font_weight_t weight):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].weight_v = weight
+    return self
+}
+
+pub fn text_t.font_thin(self):text_t { return self.font_weight(core.font_weight_t.THIN) }
+pub fn text_t.font_extralight(self):text_t { return self.font_weight(core.font_weight_t.EXTRALIGHT) }
+pub fn text_t.font_light(self):text_t { return self.font_weight(core.font_weight_t.LIGHT) }
+pub fn text_t.font_normal(self):text_t { return self.font_weight(core.font_weight_t.NORMAL) }
+pub fn text_t.font_medium(self):text_t { return self.font_weight(core.font_weight_t.MEDIUM) }
+pub fn text_t.font_semibold(self):text_t { return self.font_weight(core.font_weight_t.SEMIBOLD) }
+pub fn text_t.font_bold(self):text_t { return self.font_weight(core.font_weight_t.BOLD) }
+pub fn text_t.font_extrabold(self):text_t { return self.font_weight(core.font_weight_t.EXTRABOLD) }
+pub fn text_t.font_black(self):text_t { return self.font_weight(core.font_weight_t.BLACK) }
+
+pub fn text_t.italic(self):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.italic()
+    return self
+}
+
+pub fn text_t.not_italic(self):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.not_italic()
+    return self
+}
+
+pub fn text_t.mono(self):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.mono()
+    return self
+}
+
+pub fn text_t.tabular_nums(self):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.tabular_nums(true)
+    return self
+}
+
+pub fn text_t.text_align(self, core.text_align_t align):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].align_v = align
+    return self
+}
+
+pub fn text_t.selectable(self):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].selectable_v = true
+    return self
+}
+
+pub fn text_t.truncate(self):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].truncate_v = true
+    return self
+}
+
+pub fn text_t.line_clamp(self, int lines):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].line_clamp_v = lines
+    return self
+}
+
+pub fn text_t.wrap(self, bool on):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].wrap_v = on
+    return self
+}
+
+// Wrapped lines for a text node using the given font (layout and paint share
+// this so heights and ellipses agree).
+pub fn ui_text_lines_for(core.font_t font, node_t n, f32 max_w):[string] {
+    if n.truncate_v {
+        [string] single = []
+        single.push(core.text_single_line(n.text))
+        return single
+    }
+    var eff_w = max_w
+    if !n.wrap_v {
+        eff_w = 0.0
+    }
+    var lines = core.text_wrap(font, n.text, eff_w)
+    var clamp = n.line_clamp_v
+    if clamp > 0 && lines.len() > clamp {
+        [string] kept = []
+        for int i = 0; i < clamp; i += 1 {
+            kept.push(lines[i])
+        }
+        var last = lines[clamp - 1]
+        if eff_w > 0.0 {
+            kept[clamp - 1] = core.text_ellipsis(font, last, eff_w)
+        } else {
+            kept[clamp - 1] = last + '...'
+        }
+        return kept
+    }
+    return lines
+}
+
+pub fn ui_text_lines(node_t n, core.theme_t theme, f32 max_w):[string] {
+    var font = ui_font_for_node(n, theme)
+    return ui_text_lines_for(font, n, max_w)
+}
+
+pub fn text_t.w(self, f32 width):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w(width)
+    return self
+}
+
+pub fn text_t.w_fill(self):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].style = u.nodes[self.idx].style.w_fill()
+    return self
+}
+
+pub fn text_t.disabled(self, bool on):text_t {
+    var u = txt_ui(self)
+    u.nodes[self.idx].disabled_v = on
+    return self
+}
+
+pub fn text_t.when(self, bool condition, fn(text_t):text_t f):text_t {
+    if condition {
+        return f(self)
+    }
+    return self
+}
+
+pub fn text_t.response(self):response_t {
+    var u = txt_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn text_t.clicked(self):bool {
+    var r = self.response()
+    return r.clicked()
+}
+
+pub fn text_t.hovered(self):bool {
+    var r = self.response()
+    return r.hovered()
+}

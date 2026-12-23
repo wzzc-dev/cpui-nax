@@ -1,0 +1,230 @@
+mod platform
+
+import fmt
+import cpui.core as core
+import cpui.ui as ui
+
+// ---------------------------------------------------------------------------
+// Platform backends (ports cpui/src/platform.rs surface).
+//
+// Linux is the primary backend in this repository: a functional headless
+// software-framebuffer runner (ui::run) and an in-process clipboard. Native
+// X11/Wayland windowing is not implemented in this pure-Nax headless port, so
+// Linux reports its headless backend honestly. macOS, Windows, Web and Android
+// expose the same API shapes as explicit, honest stubs: they report
+// unavailable and their run entry points return a clear error.
+// ---------------------------------------------------------------------------
+
+pub type backend_t = enum {
+    LINUX,
+    MACOS,
+    WINDOWS,
+    WEB,
+    ANDROID,
+}
+
+pub type monitor_t = struct {
+    core.rect_t bounds = core.rect_t{}
+    core.rect_t work_area = core.rect_t{}
+    f32 scale = 1.0
+    bool primary_v = false
+}
+
+pub type backend_info_t = struct {
+    backend_t backend_v = backend_t.LINUX
+    bool available_v = false
+    string name_v = ''
+    string kind_v = ''
+    string note_v = ''
+}
+
+string g_clipboard_text = ''
+[u8] g_clipboard_image_png = []
+
+pub fn preferred_backend():backend_t {
+    return backend_t.LINUX
+}
+
+pub fn backend_name(backend_t backend):string {
+    if backend == backend_t.LINUX { return 'linux' }
+    if backend == backend_t.MACOS { return 'macos' }
+    if backend == backend_t.WINDOWS { return 'windows' }
+    if backend == backend_t.WEB { return 'web' }
+    return 'android'
+}
+
+pub fn backend_available(backend_t backend):bool {
+    return backend == backend_t.LINUX
+}
+
+pub fn backend_info(backend_t backend):backend_info_t {
+    var info = backend_info_t{backend_v: backend, available_v: false, name_v: backend_name(backend)}
+    if backend == backend_t.LINUX {
+        info.available_v = true
+        info.kind_v = 'headless-software'
+        info.note_v = 'Linux headless software framebuffer backend; X11/Wayland native windowing is not implemented in this port.'
+    } else if backend == backend_t.MACOS {
+        info.kind_v = 'stub'
+        info.note_v = 'macOS window backend is an honest stub in cpui-nax.'
+    } else if backend == backend_t.WINDOWS {
+        info.kind_v = 'stub'
+        info.note_v = 'Windows window backend is an honest stub in cpui-nax.'
+    } else if backend == backend_t.WEB {
+        info.kind_v = 'stub'
+        info.note_v = 'Web canvas backend is an honest stub in cpui-nax.'
+    } else {
+        info.kind_v = 'stub'
+        info.note_v = 'Android window backend is an honest stub in cpui-nax.'
+    }
+    return info
+}
+
+pub fn linux_backend_info():backend_info_t {
+    return backend_info(backend_t.LINUX)
+}
+
+pub fn macos_backend_info():backend_info_t {
+    return backend_info(backend_t.MACOS)
+}
+
+pub fn windows_backend_info():backend_info_t {
+    return backend_info(backend_t.WINDOWS)
+}
+
+pub fn web_backend_info():backend_info_t {
+    return backend_info(backend_t.WEB)
+}
+
+pub fn android_backend_info():backend_info_t {
+    return backend_info(backend_t.ANDROID)
+}
+
+pub fn linux_native_windowing_available():bool {
+    return false
+}
+
+// --- Clipboard (Linux headless: in-process simulation; other platforms stub) ---
+
+pub fn linux_clipboard_text():string? {
+    if g_clipboard_text == '' { return null }
+    return g_clipboard_text
+}
+
+pub fn linux_set_clipboard_text(string text) {
+    g_clipboard_text = text
+}
+
+pub fn linux_clipboard_image_png():[u8]? {
+    if g_clipboard_image_png.len() == 0 { return null }
+    return g_clipboard_image_png
+}
+
+pub fn linux_set_clipboard_image_png([u8] png) {
+    g_clipboard_image_png = png
+}
+
+pub fn clipboard_text():string? {
+    if backend_available(preferred_backend()) {
+        var t = linux_clipboard_text()
+        if !(t is null) { return t as string }
+    }
+    return null
+}
+
+pub fn set_clipboard_text(string text) {
+    if backend_available(preferred_backend()) {
+        linux_set_clipboard_text(text)
+    }
+}
+
+pub fn clipboard_image_png():[u8]? {
+    if backend_available(preferred_backend()) {
+        var p = linux_clipboard_image_png()
+        if !(p is null) { return p as [u8] }
+    }
+    return null
+}
+
+pub fn set_clipboard_image_png([u8] png) {
+    if backend_available(preferred_backend()) {
+        linux_set_clipboard_image_png(png)
+    }
+}
+
+// --- Screens / appearance hints ---
+
+pub fn screens():[monitor_t] {
+    // Headless target has no system screens; honest empty result.
+    return []
+}
+
+pub fn screens_for(backend_t backend):[monitor_t] {
+    return []
+}
+
+pub fn window_monitor_for(core.rect_t bounds):monitor_t? {
+    var ms = screens()
+    for int i = 0; i < ms.len(); i += 1 {
+        var b = ms[i].bounds
+        if bounds.x >= b.x && bounds.y >= b.y && bounds.x + bounds.w <= b.x + b.w && bounds.y + bounds.h <= b.y + b.h {
+            return ms[i]
+        }
+    }
+    return null
+}
+
+pub fn system_dark_hint():bool? {
+    // No desktop portal / registry adapter in the headless port.
+    return null
+}
+
+pub fn text_scale():f32 {
+    return 1.0
+}
+
+pub fn preferred_languages():[string] {
+    return ['en-US']
+}
+
+// --- Run entry points ---
+
+pub fn run_linux(ui.options_t options, ui.app_t app):ui.error_t? {
+    return ui.run(options, app)
+}
+
+pub fn run_macos(ui.options_t options, ui.app_t app):ui.error_t? {
+    return ui.error_t.new('native macOS window backend is not implemented in cpui-nax')
+}
+
+pub fn run_windows(ui.options_t options, ui.app_t app):ui.error_t? {
+    return ui.error_t.new('native Windows window backend is not implemented in cpui-nax')
+}
+
+pub fn run_web(ui.options_t options, ui.app_t app):ui.error_t? {
+    return ui.error_t.new('web canvas backend is not implemented in cpui-nax')
+}
+
+pub fn run_android(ui.options_t options, ui.app_t app):ui.error_t? {
+    return ui.error_t.new('Android window backend is not implemented in cpui-nax')
+}
+
+pub fn run(ui.options_t options, ui.app_t app):ui.error_t? {
+    var backend = preferred_backend()
+    if backend == backend_t.LINUX {
+        return run_linux(options, app)
+    }
+    if backend == backend_t.MACOS { return run_macos(options, app) }
+    if backend == backend_t.WINDOWS { return run_windows(options, app) }
+    if backend == backend_t.WEB { return run_web(options, app) }
+    return run_android(options, app)
+}
+
+pub fn platform_summary():string {
+    var linux_i = linux_backend_info()
+    var mac_i = macos_backend_info()
+    var win_i = windows_backend_info()
+    var web_i = web_backend_info()
+    var and_i = android_backend_info()
+    return fmt.sprintf('platform primary=%s available=%d linux_native_windowing=%d | stubs: macos=%s windows=%s web=%s android=%s',
+        linux_i.name_v, 1, 0, mac_i.kind_v, win_i.kind_v, web_i.kind_v, and_i.kind_v)
+}

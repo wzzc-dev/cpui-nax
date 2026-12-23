@@ -1,0 +1,1848 @@
+mod ui
+
+import fmt
+import cpui.core as core
+import cpui.i18n as i18n
+
+// ---------------------------------------------------------------------------
+// cpui.ui — immediate-mode UI layer (Ui, nodes, Response, Widget interface).
+// ---------------------------------------------------------------------------
+
+pub type node_kind_t = enum {
+    ROOT,
+    BOX,
+    TEXT,
+    BUTTON,
+    TEXT_INPUT,
+    CHECKBOX,
+    SWITCH,
+    SLIDER,
+    PROGRESS,
+    SPINNER,
+    SEPARATOR,
+    SPACER,
+    CANVAS,
+    CUSTOM,
+    ICON,
+    IMAGE,
+    TOGGLE,
+    RADIO,
+    TAB,
+    SEGMENT,
+    ACCORDION_HEADER,
+    COLLAPSIBLE_HEADER,
+    STEP,
+    NUMBER_INPUT,
+    TIME_INPUT,
+    SIDEBAR_ITEM,
+    SELECT,
+    COMBOBOX,
+    CALENDAR_DAY,
+    TREE_ITEM,
+    MENU_BAR_ITEM,
+    MENU_ITEM,
+    RESIZE_HANDLE,
+    REORDER_ROW,
+    OPTION,
+    TOGGLE_GROUP_ITEM,
+    COLOR_PICKER,
+    COLOR_CHANNEL,
+    COLOR_PRESET,
+    FLOATING_TITLE,
+}
+
+pub type action_fn_t = fn():void
+pub type key_fn_t = fn(int):string
+pub type painter_cb_t = fn(ptr<painter_t>):void
+
+pub type response_t = struct {
+    int id_v = 0
+    core.rect_t rect_v = core.rect_t{}
+    bool focused_v = false
+    bool focus_ring_v = false
+    bool hovered_v = false
+    bool lost_focus_v = false
+    bool released_v = false
+    bool pressed_v = false
+    bool clicked_v = false
+    int clicks_v = 0
+    bool double_clicked_v = false
+    bool secondary_clicked_v = false
+    bool middle_clicked_v = false
+    bool changed_v = false
+    bool submitted_v = false
+    bool pasted_v = false
+    bool closed_v = false
+}
+
+pub fn response_t.id(self):int { return self.id_v }
+pub fn response_t.rect(self):core.rect_t { return self.rect_v }
+pub fn response_t.focused(self):bool { return self.focused_v }
+pub fn response_t.focus_ring(self):bool { return self.focus_ring_v }
+pub fn response_t.hovered(self):bool { return self.hovered_v }
+pub fn response_t.lost_focus(self):bool { return self.lost_focus_v }
+pub fn response_t.released(self):bool { return self.released_v }
+pub fn response_t.pressed(self):bool { return self.pressed_v }
+pub fn response_t.clicked(self):bool { return self.clicked_v }
+pub fn response_t.clicks(self):int { return self.clicks_v }
+pub fn response_t.double_clicked(self):bool { return self.double_clicked_v }
+pub fn response_t.secondary_clicked(self):bool { return self.secondary_clicked_v }
+pub fn response_t.middle_clicked(self):bool { return self.middle_clicked_v }
+pub fn response_t.changed(self):bool { return self.changed_v }
+pub fn response_t.submitted(self):bool { return self.submitted_v }
+pub fn response_t.pasted(self):bool { return self.pasted_v }
+pub fn response_t.closed(self):bool { return self.closed_v }
+
+pub fn response_t.mark_changed(*self) {
+    self.changed_v = true
+}
+
+// A UI node: created each frame while app.ui runs, laid out, then painted.
+pub type node_t = struct {
+    int id_v = 0
+    node_kind_t kind = node_kind_t.BOX
+    [int] children = []
+    int parent_idx = -1
+    core.rect_t rect = core.rect_t{}
+    core.rect_t content = core.rect_t{}
+    core.style_t style = core.style_t{}
+    bool disabled_v = false
+    bool interactive_v = false
+    bool focusable_v = false
+    bool finalized_v = false
+    response_t resp_v = response_t{}
+
+    // Text-ish payload
+    string text = ''
+    string label = ''
+    string placeholder = ''
+    string icon_name = ''
+    string input_value_v = ''
+    f32 text_size_v = -1.0
+    core.font_weight_t weight_v = core.font_weight_t.NORMAL
+    bool muted_v = false
+    core.text_align_t align_v = core.text_align_t.START
+    bool selectable_v = false
+    bool truncate_v = false
+    int line_clamp_v = 0
+    f32 line_height_v = -1.0
+    f32 letter_spacing_v = 0.0
+
+    // Button-specific
+    int button_variant_v = 0
+    bool small_v = false
+    bool large_v = false
+    bool loading_v = false
+    bool icon_only_v = false
+
+    // Bound state
+    ptr<bool>? bool_bound = null
+    ptr<string>? string_bound = null
+    ptr<f32>? float_bound = null
+    ptr<f32>? float_bound_high = null
+    bool checked_v = false
+    bool multiline_v = false
+    int rows_v = 1
+    bool range_mode_v = false
+    f32 slider_value_v = 0.0
+    f32 slider_high_v = 0.0
+    f32 slider_min_v = 0.0
+    f32 slider_max_v = 1.0
+    f32 slider_step_v = 0.0
+    f32 progress_value_v = 0.0
+    f32 progress_max_v = 1.0
+    string progress_label_v = ''
+    f32 spinner_size_v = 16.0
+    bool separator_vertical_v = false
+
+    // Canvas / custom drawing
+    f32 canvas_w_v = 0.0
+    f32 canvas_h_v = 0.0
+    bool opaque_v = false
+
+    // Phase 2 component extensions
+    string value_v = ''
+    bool selected_v = false
+    bool closable_v = false
+    int tone_v = 0
+    bool current_v = false
+    bool outline_v = false
+    bool multi_v = false
+    int item_idx_v = 0
+    string title_text_v = ''
+    string description_v = ''
+    string badge_text_v = ''
+    bool pressed_toggle_v = false
+    ptr<int>? int_bound = null
+    f32 num_min_v = 0.0
+    f32 num_max_v = 100.0
+    f32 step_v = 1.0
+    int steppers_v = 1
+    int decimals_v = 0
+    bool float_mode_v = false
+    bool underline_v = false
+    bool line_through_v = false
+    bool link_v = false
+    bool line_v = false
+    f32 icon_size_v = -1.0
+
+    // Phase 3 data / overlay / interaction extensions
+    f32 scroll_offset_v = 0.0
+    f32 scroll_content_v = 0.0
+    f32 scroll_view_v = 0.0
+    f32 scroll_row_h_v = 28.0
+    core.scrollbar_show_t scrollbar_v = core.scrollbar_show_t.AUTO
+    bool scroll_gutter_v = false
+    int column_idx_v = -1
+    string key_v = ''
+    int depth_v = 0
+    bool has_children_v = false
+    bool open_v = false
+    string shortcut_v = ''
+    bool danger_v = false
+    bool active_item_v = false
+    bool hidden_v = false
+    ptr<core.point_t>? point_bound = null
+    ptr<core.size_t>? size_bound = null
+    f32 drag_dx_v = 0.0
+    f32 drag_dy_v = 0.0
+    ptr<[string]>? multi_bound = null
+
+    // Phase 3 data widgets / overlays
+    core.rect_t hit_clip_v = core.rect_t{}
+    bool hit_clipped_v = false
+    ptr<core.date_t>? date_bound = null
+    ptr<core.date_range_t>? range_bound = null
+    ptr<core.color_t>? color_bound = null
+    ptr<[string]>? selection_bound = null
+    ptr<[string]>? expanded_bound = null
+    [core.date_t] disabled_dates_v = []
+    [int] disabled_weekdays_v = []
+    core.date_t min_date_v = core.date_t{}
+    core.date_t max_date_v = core.date_t{}
+    core.date_t date_v = core.date_t{}
+    bool cal_range_v = false
+    bool cal_in_range_v = false
+    bool cal_start_v = false
+    bool cal_end_v = false
+    bool cal_today_v = false
+    bool cal_outside_v = false
+    bool cal_disabled_v = false
+    int cal_year_v = 0
+    int cal_month_v = 0
+    int cal_owner_v = -1
+    int color_channel_v = 0
+    core.color_t color_v = core.color_t{}
+    int color_owner_v = -1
+    int combo_mode_v = 0
+    int combo_highlight_v = -1
+    int overlay_owner_v = -1
+    int panel_idx_v = -1
+    bool tree_open_v = false
+    int tree_owner_v = -1
+    f32 resize_min_v = 0.0
+    f32 resize_max_v = 100000.0
+    f32 resize_min_h_v = 60.0
+    bool resize_second_v = false
+    bool resize_vertical_v = false
+    [string] disabled_values_v = []
+    [core.color_t] preset_colors_v = []
+    bool alpha_v = false
+    action_fn_t? action_cb = null
+
+    // Phase 4 media / custom drawing extensions
+    painter_cb_t? canvas_paint_cb = null
+    [core.key_t] keys_v = []
+    core.image_t image_v = core.image_t{}
+    bool has_image_v = false
+    f32 image_opacity_v = 1.0
+    bool image_bilinear_v = false
+    int image_fit_v = 0
+    int custom_tag_v = 0
+    bool custom_opaque_v = false
+    int revision_v = -1
+    bool track_pointer_v = false
+    bool canvas_ime_v = false
+    string aria_role_v = ''
+    string aria_label_v = ''
+    string aria_description_v = ''
+    string aria_value_v = ''
+    f32 aria_value_num_v = 0.0
+    f32 aria_min_v = 0.0
+    f32 aria_max_v = 0.0
+    bool has_aria_range_v = false
+    bool wrap_v = true
+
+    // Floating layer (ui.overlay / ui.overlay_for) placement state.
+    bool overlay_float_v = false
+    bool overlay_member_v = false
+    int float_place_kind_v = 0
+    f32 float_x_v = 0.0
+    f32 float_y_v = 0.0
+    core.rect_t float_anchor_v = core.rect_t{}
+    int float_side_v = 2
+    int float_align_v = 0
+    int float_anchor_id_v = -1
+    f32 float_anchor_dx_v = 0.0
+    f32 float_anchor_dy_v = 0.0
+    f32 float_anchor_dw_v = 0.0
+    f32 float_anchor_dh_v = 0.0
+}
+
+pub type context_state_t = struct {
+    [core.rect_t] prev_rects = []
+    [core.rect_t] prev_contents = []
+    int focused_id = -1
+    int pressed_id = -1
+    int range_thumb_v = 0
+    int hover_id = -1
+    int last_click_id = -1
+    f64 last_click_time = 0.0
+    int frame_index = 0
+    f32 time_seconds = 0.0
+    bool focus_visible = false
+    int prev_focused_id = -1
+    [open_req_t] pending_open = []
+    [string] prev_keys = []
+    [string] canvas_sigs = []
+    bool repaint_requested = false
+    bool wake_requested = false
+    bool wake_pending_v = false
+    f64 wake_at = -1.0
+    core.rect_t ime_caret_v = core.rect_t{}
+    bool ime_caret_set_v = false
+    string clipboard_text = ''
+    string clipboard_image = ''
+    [u8] clipboard_image_png = []
+    int clipboard_image_w = 0
+    int clipboard_image_h = 0
+    core.cursor_icon_t cursor = core.cursor_icon_t.ARROW
+    string title = ''
+    bool quit_requested = false
+    bool fullscreen_set = false
+    bool fullscreen_val = false
+    bool always_on_top_set = false
+    bool always_on_top_val = false
+    bool decorations_set = false
+    bool decorations_val = true
+    bool click_through_set = false
+    bool click_through_val = false
+    bool minimize_requested = false
+    bool maximize_set = false
+    bool maximize_val = false
+    bool focus_window_requested = false
+    bool drag_window = false
+    bool has_window_pos_request = false
+    f32 window_pos_x = 0.0
+    f32 window_pos_y = 0.0
+    bool has_window_size_request = false
+    f32 window_resize_w = 0.0
+    f32 window_resize_h = 0.0
+    bool close_window_requested = false
+    bool request_close_requested = false
+    bool hide_window_requested = false
+    bool request_repaint = false
+    int focus_on_open = -1
+    string locale = 'en-US'
+    core.text_scale_t text_scale = core.text_scale_t{}
+    core.theme_t theme_val = core.theme_t.light()
+    core.appearance_t appearance = core.appearance_t.SYSTEM
+    f32 zoom_val = 1.0
+
+    // Scroll offsets keyed by container node id (virtual lists, tables, scroll areas).
+    [int] scroll_ids = []
+    [f32] scroll_offsets = []
+    [f32] scroll_limits = []
+    [f32] scroll_row_hs = []
+    [f32] scroll_contents = []
+    [f32] scroll_views = []
+
+    // Open state flags keyed by widget node id (selects, comboboxes, date pickers, popups, menus).
+    [int] overlay_ids = []
+    [int] overlay_flags = []
+    [int] overlay_panel_ids = []
+    // Deferred popup interactions report changed/closed on the following frame.
+    [int] overlay_changed_pend = []
+    [int] overlay_closed_pend = []
+
+    // Combobox query / highlight state keyed by trigger node id.
+    [int] combo_ids = []
+    [string] combo_queries = []
+    [int] combo_highlights = []
+
+    // Calendar visible month state keyed by calendar container node id.
+    [int] cal_ids = []
+    [int] cal_years = []
+    [int] cal_months = []
+
+    // Table fallback selection/sort state keyed by table node id.
+    [int] table_ids = []
+    [int] table_selected_rows = []
+    [int] table_sort_cols = []
+    [int] table_sort_dirs = []
+
+    // Tree default-open state keyed by owner container node id + item key.
+    [int] tree_owner_ids = []
+    [string] tree_open_keys = []
+    [bool] tree_open_values = []
+
+    // Dialog state keyed by string: 0 closed, 1 open, 2 dismissed this frame.
+    [string] dialog_keys = []
+    [int] dialog_states = []
+    [int] dialog_panel_ids = []
+
+    // Toasts closed by key/text, plus first-seen timestamps for duration timing.
+    [string] closed_toasts = []
+    [bool] closed_toast_state = []
+    [string] toast_seen_keys = []
+    [f32] toast_seen_times = []
+    int toast_pos = 5
+    core.edges_t toast_insets = core.edges_t{}
+    int toast_frame_count = 0
+
+    // Drag source / drop target state (string payload adaptation).
+    int drag_source_id = -1
+    string drag_payload = ''
+    bool drag_active = false
+    bool drag_dropped = false
+    bool drag_outside = false
+    f32 drag_origin_x = 0.0
+    f32 drag_origin_y = 0.0
+    f32 drag_rel_x = 0.0
+    f32 drag_rel_y = 0.0
+
+    // Divider drag state.
+    int resize_active_id = -1
+    f32 resize_last_x = 0.0
+    f32 resize_last_y = 0.0
+
+    // Simple two-click reorder state.
+    int reorder_pick = -1
+    int reorder_list_id = -1
+    int reorder_to = -1
+    bool reorder_moved = false
+}
+
+pub type ui_t = struct {
+    ptr<core.input_t>? inp = null
+    ptr<context_state_t>? state_p = null
+    ptr<context_t>? ctx_p = null
+    window_t window_v = window_t{}
+    core.theme_t theme_val = core.theme_t.light()
+    [node_t] nodes = []
+    int parent = 0
+    f32 width_logical = 800.0
+    f32 height_logical = 600.0
+    f32 scale_v = 1.0
+    f64 elapsed_v = 0.0
+    ptr<core.locale_t>? locale_p = null
+    bool quit_requested_v = false
+    int focus_on_open_v = -1
+    [pending_overlay_t] pending_overlays = []
+    [int] overlay_node_ids = []
+}
+
+pub fn ui_t.theme(self):core.theme_t {
+    return self.theme_val
+}
+
+pub fn ui_t.set_theme(*self, core.theme_t t) {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_theme(t)
+        self.theme_val = c.theme_v
+        if !(self.state_p is null) {
+            var st = self.state_p as ptr<context_state_t>
+            st.theme_val = c.theme_v
+            st.repaint_requested = true
+        }
+    } else {
+        self.theme_val = t
+        if !(self.state_p is null) {
+            var st = self.state_p as ptr<context_state_t>
+            st.theme_val = t
+            st.repaint_requested = true
+        }
+    }
+}
+
+pub fn ui_t.with_theme(*self, core.theme_t t):core.theme_t {
+    var prev = self.theme_val
+    self.theme_val = t
+    return prev
+}
+
+pub fn ui_t.elapsed(self):f64 {
+    return self.elapsed_v
+}
+
+pub fn ui_t.available_width(self):f32 {
+    if self.parent >= 0 && self.parent < self.nodes.len() {
+        var p = self.nodes[self.parent]
+        return p.content.w
+    }
+    return self.width_logical
+}
+
+pub fn ui_t.available_height(self):f32 {
+    if self.parent >= 0 && self.parent < self.nodes.len() {
+        var p = self.nodes[self.parent]
+        return p.content.h
+    }
+    return self.height_logical
+}
+
+pub fn ui_t.inp_ptr(self):ptr<core.input_t> {
+    return self.inp as ptr<core.input_t>
+}
+
+pub fn ui_t.state_ptr(self):ptr<context_state_t> {
+    return self.state_p as ptr<context_state_t>
+}
+
+pub fn ui_t.set_title(*self, string title) {
+    var st = self.state_p as ptr<context_state_t>
+    st.title = title
+}
+
+// --- Shared interface settings and window identity -------------------------
+
+pub fn ui_t.set_themes(*self, core.theme_t light, core.theme_t dark) {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_themes(light, dark)
+        self.theme_val = c.theme_v
+        var st = self.state_p as ptr<context_state_t>
+        st.theme_val = c.theme_v
+        st.repaint_requested = true
+    } else {
+        self.theme_val = light
+        var st = self.state_p as ptr<context_state_t>
+        st.theme_val = light
+        st.repaint_requested = true
+    }
+}
+
+pub fn ui_t.set_appearance(*self, core.appearance_t appearance) {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_appearance(appearance)
+        self.theme_val = c.theme_v
+        var st = self.state_p as ptr<context_state_t>
+        st.theme_val = c.theme_v
+        st.appearance = appearance
+        st.repaint_requested = true
+    } else {
+        var st = self.state_p as ptr<context_state_t>
+        st.appearance = appearance
+        st.repaint_requested = true
+    }
+}
+
+pub fn ui_t.locale(self):core.locale_t {
+    if self.locale_p is null { return core.locale_t.en() }
+    var lp = self.locale_p as ptr<core.locale_t>
+    return *lp
+}
+
+pub fn ui_t.set_locale(*self, core.locale_t locale) {
+    if !(self.locale_p is null) {
+        var lp = self.locale_p as ptr<core.locale_t>
+        *lp = locale
+    }
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_locale(locale)
+    }
+    if !(self.state_p is null) {
+        var st = self.state_p as ptr<context_state_t>
+        st.locale = locale.code()
+        st.repaint_requested = true
+    }
+}
+
+pub fn ui_t.set_language(*self, string tag):bool {
+    if !i18n.set_language(tag) { return false }
+    var lc = i18n.current_locale()
+    if !(lc is null) {
+        self.set_locale(lc as core.locale_t)
+    }
+    if !(self.state_p is null) {
+        var st = self.state_p as ptr<context_state_t>
+        st.repaint_requested = true
+    }
+    return true
+}
+
+pub fn ui_t.appearance(self):core.appearance_t {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        return c.appearance()
+    }
+    if !(self.state_p is null) {
+        var st = self.state_p as ptr<context_state_t>
+        return st.appearance
+    }
+    return core.appearance_t.SYSTEM
+}
+
+pub fn ui_t.system_dark(self):bool {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        return c.system_dark()
+    }
+    return false
+}
+
+pub fn ui_t.set_system_dark(*self, bool dark) {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_system_dark(dark)
+        self.theme_val = c.theme_v
+        var st = self.state_p as ptr<context_state_t>
+        st.theme_val = c.theme_v
+        st.repaint_requested = true
+    }
+}
+
+pub fn ui_t.text_scale(self):core.text_scale_t {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        return c.text_scale()
+    }
+    if !(self.state_p is null) {
+        var st = self.state_p as ptr<context_state_t>
+        return st.text_scale
+    }
+    return core.text_scale_t.system()
+}
+
+pub fn ui_t.set_text_scale(*self, core.text_scale_t scale) {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_text_scale(scale)
+        self.theme_val = c.theme_v
+        var st = self.state_p as ptr<context_state_t>
+        st.theme_val = c.theme_v
+        st.text_scale = scale
+        st.repaint_requested = true
+    } else if !(self.state_p is null) {
+        var st = self.state_p as ptr<context_state_t>
+        st.text_scale = scale
+        st.repaint_requested = true
+    }
+}
+
+pub fn ui_t.set_system_text_scale(*self, f32 scale) {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_system_text_scale(scale)
+        self.theme_val = c.theme_v
+        var st = self.state_p as ptr<context_state_t>
+        st.theme_val = c.theme_v
+        st.repaint_requested = true
+    }
+}
+
+pub fn ui_t.zoom(self):f32 {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        return c.zoom()
+    }
+    if !(self.state_p is null) {
+        var st = self.state_p as ptr<context_state_t>
+        return st.zoom_val
+    }
+    return 1.0
+}
+
+pub fn ui_t.set_zoom(*self, f32 zoom) {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        c.set_zoom(zoom)
+        var st = self.state_p as ptr<context_state_t>
+        st.zoom_val = c.zoom()
+        st.repaint_requested = true
+    } else if !(self.state_p is null) {
+        var st = self.state_p as ptr<context_state_t>
+        if zoom > 0.0 { st.zoom_val = zoom }
+        st.repaint_requested = true
+    }
+}
+
+pub fn ui_t.window(self):window_t {
+    return self.window_v
+}
+
+pub fn ui_t.is_window_open(self, window_t window):bool {
+    if !(self.ctx_p is null) {
+        var c = self.ctx_p as ptr<context_t>
+        return c.is_window_open(window)
+    }
+    return window.is_main()
+}
+
+pub fn ui_t.open_window(*self, window_t window, options_t options) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.pending_open.push(open_req_t{window: window, options: options})
+}
+
+pub fn ui_t.close_window(*self) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.close_window_requested = true
+}
+
+pub fn ui_t.request_close(*self) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.request_close_requested = true
+}
+
+pub fn ui_t.hide_window(*self) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.hide_window_requested = true
+}
+
+pub fn ui_t.set_window_position(*self, f32 x, f32 y) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.has_window_pos_request = true
+    st.window_pos_x = x
+    st.window_pos_y = y
+}
+
+pub fn ui_t.set_window_size(*self, f32 width, f32 height) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.has_window_size_request = true
+    st.window_resize_w = width
+    st.window_resize_h = height
+}
+
+pub fn ui_t.minimize_window(*self) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.minimize_requested = true
+}
+
+pub fn ui_t.set_window_maximized(*self, bool on) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    st.maximize_set = true
+    st.maximize_val = on
+}
+
+pub fn ui_t.set_fullscreen(*self, bool on) {
+    var st = self.state_p as ptr<context_state_t>
+    st.fullscreen_set = true
+    st.fullscreen_val = on
+}
+
+pub fn ui_t.set_always_on_top(*self, bool on) {
+    var st = self.state_p as ptr<context_state_t>
+    st.always_on_top_set = true
+    st.always_on_top_val = on
+}
+
+pub fn ui_t.set_cursor(*self, core.cursor_icon_t cursor) {
+    var st = self.state_p as ptr<context_state_t>
+    st.cursor = cursor
+}
+
+pub fn ui_t.copy(*self, string text) {
+    var st = self.state_p as ptr<context_state_t>
+    st.clipboard_text = text
+}
+
+pub fn ui_t.copy_text(*self, string text) {
+    self.copy(text)
+}
+
+pub fn ui_t.clipboard_text(self):string {
+    if self.state_p is null { return '' }
+    var st = self.state_p as ptr<context_state_t>
+    return st.clipboard_text
+}
+
+pub fn ui_t.clipboard_image(self):core.clipboard_image_t {
+    if self.state_p is null { return core.clipboard_image_t{} }
+    var st = self.state_p as ptr<context_state_t>
+    if st.clipboard_image_png.len() == 0 { return core.clipboard_image_t{} }
+    return core.clipboard_image_t.from_png(st.clipboard_image_png)
+}
+
+pub fn ui_t.copy_image(*self, core.clipboard_image_t image) {
+    var st = self.state_p as ptr<context_state_t>
+    if !image.valid_v { return }
+    st.clipboard_image_png = image.png_v
+    st.clipboard_image_w = image.width_v
+    st.clipboard_image_h = image.height_v
+}
+
+pub fn ui_t.copy_bitmap(*self, core.image_t image) {
+    self.copy_image(core.clipboard_image_t.from_bitmap(image))
+}
+
+pub fn ui_t.scale_factor(self):f32 {
+    return self.scale_v
+}
+
+pub fn ui_t.pointer(self):core.point_t? {
+    if self.inp is null { return null }
+    var inp = self.inp_ptr()
+    if !inp.has_pointer { return null }
+    return inp.pointer
+}
+
+pub fn ui_t.input(self):ptr<core.input_t> {
+    return self.inp_ptr()
+}
+
+pub fn ui_t.waker(self):waker_t {
+    if self.state_p is null { return waker_t.headless() }
+    var st = self.state_p as ptr<context_state_t>
+    var w = waker_t.headless()
+    w.wake_flag = &st.wake_pending_v
+    return w
+}
+
+fn ui_node_claims_key(node_t n, core.key_t key):bool {
+    if node_kind_t.CANVAS == n.kind || node_kind_t.CUSTOM == n.kind {
+        for int i = 0; i < n.keys_v.len(); i += 1 {
+            if n.keys_v[i] == key { return true }
+        }
+        if n.canvas_ime_v {
+            if key == core.key_t.BACKSPACE || key == core.key_t.DELETE || key == core.key_t.ENTER { return true }
+            if key == core.key_t.ESCAPE || key == core.key_t.ARROW_LEFT || key == core.key_t.ARROW_RIGHT { return true }
+            if key == core.key_t.ARROW_UP || key == core.key_t.ARROW_DOWN || key == core.key_t.HOME || key == core.key_t.END { return true }
+        }
+    }
+    return false
+}
+
+fn ui_focused_node(ptr<ui_t> self):node_t? {
+    if self.state_p is null { return null }
+    var st = self.state_p as ptr<context_state_t>
+    if st.focused_id < 0 || st.focused_id >= self.nodes.len() { return null }
+    return self.nodes[st.focused_id]
+}
+
+pub fn ui_t.key_pressed(self, core.key_t key):bool {
+    if self.inp is null { return false }
+    var inp = self.inp_ptr()
+    if !inp.key_pressed(key) { return false }
+    var fnode = ui_focused_node(&self)
+    if fnode is null { return true }
+    var nd = fnode as node_t
+    if ui_node_claims_key(nd, key) { return false }
+    return true
+}
+
+pub fn ui_t.key_pressed_on(self, response_t response, core.key_t key):bool {
+    if !response.focused_v { return false }
+    if self.inp is null { return false }
+    var inp = self.inp_ptr()
+    if !inp.key_pressed(key) { return false }
+    var fnode = ui_focused_node(&self)
+    if fnode is null { return false }
+    var nd = fnode as node_t
+    if nd.id_v != response.id_v { return false }
+    return ui_node_claims_key(nd, key)
+}
+
+pub fn ui_t.ime_on(self, response_t response):ime_t? {
+    if self.inp is null { return null }
+    var inp = self.inp_ptr()
+    var out = ime_t{}
+    if !response.focused_v { return null }
+    var fnode = ui_focused_node(&self)
+    if fnode is null { return null }
+    var nd = fnode as node_t
+    if nd.id_v != response.id_v || !nd.canvas_ime_v { return null }
+    out.text_v = inp.text
+    out.preedit_v = inp.preedit
+    out.cursor_v = inp.preedit_cursor
+    out.area_v = response.rect_v
+    out.enabled_v = true
+    return out
+}
+
+pub fn ui_t.set_ime_caret(*self, response_t response, core.rect_t rect) {
+    if self.state_p is null { return }
+    var st = self.state_p as ptr<context_state_t>
+    if !response.focused_v { return }
+    st.ime_caret_v = rect
+    st.ime_caret_set_v = true
+}
+
+pub fn ui_t.quit(*self) {
+    self.quit_requested_v = true
+    var st = self.state_p as ptr<context_state_t>
+    st.quit_requested = true
+}
+
+pub fn ui_t.request_repaint(*self) {
+    var st = self.state_p as ptr<context_state_t>
+    st.repaint_requested = true
+}
+
+pub fn ui_t.request_repaint_in(*self, f64 seconds) {
+    var st = self.state_p as ptr<context_state_t>
+    st.wake_requested = true
+    st.wake_at = seconds
+}
+
+pub fn ui_t.focus_on_open(*self, int id) {
+    self.focus_on_open_v = id
+    var st = self.state_p as ptr<context_state_t>
+    st.focus_on_open = id
+}
+
+pub fn ui_t.clear_focus(*self) {
+    var st = self.state_p as ptr<context_state_t>
+    st.focused_id = -1
+}
+
+// --- node construction helpers ---------------------------------------------
+
+pub fn ui_add_child_at(ptr<ui_t> self, int parent_idx, node_t nd):int {
+    var n = nd
+    var idx = self.nodes.len()
+    n.id_v = idx
+    n.parent_idx = parent_idx
+    if parent_idx >= 0 && parent_idx < self.nodes.len() {
+        if self.nodes[parent_idx].overlay_member_v {
+            n.overlay_member_v = true
+        }
+    }
+    self.nodes.push(n)
+    if parent_idx >= 0 && parent_idx < self.nodes.len() {
+        self.nodes[parent_idx].children.push(idx)
+    }
+    return idx
+}
+
+fn ui_add_node(ptr<ui_t> self, node_t nd):int {
+    return ui_add_child_at(self, self.parent, nd)
+}
+
+pub fn ui_move_child_front(ptr<ui_t> self, int parent_idx, int child_idx) {
+    if parent_idx < 0 || parent_idx >= self.nodes.len() { return }
+    var ch = self.nodes[parent_idx].children
+    [int] out = []
+    out.push(child_idx)
+    for int i = 0; i < ch.len(); i += 1 {
+        if ch[i] != child_idx { out.push(ch[i]) }
+    }
+    self.nodes[parent_idx].children = out
+}
+
+pub fn ui_move_child_last(ptr<ui_t> self, int parent_idx, int child_idx) {
+    if parent_idx < 0 || parent_idx >= self.nodes.len() { return }
+    var ch = self.nodes[parent_idx].children
+    [int] out = []
+    for int i = 0; i < ch.len(); i += 1 {
+        if ch[i] != child_idx { out.push(ch[i]) }
+    }
+    out.push(child_idx)
+    self.nodes[parent_idx].children = out
+}
+
+// Move explicitly declared overlays to the end of the root child list so they
+// paint above regular content and are hit-tested last.
+pub fn ui_reorder_overlays(ptr<ui_t> self) {
+    for int i = 0; i < self.overlay_node_ids.len(); i += 1 {
+        ui_move_child_last(self, 0, self.overlay_node_ids[i])
+    }
+    self.overlay_node_ids = []
+}
+
+fn ui_node(ptr<ui_t> self, int idx):ptr<node_t> {
+    return &self.nodes[idx]
+}
+
+fn node_kind(ptr<ui_t> self, int idx):node_kind_t {
+    return self.nodes[idx].kind
+}
+
+// --- interaction processing -------------------------------------------------
+
+// Parse a decimal number from a string (digits, optional sign and decimal point).
+pub fn num_parse(string s):f32 {
+    var neg = false
+    var seen_dot = false
+    var frac_scale = 1.0 as f32
+    var value = 0.0 as f32
+    var i = 0
+    for i < s.len() {
+        var c = s[i] as int
+        if c >= 48 && c <= 57 {
+            var digit = (c - 48) as f32
+            if seen_dot {
+                frac_scale = frac_scale * 0.1
+                value = value + digit * frac_scale
+            } else {
+                value = value * 10.0 + digit
+            }
+        } else if c == 45 && i == 0 {
+            neg = true
+        } else if c == 46 && !seen_dot {
+            seen_dot = true
+        }
+        i += 1
+    }
+    if neg { value = -value }
+    return value
+}
+
+fn num_read_value(node_t n):f32 {
+    if n.float_mode_v {
+        if !(n.float_bound is null) {
+            var fp = n.float_bound as ptr<f32>
+            return *fp
+        }
+    } else {
+        if !(n.int_bound is null) {
+            var ip = n.int_bound as ptr<int>
+            return (*ip) as f32
+        }
+    }
+    return 0.0 as f32
+}
+
+fn num_clamp_node(node_t n, f32 v):f32 {
+    var lo = n.num_min_v
+    var hi = n.num_max_v
+    if lo > hi {
+        var tmp = lo
+        lo = hi
+        hi = tmp
+    }
+    var out = v
+    if out < lo { out = lo }
+    if out > hi { out = hi }
+    return out
+}
+
+fn num_format_node(node_t n):string {
+    var v = num_read_value(n)
+    if n.float_mode_v {
+        if n.decimals_v >= 2 { return fmt.sprintf('%.2f', v) }
+        if n.decimals_v == 1 { return fmt.sprintf('%.1f', v) }
+        var iv = (v + 0.5) as int
+        return fmt.sprintf('%d', iv)
+    }
+    var iv = (v + 0.5) as int
+    return fmt.sprintf('%d', iv)
+}
+
+fn num_write_value(ptr<ui_t> self, int idx, f32 v):bool {
+    var n = self.nodes[idx]
+    var clamped = num_clamp_node(n, v)
+    var old = num_read_value(n)
+    if n.float_mode_v {
+        if !(n.float_bound is null) {
+            var fp = n.float_bound as ptr<f32>
+            *fp = clamped
+        }
+    } else {
+        if !(n.int_bound is null) {
+            var ip = n.int_bound as ptr<int>
+            *ip = (clamped + 0.5) as int
+        }
+    }
+    n.input_value_v = num_format_node(n)
+    self.nodes[idx] = n
+    var diff = clamped - old
+    if diff < 0.00001 && diff > -0.00001 { return false }
+    return true
+}
+
+fn num_apply_delta(ptr<ui_t> self, int idx, f32 delta):bool {
+    var n = self.nodes[idx]
+    var cur = num_read_value(n)
+    return num_write_value(self, idx, cur + delta)
+}
+
+fn num_apply_typed(ptr<ui_t> self, int idx, string typed):bool {
+    var n = self.nodes[idx]
+    if typed == '' { return false }
+    var cand = n.input_value_v + typed
+    var parsed = num_parse(cand)
+    return num_write_value(self, idx, parsed)
+}
+
+fn num_apply_backspace(ptr<ui_t> self, int idx):bool {
+    var n = self.nodes[idx]
+    var cur = n.input_value_v
+    var len = cur.len()
+    if len <= 1 {
+        return num_write_value(self, idx, 0.0 as f32)
+    }
+    var cut = len - 1
+    var trimmed = core.s_sub(cur, 0, cut)
+    var parsed = num_parse(trimmed)
+    return num_write_value(self, idx, parsed)
+}
+
+fn choice_bind(ptr<ui_t> self, int idx, string val):bool {
+    var n = self.nodes[idx]
+    if n.string_bound is null { return false }
+    var sp = n.string_bound as ptr<string>
+    var old = *sp
+    if old == val { return false }
+    *sp = val
+    return true
+}
+
+// Move the selection within sibling TAB/SEGMENT/RADIO nodes sharing a bound pointer.
+fn choice_step_sibling(ptr<ui_t> self, int idx, int dir, node_kind_t kind):bool {
+    var n = self.nodes[idx]
+    var p = n.parent_idx
+    if p < 0 || p >= self.nodes.len() { return false }
+    var sibs = self.nodes[p].children
+    [int] active = []
+    for int i = 0; i < sibs.len(); i += 1 {
+        var s = self.nodes[sibs[i]]
+        if s.kind == kind && !s.disabled_v { active.push(sibs[i]) }
+    }
+    if active.len() == 0 { return false }
+    var cur_val = ''
+    if !(n.string_bound is null) {
+        var sp = n.string_bound as ptr<string>
+        cur_val = *sp
+    }
+    var pos = -1
+    for int i = 0; i < active.len(); i += 1 {
+        if self.nodes[active[i]].value_v == cur_val {
+            pos = i
+        } else if self.nodes[active[i]].id_v == idx {
+            pos = i
+        }
+    }
+    var next = pos + dir
+    if next < 0 { next = active.len() - 1 }
+    if next >= active.len() { next = 0 }
+    var val = self.nodes[active[next]].value_v
+    return choice_bind(self, idx, val)
+}
+
+fn bit_for(int idx):int {
+    var b = 1
+    var i = 0
+    for i < idx {
+        b = b * 2
+        i += 1
+    }
+    return b
+}
+
+fn accordion_toggle(ptr<ui_t> self, int idx):bool {
+    var n = self.nodes[idx]
+    if n.int_bound is null { return false }
+    var ip = n.int_bound as ptr<int>
+    if n.multi_v {
+        var bit = bit_for(n.item_idx_v)
+        var cur = *ip
+        if (cur & bit) != 0 { *ip = cur - bit } else { *ip = cur + bit }
+    } else {
+        if *ip == n.item_idx_v { *ip = -1 } else { *ip = n.item_idx_v }
+    }
+    return true
+}
+
+fn collapsible_toggle(ptr<ui_t> self, int idx):bool {
+    var n = self.nodes[idx]
+    if n.bool_bound is null { return false }
+    var bp = n.bool_bound as ptr<bool>
+    var nv = !(*bp)
+    *bp = nv
+    n.pressed_toggle_v = nv
+    self.nodes[idx] = n
+    return true
+}
+
+fn time_apply_delta(ptr<ui_t> self, int idx, f32 delta):bool {
+    var n = self.nodes[idx]
+    if n.int_bound is null { return false }
+    var ip = n.int_bound as ptr<int>
+    var cur = *ip
+    if cur < 0 { cur = 0 }
+    var lo = n.num_min_v as int
+    var hi = n.num_max_v as int
+    if lo > hi {
+        var tmp = lo
+        lo = hi
+        hi = tmp
+    }
+    var nv = cur + ((delta * n.step_v) as int)
+    if nv < lo { nv = lo }
+    if nv > hi { nv = hi }
+    if nv == cur { return false }
+    *ip = nv
+    self.nodes[idx] = n
+    return true
+}
+
+pub fn number_button_width(node_t n, core.rect_t r):f32 {
+    var bw = r.h
+    if bw > r.w * 0.4 { bw = r.w * 0.4 }
+    if bw < 16.0 { bw = 16.0 }
+    return bw
+}
+
+pub fn number_minus_rect(node_t n, core.rect_t r):core.rect_t {
+    var bw = number_button_width(n, r)
+    if n.steppers_v == 2 || n.steppers_v == 3 {
+        return core.rect_t.new(r.x, r.y, bw, r.h)
+    }
+    if n.steppers_v == 1 {
+        return core.rect_t.new(r.right() - bw * 2.0, r.y, bw, r.h)
+    }
+    return core.rect_t.new(r.x, r.y, 0.0, 0.0)
+}
+
+pub fn number_plus_rect(node_t n, core.rect_t r):core.rect_t {
+    var bw = number_button_width(n, r)
+    if n.steppers_v == 2 {
+        return core.rect_t.new(r.x + bw, r.y, bw, r.h)
+    }
+    if n.steppers_v == 3 || n.steppers_v == 1 {
+        return core.rect_t.new(r.right() - bw, r.y, bw, r.h)
+    }
+    return core.rect_t.new(r.right(), r.y, 0.0, 0.0)
+}
+
+pub fn number_field_rect(node_t n, core.rect_t r):core.rect_t {
+    var bw = number_button_width(n, r)
+    if n.steppers_v == 2 {
+        return core.rect_t.new(r.x + bw * 2.0, r.y, r.w - bw * 2.0, r.h)
+    }
+    if n.steppers_v == 1 {
+        return core.rect_t.new(r.x, r.y, r.w - bw * 2.0, r.h)
+    }
+    if n.steppers_v == 3 {
+        return core.rect_t.new(r.x + bw, r.y, r.w - bw * 2.0, r.h)
+    }
+    return r
+}
+
+pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
+    if idx < 0 || idx >= self.nodes.len() { return }
+    var n = self.nodes[idx]
+    if n.finalized_v { return }
+    n.finalized_v = true
+    var r = response_t{}
+    r.id_v = n.id_v
+    var inp = self.inp as ptr<core.input_t>
+    var st = self.state_p as ptr<context_state_t>
+    var have_prev = idx < st.prev_rects.len()
+    var prev = core.rect_t{}
+    if have_prev { prev = st.prev_rects[idx] }
+    r.rect_v = prev
+    var hover = false
+    if have_prev && inp.has_pointer && !n.disabled_v {
+        hover = prev.contains(inp.pointer.x, inp.pointer.y)
+        if hover && n.hit_clipped_v {
+            hover = n.hit_clip_v.contains(inp.pointer.x, inp.pointer.y)
+        }
+    }
+    r.hovered_v = hover
+    if hover {
+        st.hover_id = n.id_v
+    }
+    var active = n.interactive_v && !n.disabled_v
+    if active {
+        if hover && inp.pressed {
+            st.pressed_id = n.id_v
+            r.pressed_v = true
+            if n.kind == node_kind_t.SLIDER && n.range_mode_v && inp.has_pointer && have_prev {
+                var pt_val = slider_value_from_pointer(n, prev, inp.pointer.x)
+                var dl = pt_val - n.slider_value_v
+                if dl < 0.0 { dl = 0.0 - dl }
+                var dh = pt_val - n.slider_high_v
+                if dh < 0.0 { dh = 0.0 - dh }
+                if dl <= dh { st.range_thumb_v = 0 } else { st.range_thumb_v = 1 }
+            }
+            if n.kind == node_kind_t.RESIZE_HANDLE || n.kind == node_kind_t.FLOATING_TITLE {
+                if inp.has_pointer {
+                    st.resize_active_id = idx
+                    st.resize_last_x = inp.pointer.x
+                    st.resize_last_y = inp.pointer.y
+                }
+            }
+        }
+        if st.pressed_id == n.id_v && hover && inp.released {
+            r.clicked_v = true
+            r.released_v = true
+            r.clicks_v = 1
+            if n.kind == node_kind_t.CHECKBOX || n.kind == node_kind_t.SWITCH || n.kind == node_kind_t.TOGGLE || n.kind == node_kind_t.COLLAPSIBLE_HEADER {
+                if !(n.bool_bound is null) {
+                    var bptr = n.bool_bound as ptr<bool>
+                    var bnv = !(*bptr)
+                    *bptr = bnv
+                    n.checked_v = bnv
+                    n.pressed_toggle_v = bnv
+                }
+                r.changed_v = true
+            }
+            if n.kind == node_kind_t.RADIO || n.kind == node_kind_t.TAB || n.kind == node_kind_t.SEGMENT || n.kind == node_kind_t.SIDEBAR_ITEM {
+                if choice_bind(self, idx, n.value_v) { r.changed_v = true }
+            }
+            if n.kind == node_kind_t.ACCORDION_HEADER {
+                if accordion_toggle(self, idx) { r.changed_v = true }
+            }
+            if n.kind == node_kind_t.CALENDAR_DAY {
+                if cal_day_apply(self, idx) { r.changed_v = true }
+            }
+            if n.kind == node_kind_t.TOGGLE_GROUP_ITEM {
+                if toggle_group_apply(self, idx) { r.changed_v = true }
+            }
+            if n.kind == node_kind_t.TREE_ITEM {
+                var chev_x = prev.x + 6.0 + n.depth_v as f32 * 16.0
+                var on_chev = n.has_children_v && inp.has_pointer && inp.pointer.x >= chev_x && inp.pointer.x <= chev_x + 18.0
+                if on_chev {
+                    if tree_toggle_item(self, idx) { r.changed_v = true }
+                } else {
+                    if tree_select_item(self, idx) { r.changed_v = true }
+                }
+            }
+            if n.kind == node_kind_t.MENU_ITEM && n.shortcut_v != '>' {
+                var act = n.action_cb
+                if !(act is null) {
+                    var cb = act as action_fn_t
+                    n.action_cb = null
+                    cb()
+                }
+                if n.overlay_owner_v >= 0 {
+                    overlay_set_open(self, n.overlay_owner_v, false)
+                    overlay_record_panel(self, n.overlay_owner_v, -1)
+                }
+            }
+            if n.kind == node_kind_t.NUMBER_INPUT {
+                var mrect = number_minus_rect(n, prev)
+                var prect = number_plus_rect(n, prev)
+                var in_minus = inp.pointer.x >= mrect.x && inp.pointer.x <= mrect.right() && inp.pointer.y >= mrect.y && inp.pointer.y <= mrect.bottom()
+                var in_plus = inp.pointer.x >= prect.x && inp.pointer.x <= prect.right() && inp.pointer.y >= prect.y && inp.pointer.y <= prect.bottom()
+                if in_plus && n.steppers_v != 0 {
+                    if num_apply_delta(self, idx, n.step_v) { r.changed_v = true }
+                } else if in_minus && n.steppers_v != 0 {
+                    if num_apply_delta(self, idx, -n.step_v) { r.changed_v = true }
+                }
+                n = self.nodes[idx]
+            }
+            st.pressed_id = -1
+            if st.last_click_id == n.id_v && st.last_click_time >= 0.0 {
+                var dt = (inp.time as f32) - (st.last_click_time as f32)
+                if dt >= 0.0 && dt < 0.35 && st.last_click_id == n.id_v {
+                    r.double_clicked_v = true
+                    r.clicks_v = 2
+                    if n.kind == node_kind_t.TREE_ITEM && n.has_children_v {
+                        if tree_toggle_item(self, idx) { r.changed_v = true }
+                    }
+                }
+            }
+            st.last_click_id = n.id_v
+            st.last_click_time = st.time_seconds as f64
+        } else if inp.released && st.pressed_id == n.id_v {
+            st.pressed_id = -1
+            r.released_v = true
+        }
+        if hover && inp.secondary {
+            r.secondary_clicked_v = true
+        }
+        if hover && inp.middle_pressed {
+            r.middle_clicked_v = true
+        }
+        // Slider press/drag updates the value.
+        if n.kind == node_kind_t.SLIDER && st.pressed_id == n.id_v && inp.down {
+            var v = slider_value_from_pointer(n, prev, inp.pointer.x)
+            v = slider_snap_value(n, v)
+            if n.range_mode_v {
+                if st.range_thumb_v == 0 {
+                    if v > n.slider_high_v { v = n.slider_high_v }
+                    if v < n.slider_min_v { v = n.slider_min_v }
+                    n.slider_value_v = v
+                    if !(n.float_bound is null) {
+                        var fp = n.float_bound as ptr<f32>
+                        *fp = v
+                    }
+                } else {
+                    if v < n.slider_value_v { v = n.slider_value_v }
+                    if v > n.slider_max_v { v = n.slider_max_v }
+                    n.slider_high_v = v
+                    if !(n.float_bound_high is null) {
+                        var hp = n.float_bound_high as ptr<f32>
+                        *hp = v
+                    }
+                }
+            } else {
+                n.slider_value_v = v
+                if !(n.float_bound is null) {
+                    var fp = n.float_bound as ptr<f32>
+                    *fp = v
+                }
+            }
+            r.changed_v = true
+        }
+        // Color channel press/drag updates the bound color.
+        if n.kind == node_kind_t.COLOR_CHANNEL && st.pressed_id == n.id_v && inp.down {
+            if inp.has_pointer {
+                var t = color_channel_from_pointer(prev, inp.pointer.x)
+                if !(n.color_bound is null) {
+                    var cp = n.color_bound as ptr<core.color_t>
+                    var oldc = *cp
+                    var nc = color_channel_set(oldc, n.color_channel_v, t)
+                    if !color_eq(oldc, nc) {
+                        *cp = nc
+                        n.color_v = nc
+                        r.changed_v = true
+                    }
+                } else {
+                    var nc2 = color_channel_set(n.color_v, n.color_channel_v, t)
+                    n.color_v = nc2
+                    r.changed_v = true
+                }
+            }
+        }
+        // Resize handle drag changes the bound size.
+        if n.kind == node_kind_t.RESIZE_HANDLE && st.resize_active_id == idx && inp.down {
+            if inp.has_pointer {
+                var delta = 0.0 as f32
+                var dx = inp.pointer.x - st.resize_last_x
+                var dy = inp.pointer.y - st.resize_last_y
+                if n.resize_vertical_v {
+                    delta = inp.pointer.x - st.resize_last_x
+                } else {
+                    delta = inp.pointer.y - st.resize_last_y
+                }
+                st.resize_last_x = inp.pointer.x
+                st.resize_last_y = inp.pointer.y
+                if !(n.size_bound is null) {
+                    if dx != 0.0 || dy != 0.0 {
+                        var sp = n.size_bound as ptr<core.size_t>
+                        var sz = *sp
+                        var nw = sz.w + dx
+                        var nh = sz.h + dy
+                        if nw < n.resize_min_v { nw = n.resize_min_v }
+                        if nh < n.resize_min_h_v { nh = n.resize_min_h_v }
+                        if nw > n.resize_max_v { nw = n.resize_max_v }
+                        *sp = core.size_t.new(nw, nh)
+                        n.slider_value_v = nw
+                        r.changed_v = true
+                    }
+                } else if delta != 0.0 && !(n.float_bound is null) {
+                    var fp = n.float_bound as ptr<f32>
+                    var nv = *fp + delta
+                    if nv < n.resize_min_v { nv = n.resize_min_v }
+                    if nv > n.resize_max_v { nv = n.resize_max_v }
+                    *fp = nv
+                    n.slider_value_v = nv
+                    r.changed_v = true
+                }
+            }
+        }
+        // Floating title drag moves the bound window position.
+        if n.kind == node_kind_t.FLOATING_TITLE && st.resize_active_id == idx && inp.down {
+            if inp.has_pointer {
+                var dx = inp.pointer.x - st.resize_last_x
+                var dy = inp.pointer.y - st.resize_last_y
+                st.resize_last_x = inp.pointer.x
+                st.resize_last_y = inp.pointer.y
+                if !(n.point_bound is null) && (dx != 0.0 || dy != 0.0) {
+                    var pp = n.point_bound as ptr<core.point_t>
+                    var curp = *pp
+                    *pp = core.point_t.new(curp.x + dx, curp.y + dy)
+                    n.drag_dx_v = dx
+                    n.drag_dy_v = dy
+                    r.changed_v = true
+                }
+            }
+        }
+        if inp.released && st.resize_active_id == n.id_v {
+            st.resize_active_id = -1
+        }
+    }
+    if st.prev_focused_id == n.id_v && st.focused_id != n.id_v {
+        r.lost_focus_v = true
+    }
+    if n.focusable_v && !n.disabled_v {
+        if st.focused_id == n.id_v {
+            r.focused_v = true
+            r.focus_ring_v = st.focus_visible
+        } else if hover && inp.pressed {
+            var prev_focus = st.focused_id
+            st.focused_id = n.id_v
+            st.focus_visible = true
+            r.focused_v = true
+            r.focus_ring_v = true
+            if prev_focus >= 0 && prev_focus != n.id_v {
+                // mark lost focus on previous widget during its finalize impossible;
+                // recorded through state on next frame.
+            }
+        } else if hover && inp.middle_pressed {
+            // no focus change
+        }
+    }
+    // Keyboard activation / editing.
+    if !n.disabled_v && n.focusable_v && st.focused_id == n.id_v {
+        var enter = inp.key_pressed(core.key_t.ENTER)
+        var space = inp.key_pressed(core.key_t.SPACE)
+        if n.kind == node_kind_t.BUTTON && (enter || space) {
+            r.clicked_v = true
+            r.clicks_v = 1
+        }
+        if n.kind == node_kind_t.TEXT && n.interactive_v && (enter || space) {
+            r.clicked_v = true
+            r.clicks_v = 1
+        }
+        if (n.kind == node_kind_t.CHECKBOX || n.kind == node_kind_t.SWITCH) && space {
+            if !(n.bool_bound is null) {
+                var bp = n.bool_bound as ptr<bool>
+                var nv = !(*bp)
+                *bp = nv
+                n.checked_v = nv
+            }
+            r.changed_v = true
+            r.clicked_v = true
+        }
+        if (n.kind == node_kind_t.TOGGLE || n.kind == node_kind_t.COLLAPSIBLE_HEADER) && (space || enter) {
+            if !(n.bool_bound is null) {
+                var bp = n.bool_bound as ptr<bool>
+                var old_b = *bp
+                *bp = !old_b
+                n.pressed_toggle_v = !old_b
+                n.checked_v = !old_b
+            }
+            r.changed_v = true
+            r.clicked_v = true
+        }
+        if (n.kind == node_kind_t.RADIO || n.kind == node_kind_t.TAB || n.kind == node_kind_t.SEGMENT || n.kind == node_kind_t.SIDEBAR_ITEM) && (space || enter) {
+            if choice_bind(self, idx, n.value_v) { r.changed_v = true }
+            r.clicked_v = true
+            r.clicks_v = 1
+        }
+        if n.kind == node_kind_t.ACCORDION_HEADER && (space || enter) {
+            if accordion_toggle(self, idx) { r.changed_v = true }
+            r.clicked_v = true
+            r.clicks_v = 1
+        }
+        if n.kind == node_kind_t.TAB || n.kind == node_kind_t.SEGMENT || n.kind == node_kind_t.RADIO {
+            if inp.key_pressed(core.key_t.ARROW_RIGHT) || inp.key_pressed(core.key_t.ARROW_DOWN) {
+                if choice_step_sibling(self, idx, 1, n.kind) { r.changed_v = true }
+            }
+            if inp.key_pressed(core.key_t.ARROW_LEFT) || inp.key_pressed(core.key_t.ARROW_UP) {
+                if choice_step_sibling(self, idx, -1, n.kind) { r.changed_v = true }
+            }
+        }
+        if n.kind == node_kind_t.NUMBER_INPUT {
+            var up = inp.key_pressed(core.key_t.ARROW_UP)
+            var down = inp.key_pressed(core.key_t.ARROW_DOWN)
+            if up && !down {
+                if num_apply_delta(self, idx, n.step_v) { r.changed_v = true }
+                n = self.nodes[idx]
+            } else if down && !up {
+                if num_apply_delta(self, idx, -n.step_v) { r.changed_v = true }
+                n = self.nodes[idx]
+            }
+            if inp.text != '' {
+                if num_apply_typed(self, idx, inp.text) { r.changed_v = true }
+                n = self.nodes[idx]
+            }
+            if inp.key_pressed(core.key_t.BACKSPACE) {
+                if num_apply_backspace(self, idx) { r.changed_v = true }
+                n = self.nodes[idx]
+            }
+        }
+        if n.kind == node_kind_t.TIME_INPUT {
+            var up = inp.key_pressed(core.key_t.ARROW_UP)
+            var down = inp.key_pressed(core.key_t.ARROW_DOWN)
+            if up && !down {
+                if time_apply_delta(self, idx, 1.0 as f32) { r.changed_v = true }
+            } else if down && !up {
+                if time_apply_delta(self, idx, -1.0 as f32) { r.changed_v = true }
+            }
+        }
+        if n.kind == node_kind_t.SLIDER {
+            var delta = 0.0 as f32
+            var step_size = (n.slider_max_v - n.slider_min_v) * 0.05
+            if n.slider_step_v > 0.0 { step_size = n.slider_step_v }
+            if inp.key_pressed(core.key_t.ARROW_LEFT) || inp.key_pressed(core.key_t.ARROW_DOWN) {
+                delta -= step_size
+            }
+            if inp.key_pressed(core.key_t.ARROW_RIGHT) || inp.key_pressed(core.key_t.ARROW_UP) {
+                delta += step_size
+            }
+            if delta != 0.0 {
+                if n.range_mode_v {
+                    if st.range_thumb_v == 0 {
+                        var nlo = core.clamp_f32(n.slider_value_v + delta, n.slider_min_v, n.slider_high_v)
+                        n.slider_value_v = nlo
+                        if !(n.float_bound is null) {
+                            var fp = n.float_bound as ptr<f32>
+                            *fp = nlo
+                        }
+                    } else {
+                        var nhi = core.clamp_f32(n.slider_high_v + delta, n.slider_value_v, n.slider_max_v)
+                        n.slider_high_v = nhi
+                        if !(n.float_bound_high is null) {
+                            var hp = n.float_bound_high as ptr<f32>
+                            *hp = nhi
+                        }
+                    }
+                } else {
+                    var nv = core.clamp_f32(n.slider_value_v + delta, n.slider_min_v, n.slider_max_v)
+                    n.slider_value_v = nv
+                    if !(n.float_bound is null) {
+                        var fp = n.float_bound as ptr<f32>
+                        *fp = nv
+                    }
+                }
+                r.changed_v = true
+            }
+        }
+        if (n.kind == node_kind_t.OPTION || n.kind == node_kind_t.MENU_BAR_ITEM || n.kind == node_kind_t.MENU_ITEM || n.kind == node_kind_t.COLOR_PRESET) && (enter || space) {
+            r.clicked_v = true
+            r.clicks_v = 1
+            if n.kind == node_kind_t.MENU_ITEM && n.shortcut_v != '>' {
+                var actk = n.action_cb
+                if !(actk is null) {
+                    var cbk = actk as action_fn_t
+                    n.action_cb = null
+                    cbk()
+                }
+                if n.overlay_owner_v >= 0 {
+                    overlay_set_open(self, n.overlay_owner_v, false)
+                    overlay_record_panel(self, n.overlay_owner_v, -1)
+                }
+            }
+        }
+        if n.kind == node_kind_t.CALENDAR_DAY && (enter || space) {
+            if cal_day_apply(self, idx) { r.changed_v = true }
+            r.clicked_v = true
+            r.clicks_v = 1
+        }
+        if n.kind == node_kind_t.TOGGLE_GROUP_ITEM {
+            if enter || space {
+                if toggle_group_apply(self, idx) { r.changed_v = true }
+                r.clicked_v = true
+                r.clicks_v = 1
+            }
+            var tgd = 0
+            if inp.key_pressed(core.key_t.ARROW_RIGHT) || inp.key_pressed(core.key_t.ARROW_DOWN) { tgd += 1 }
+            if inp.key_pressed(core.key_t.ARROW_LEFT) || inp.key_pressed(core.key_t.ARROW_UP) { tgd -= 1 }
+            if tgd != 0 {
+                if toggle_group_step(self, idx, tgd) { r.changed_v = true }
+            }
+        }
+        if n.kind == node_kind_t.TREE_ITEM {
+            if enter || space {
+                r.clicked_v = true
+                r.clicks_v = 1
+                if tree_select_item(self, idx) { r.changed_v = true }
+                if n.has_children_v {
+                    if tree_toggle_item(self, idx) { r.changed_v = true }
+                }
+            }
+            if inp.key_pressed(core.key_t.ARROW_RIGHT) && n.has_children_v {
+                if tree_open_set(self, idx, true) { r.changed_v = true }
+            }
+            if inp.key_pressed(core.key_t.ARROW_LEFT) && n.has_children_v {
+                if tree_open_set(self, idx, false) { r.changed_v = true }
+            }
+        }
+        if n.kind == node_kind_t.COLOR_CHANNEL {
+            var cd = 0.0 as f32
+            if inp.key_pressed(core.key_t.ARROW_LEFT) || inp.key_pressed(core.key_t.ARROW_DOWN) { cd -= 5.0 / 255.0 }
+            if inp.key_pressed(core.key_t.ARROW_RIGHT) || inp.key_pressed(core.key_t.ARROW_UP) { cd += 5.0 / 255.0 }
+            if cd != 0.0 {
+                var curc = n.color_v
+                if !(n.color_bound is null) {
+                    var cp2 = n.color_bound as ptr<core.color_t>
+                    curc = *cp2
+                }
+                var ct = 0.0 as f32
+                var chn = n.color_channel_v
+                if chn == 0 {
+                    ct = curc.r as f32 / 255.0
+                } else if chn == 1 {
+                    ct = curc.g as f32 / 255.0
+                } else if chn == 2 {
+                    ct = curc.b as f32 / 255.0
+                } else {
+                    ct = curc.a as f32 / 255.0
+                }
+                var nt = core.clamp_f32(ct + cd, 0.0, 1.0)
+                var nc3 = color_channel_set(curc, chn, nt)
+                if !(n.color_bound is null) {
+                    var cp3 = n.color_bound as ptr<core.color_t>
+                    *cp3 = nc3
+                }
+                n.color_v = nc3
+                r.changed_v = true
+            }
+        }
+        if n.kind == node_kind_t.RESIZE_HANDLE {
+            var rd = 0.0 as f32
+            if n.resize_vertical_v {
+                if inp.key_pressed(core.key_t.ARROW_LEFT) { rd -= 4.0 }
+                if inp.key_pressed(core.key_t.ARROW_RIGHT) { rd += 4.0 }
+            } else {
+                if inp.key_pressed(core.key_t.ARROW_UP) { rd -= 4.0 }
+                if inp.key_pressed(core.key_t.ARROW_DOWN) { rd += 4.0 }
+            }
+            if rd != 0.0 && !(n.float_bound is null) {
+                var fp2 = n.float_bound as ptr<f32>
+                var nv2 = *fp2 + rd
+                if nv2 < n.resize_min_v { nv2 = n.resize_min_v }
+                if nv2 > n.resize_max_v { nv2 = n.resize_max_v }
+                *fp2 = nv2
+                r.changed_v = true
+            }
+        }
+        if n.kind == node_kind_t.TEXT_INPUT {
+            var changed = false
+            if !(n.string_bound is null) {
+                var sp = n.string_bound as ptr<string>
+                var val = *sp
+                if inp.text != '' {
+                    var at = val.len()
+                    // append typed text at end (simple caret model; phase 2 adds caret)
+                    val = val + inp.text
+                    *sp = val
+                    n.input_value_v = val
+                    changed = true
+                }
+                if enter && n.multiline_v {
+                    val = val + '\n'
+                    *sp = val
+                    n.input_value_v = val
+                    changed = true
+                }
+                if inp.key_pressed(core.key_t.BACKSPACE) {
+                    var len = val.len()
+                    if len > 0 {
+                        var cut = len - 1
+                        var b = val[cut] as int
+                        if cut > 0 && b >= 0x80 && b < 0xC0 {
+                            cut -= 1
+                        }
+                        val = core.s_sub(val, 0, cut)
+                        *sp = val
+                        n.input_value_v = val
+                        changed = true
+                    }
+                }
+            }
+            if enter && !n.multiline_v {
+                r.submitted_v = true
+            }
+            if inp.key_pressed(core.key_t.PASTE) || inp.shortcut_pressed(core.shortcut_t.ctrl(86)) {
+                r.pasted_v = true
+            }
+            r.changed_v = changed
+        }
+    }
+    if n.kind == node_kind_t.TEXT_INPUT && st.focused_id == n.id_v && hover && inp.pressed {
+        // focus already set above
+    }
+    n.resp_v = r
+    self.nodes[idx] = n
+}
+
+fn slider_value_from_pointer(node_t n, core.rect_t prev, f32 px):f32 {
+    var inner = prev.inset(8.0, 0.0)
+    var t = (px - inner.x) / inner.w
+    t = core.clamp_f32(t, 0.0, 1.0)
+    return n.slider_min_v + (n.slider_max_v - n.slider_min_v) * t
+}
+
+fn slider_snap_value(node_t n, f32 value):f32 {
+    var v = core.clamp_f32(value, n.slider_min_v, n.slider_max_v)
+    if n.slider_step_v > 0.0 {
+        var idx = ((v - n.slider_min_v) / n.slider_step_v + 0.5) as int
+        var snapped = n.slider_min_v + (idx as f32) * n.slider_step_v
+        if snapped > n.slider_max_v { snapped = n.slider_max_v }
+        if snapped < n.slider_min_v { snapped = n.slider_min_v }
+        return snapped
+    }
+    return v
+}
+
+pub fn ui_finalize_all(ptr<ui_t> self) {
+    // Regular widgets first; floating overlay members afterwards so overlays
+    // take the pointer and hover priority regardless of declaration position.
+    for int i = 1; i < self.nodes.len(); i += 1 {
+        if !self.nodes[i].overlay_member_v {
+            ui_finalize_node(self, i)
+        }
+    }
+    for int i = 1; i < self.nodes.len(); i += 1 {
+        if self.nodes[i].overlay_member_v {
+            ui_finalize_node(self, i)
+        }
+    }
+}
+
+pub fn ui_node_response(ptr<ui_t> self, int idx):response_t {
+    ui_finalize_node(self, idx)
+    return self.nodes[idx].resp_v
+}
+
+pub fn ui_add_common_node(ptr<ui_t> self, node_kind_t kind):int {
+    var n = node_t{}
+    n.kind = kind
+    return ui_add_node(self, n)
+}
+
+pub fn ui_font_for_node(node_t n, core.theme_t theme):core.font_t {
+    var size = theme.font_size
+    if n.text_size_v == -2.0 {
+        size = theme.font_size_sm
+    } else if n.text_size_v == -3.0 {
+        size = theme.font_size_heading
+    } else if n.text_size_v == -4.0 {
+        size = theme.font_size_title
+    } else if n.text_size_v > 0.0 {
+        size = n.text_size_v
+    }
+    var kind = core.font_kind_t.UI
+    if n.style.mono_v {
+        kind = core.font_kind_t.MONO
+    }
+    var f = core.font_t.ui(size)
+    f.kind = kind
+    f.weight_v = n.weight_v
+    f.italic_v = n.style.italic_v
+    return f
+}
+
+// Widget interface for custom widgets: Widget::show(&mut ui) -> Response.
+pub type widget_t = interface {
+    fn show(ptr<ui_t> ui):response_t
+}
+
+pub fn ui_t.add(*self, widget_t widget):response_t {
+    return widget.show(self)
+}
+
+// Text color resolution used by paint and layout.
+pub fn ui_text_color(node_t n, core.theme_t theme):core.color_t {
+    if n.style.has_text_color {
+        return n.style.text_color_v
+    }
+    if n.muted_v || n.style.text_muted {
+        return theme.muted_foreground
+    }
+    return theme.foreground
+}
+
+pub fn ui_dim_color(core.color_t c, bool disabled, core.theme_t theme):core.color_t {
+    if disabled {
+        return c.alpha(theme.disabled_opacity)
+    }
+    return c
+}

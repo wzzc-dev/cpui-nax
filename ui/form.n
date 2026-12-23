@@ -1,0 +1,778 @@
+mod ui
+
+import fmt
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// Forms, fields, description lists, number/time inputs and rich text.
+// ---------------------------------------------------------------------------
+
+// --- Form / Field -----------------------------------------------------------
+
+pub type field_t = struct {
+    ptr<ui_t>? ui_p = null
+    string label = ''
+    string desc = ''
+    string err = ''
+    bool error_frame_v = true
+    bool required_v = false
+}
+
+pub fn ui_t.field(*self, string label):field_t {
+    return field_t{ui_p: self, label: label, desc: '', err: '', error_frame_v: true, required_v: false}
+}
+
+pub fn field_t.description(self, string text):field_t {
+    var out = self
+    out.desc = text
+    return out
+}
+
+pub fn field_t.error(self, string text):field_t {
+    var out = self
+    out.err = text
+    return out
+}
+
+pub fn field_t.error_frame(self, bool on):field_t {
+    var out = self
+    out.error_frame_v = on
+    return out
+}
+
+pub fn field_t.required(self):field_t {
+    var out = self
+    out.required_v = true
+    return out
+}
+
+pub fn field_t.when(self, bool condition, fn(field_t):field_t f):field_t {
+    if condition { return f(self) }
+    return self
+}
+
+pub fn field_t.children(self, fn(ptr<ui_t>):void cb):void {
+    var u = self.ui_p as ptr<ui_t>
+    var t = u.theme_val
+    var idx = ui_add_common_node(u, node_kind_t.BOX)
+    u.nodes[idx].style = core.style_t.column().w_fill().gap(5.0)
+
+    var shown_label = self.label
+    if self.required_v { shown_label = shown_label + ' *' }
+
+    var lab_nd = node_t{}
+    lab_nd.kind = node_kind_t.TEXT
+    lab_nd.text = shown_label
+    lab_nd.weight_v = core.font_weight_t.MEDIUM
+    lab_nd.style = core.style_t.row().w_fill().h_sizing(core.sizing_t.fit())
+    ui_add_child_at(u, idx, lab_nd)
+
+    var prev = u.parent
+    u.parent = idx
+    cb(u)
+    u.parent = prev
+
+    if self.desc != '' {
+        var dn = node_t{}
+        dn.kind = node_kind_t.TEXT
+        dn.text = self.desc
+        dn.muted_v = true
+        dn.text_size_v = -2.0
+        dn.style = core.style_t.row().w_fill().h_sizing(core.sizing_t.fit())
+        ui_add_child_at(u, idx, dn)
+    }
+    if self.err != '' {
+        var en = node_t{}
+        en.kind = node_kind_t.TEXT
+        en.text = self.err
+        en.text_size_v = -2.0
+        en.style = core.style_t.row().w_fill().h_sizing(core.sizing_t.fit()).text_color(t.danger)
+        ui_add_child_at(u, idx, en)
+    }
+}
+
+pub type form_t = struct {
+    ptr<ui_t>? ui_p = null
+}
+
+pub fn ui_t.form(*self):form_t {
+    return form_t{ui_p: self}
+}
+
+pub fn form_t.children(self, fn(ptr<ui_t>):void cb):void {
+    var u = self.ui_p as ptr<ui_t>
+    var t = u.theme_val
+    var idx = ui_add_common_node(u, node_kind_t.BOX)
+    u.nodes[idx].style = core.style_t.column().w_fill().gap(t.spacing * 1.5)
+    var prev = u.parent
+    u.parent = idx
+    cb(u)
+    u.parent = prev
+}
+
+// --- Description list -------------------------------------------------------
+
+pub type description_item_t = struct {
+    ptr<ui_t>? ui_p = null
+    int row_idx = -1
+    bool vertical_v = false
+}
+
+pub type description_list_ui_t = struct {
+    ptr<ui_t>? ui_p = null
+    int parent_idx = -1
+    bool vertical_v = false
+}
+
+pub type description_list_t = struct {
+    ptr<ui_t>? ui_p = null
+    bool vertical_v = false
+}
+
+pub fn ui_t.description_list(*self):description_list_t {
+    return description_list_t{ui_p: self, vertical_v: false}
+}
+
+pub fn description_list_t.vertical(self):description_list_t {
+    var out = self
+    out.vertical_v = true
+    return out
+}
+
+pub fn description_list_t.children(self, fn(ptr<description_list_ui_t>):void cb):void {
+    var u = self.ui_p as ptr<ui_t>
+    var t = u.theme_val
+    var idx = ui_add_common_node(u, node_kind_t.BOX)
+    u.nodes[idx].style = core.style_t.column().w_fill().gap(t.spacing * 1.5)
+    var dui = description_list_ui_t{ui_p: u, parent_idx: idx, vertical_v: self.vertical_v}
+    cb(&dui)
+}
+
+pub fn description_list_ui_t.item(*self, string label):description_item_t {
+    var u = self.ui_p as ptr<ui_t>
+    var style = core.style_t.row().w_fill().gap(16.0).items_start()
+    if self.vertical_v {
+        style = core.style_t.column().w_fill().gap(3.0)
+    }
+    var row_nd = node_t{}
+    row_nd.kind = node_kind_t.BOX
+    row_nd.style = style
+    var ridx = ui_add_child_at(u, self.parent_idx, row_nd)
+    var lab_nd = node_t{}
+    lab_nd.kind = node_kind_t.TEXT
+    lab_nd.text = label
+    lab_nd.muted_v = true
+    lab_nd.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit())
+    ui_add_child_at(u, ridx, lab_nd)
+    return description_item_t{ui_p: u, row_idx: ridx, vertical_v: self.vertical_v}
+}
+
+pub fn description_item_t.text(self, string text):void {
+    var u = self.ui_p as ptr<ui_t>
+    var vn = node_t{}
+    vn.kind = node_kind_t.TEXT
+    vn.text = text
+    if self.vertical_v {
+        vn.style = core.style_t.row().w_fill().h_sizing(core.sizing_t.fit())
+    } else {
+        vn.style = core.style_t.row().w_fill().h_sizing(core.sizing_t.fit())
+    }
+    ui_add_child_at(u, self.row_idx, vn)
+}
+
+pub fn description_item_t.children(self, fn(ptr<ui_t>):void cb):void {
+    var u = self.ui_p as ptr<ui_t>
+    var vn_nd = node_t{}
+    vn_nd.kind = node_kind_t.BOX
+    vn_nd.style = core.style_t.column().w_fill()
+    var vidx = ui_add_child_at(u, self.row_idx, vn_nd)
+    var prev = u.parent
+    u.parent = vidx
+    cb(u)
+    u.parent = prev
+}
+
+// --- Number input -----------------------------------------------------------
+
+pub type number_input_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+fn ni_ui(number_input_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+pub fn ui_t.number_input(*self, ptr<int> value, int min_v, int max_v):number_input_t {
+    var idx = ui_add_common_node(self, node_kind_t.NUMBER_INPUT)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].int_bound = value
+    self.nodes[idx].float_mode_v = false
+    self.nodes[idx].num_min_v = min_v as f32
+    self.nodes[idx].num_max_v = max_v as f32
+    self.nodes[idx].step_v = 1.0
+    self.nodes[idx].steppers_v = 1
+    self.nodes[idx].decimals_v = 0
+    self.nodes[idx].input_value_v = fmt.sprintf('%d', *value)
+    self.nodes[idx].style = core.style_t.row().w_fill()
+    return number_input_t{ui_p: self, idx: idx}
+}
+
+pub fn ui_t.number_input_f32(*self, ptr<f32> value, f32 min_v, f32 max_v, int decimals):number_input_t {
+    var idx = ui_add_common_node(self, node_kind_t.NUMBER_INPUT)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].float_bound = value
+    self.nodes[idx].float_mode_v = true
+    self.nodes[idx].num_min_v = min_v
+    self.nodes[idx].num_max_v = max_v
+    self.nodes[idx].step_v = 1.0
+    self.nodes[idx].steppers_v = 1
+    self.nodes[idx].decimals_v = decimals
+    var dec = decimals
+    if dec < 0 { dec = 0 }
+    if dec == 1 {
+        self.nodes[idx].input_value_v = fmt.sprintf('%.1f', *value)
+    } else if dec >= 2 {
+        self.nodes[idx].input_value_v = fmt.sprintf('%.2f', *value)
+    } else {
+        self.nodes[idx].input_value_v = fmt.sprintf('%d', (*value + 0.5) as int)
+    }
+    self.nodes[idx].style = core.style_t.row().w_fill()
+    return number_input_t{ui_p: self, idx: idx}
+}
+
+pub fn number_input_t.step(self, f32 step):number_input_t {
+    var out = self
+    var u = ni_ui(out)
+    if step > 0.0 { u.nodes[out.idx].step_v = step }
+    return out
+}
+
+pub fn number_input_t.decimals(self, int decimals):number_input_t {
+    var out = self
+    var u = ni_ui(out)
+    if decimals >= 0 {
+        u.nodes[out.idx].decimals_v = decimals
+        if !(u.nodes[out.idx].float_bound is null) {
+            u.nodes[out.idx].float_mode_v = true
+        }
+    }
+    return out
+}
+
+pub fn number_input_t.steppers_start(self):number_input_t {
+    var out = self
+    var u = ni_ui(out)
+    u.nodes[out.idx].steppers_v = 2
+    return out
+}
+
+pub fn number_input_t.steppers_end(self):number_input_t {
+    var out = self
+    var u = ni_ui(out)
+    u.nodes[out.idx].steppers_v = 1
+    return out
+}
+
+pub fn number_input_t.steppers_around(self):number_input_t {
+    var out = self
+    var u = ni_ui(out)
+    u.nodes[out.idx].steppers_v = 3
+    return out
+}
+
+pub fn number_input_t.no_steppers(self):number_input_t {
+    var out = self
+    var u = ni_ui(out)
+    u.nodes[out.idx].steppers_v = 0
+    return out
+}
+
+pub fn number_input_t.small(self):number_input_t {
+    var out = self
+    var u = ni_ui(out)
+    u.nodes[out.idx].small_v = true
+    return out
+}
+
+pub fn number_input_t.large(self):number_input_t {
+    var out = self
+    var u = ni_ui(out)
+    u.nodes[out.idx].large_v = true
+    return out
+}
+
+pub fn number_input_t.w(self, f32 width):number_input_t {
+    var out = self
+    var u = ni_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.w(width)
+    return out
+}
+
+pub fn number_input_t.w_fill(self):number_input_t {
+    var out = self
+    var u = ni_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.w_fill()
+    return out
+}
+
+pub fn number_input_t.disabled(self, bool on):number_input_t {
+    var out = self
+    var u = ni_ui(out)
+    u.nodes[out.idx].disabled_v = on
+    u.nodes[out.idx].style = u.nodes[out.idx].style.dimmed(on)
+    return out
+}
+
+pub fn number_input_t.response(self):response_t {
+    var u = ni_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn number_input_t.changed(self):bool {
+    var r = self.response()
+    return r.changed()
+}
+
+pub fn number_input_t.focused(self):bool {
+    var r = self.response()
+    return r.focused()
+}
+
+pub fn number_input_t.hovered(self):bool {
+    var r = self.response()
+    return r.hovered()
+}
+
+// --- Time input -------------------------------------------------------------
+
+pub type time_input_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+fn ti2_ui(time_input_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+pub fn ui_t.time_input(*self, ptr<int> minutes):time_input_t {
+    var idx = ui_add_common_node(self, node_kind_t.TIME_INPUT)
+    self.nodes[idx].interactive_v = true
+    self.nodes[idx].focusable_v = true
+    self.nodes[idx].int_bound = minutes
+    self.nodes[idx].num_min_v = 0.0
+    self.nodes[idx].num_max_v = 1439.0
+    self.nodes[idx].step_v = 1.0
+    self.nodes[idx].placeholder = '--:--'
+    self.nodes[idx].style = core.style_t.row().w(110.0)
+    return time_input_t{ui_p: self, idx: idx}
+}
+
+pub fn time_input_t.min(self, int minutes):time_input_t {
+    var out = self
+    var u = ti2_ui(out)
+    u.nodes[out.idx].num_min_v = minutes as f32
+    return out
+}
+
+pub fn time_input_t.max(self, int minutes):time_input_t {
+    var out = self
+    var u = ti2_ui(out)
+    u.nodes[out.idx].num_max_v = minutes as f32
+    return out
+}
+
+pub fn time_input_t.step(self, f32 step):time_input_t {
+    var out = self
+    var u = ti2_ui(out)
+    if step > 0.0 { u.nodes[out.idx].step_v = step }
+    return out
+}
+
+pub fn time_input_t.placeholder(self, string text):time_input_t {
+    var out = self
+    var u = ti2_ui(out)
+    u.nodes[out.idx].placeholder = text
+    return out
+}
+
+pub fn time_input_t.w(self, f32 width):time_input_t {
+    var out = self
+    var u = ti2_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.w(width)
+    return out
+}
+
+pub fn time_input_t.w_fill(self):time_input_t {
+    var out = self
+    var u = ti2_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.w_fill()
+    return out
+}
+
+pub fn time_input_t.disabled(self, bool on):time_input_t {
+    var out = self
+    var u = ti2_ui(out)
+    u.nodes[out.idx].disabled_v = on
+    u.nodes[out.idx].style = u.nodes[out.idx].style.dimmed(on)
+    return out
+}
+
+pub fn time_input_t.response(self):response_t {
+    var u = ti2_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn time_input_t.changed(self):bool {
+    var r = self.response()
+    return r.changed()
+}
+
+pub fn time_input_t.focused(self):bool {
+    var r = self.response()
+    return r.focused()
+}
+
+// --- Rich text --------------------------------------------------------------
+
+pub type text_run_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+pub type rich_text_ui_t = struct {
+    ptr<ui_t>? ui_p = null
+    int container_idx = -1
+}
+
+pub type rich_text_t = struct {
+    ptr<ui_t>? ui_p = null
+    int idx = -1
+}
+
+fn rt_ui(rich_text_t b):ptr<ui_t> {
+    return b.ui_p as ptr<ui_t>
+}
+
+fn rt_add_run(ptr<rich_text_ui_t> r, string text, int kind, string key):text_run_t {
+    var u = r.ui_p as ptr<ui_t>
+    var t = u.theme_val
+    var nd = node_t{}
+    nd.kind = node_kind_t.TEXT
+    nd.text = text
+    nd.style = core.style_t.row().w_sizing(core.sizing_t.fit()).h_sizing(core.sizing_t.fit())
+    if kind == 1 {
+        nd.weight_v = core.font_weight_t.BOLD
+    } else if kind == 2 {
+        nd.style = nd.style.italic()
+    } else if kind == 3 {
+        nd.style = nd.style.mono()
+        nd.style = nd.style.bg(t.muted)
+        nd.style = nd.style.rounded(t.radius_sm)
+        nd.style = nd.style.px(4.0)
+    } else if kind == 4 || kind == 5 {
+        nd.interactive_v = true
+        nd.focusable_v = true
+        nd.value_v = key
+        nd.link_v = true
+        nd.underline_v = kind == 4
+        nd.style = nd.style.text_color(t.accent)
+        if kind == 5 {
+            nd.style = nd.style.bg(t.tint(t.accent, 0.14))
+            nd.style = nd.style.rounded(t.radius_sm)
+            nd.style = nd.style.px(3.0)
+        }
+    }
+    var idx = ui_add_child_at(u, r.container_idx, nd)
+    return text_run_t{ui_p: u, idx: idx}
+}
+
+pub fn rich_text_ui_t.text(*self, string text):text_run_t {
+    return rt_add_run(self, text, 0, '')
+}
+
+pub fn rich_text_ui_t.bold(*self, string text):text_run_t {
+    return rt_add_run(self, text, 1, '')
+}
+
+pub fn rich_text_ui_t.italic(*self, string text):text_run_t {
+    return rt_add_run(self, text, 2, '')
+}
+
+pub fn rich_text_ui_t.code(*self, string text):text_run_t {
+    return rt_add_run(self, text, 3, '')
+}
+
+pub fn rich_text_ui_t.link(*self, string text, string key):text_run_t {
+    return rt_add_run(self, text, 4, key)
+}
+
+pub fn rich_text_ui_t.tag(*self, string text, string key):text_run_t {
+    return rt_add_run(self, text, 5, key)
+}
+
+pub fn ui_t.rich_text(*self, fn(ptr<rich_text_ui_t>):void build):rich_text_t {
+    var idx = ui_add_common_node(self, node_kind_t.BOX)
+    self.nodes[idx].style = core.style_t.flow().w_fill().gap_x(0.0).gap_y(0.0)
+    var rui = rich_text_ui_t{ui_p: self, container_idx: idx}
+    build(&rui)
+    return rich_text_t{ui_p: self, idx: idx}
+}
+
+fn run_ui(text_run_t r):ptr<ui_t> {
+    return r.ui_p as ptr<ui_t>
+}
+
+pub fn text_run_t.font_bold(self):text_run_t {
+    var out = self
+    var u = run_ui(out)
+    u.nodes[out.idx].weight_v = core.font_weight_t.BOLD
+    return out
+}
+
+pub fn text_run_t.font_weight(self, core.font_weight_t weight):text_run_t {
+    var out = self
+    var u = run_ui(out)
+    u.nodes[out.idx].weight_v = weight
+    return out
+}
+
+pub fn text_run_t.italic(self):text_run_t {
+    var out = self
+    var u = run_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.italic()
+    return out
+}
+
+pub fn text_run_t.not_italic(self):text_run_t {
+    var out = self
+    var u = run_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.not_italic()
+    return out
+}
+
+pub fn text_run_t.mono(self):text_run_t {
+    var out = self
+    var u = run_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.mono()
+    return out
+}
+
+pub fn text_run_t.text_color(self, core.color_t color):text_run_t {
+    var out = self
+    var u = run_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.text_color(color)
+    return out
+}
+
+pub fn text_run_t.muted(self):text_run_t {
+    var out = self
+    var u = run_ui(out)
+    u.nodes[out.idx].muted_v = true
+    return out
+}
+
+pub fn text_run_t.underline(self):text_run_t {
+    var out = self
+    var u = run_ui(out)
+    u.nodes[out.idx].underline_v = true
+    return out
+}
+
+pub fn text_run_t.line_through(self):text_run_t {
+    var out = self
+    var u = run_ui(out)
+    u.nodes[out.idx].line_through_v = true
+    return out
+}
+
+pub fn text_run_t.bg(self, core.color_t color):text_run_t {
+    var out = self
+    var u = run_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.bg(color)
+    return out
+}
+
+pub fn text_run_t.tabular_nums(self, bool on):text_run_t {
+    var out = self
+    var u = run_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.tabular_nums(on)
+    return out
+}
+
+pub fn text_run_t.text_size(self, f32 size):text_run_t {
+    var out = self
+    var u = run_ui(out)
+    u.nodes[out.idx].text_size_v = size
+    return out
+}
+
+pub fn text_run_t.text_sm(self):text_run_t {
+    var out = self
+    var u = run_ui(out)
+    u.nodes[out.idx].text_size_v = -2.0
+    return out
+}
+
+pub fn text_run_t.line_height(self, f32 height):text_run_t {
+    var out = self
+    var u = run_ui(out)
+    u.nodes[out.idx].line_height_v = height
+    return out
+}
+
+fn rt_apply_int(rich_text_t r, int which, f32 value) {
+    var u = rt_ui(r)
+    var ch = u.nodes[r.idx].children
+    for int i = 0; i < ch.len(); i += 1 {
+        var tn = u.nodes[ch[i]]
+        if which == 1 {
+            tn.text_size_v = value
+        } else if which == 2 {
+            tn.line_height_v = value
+        } else if which == 3 {
+            tn.line_clamp_v = value as int
+        }
+        u.nodes[ch[i]] = tn
+    }
+}
+
+pub fn rich_text_t.text_size(self, f32 size):rich_text_t {
+    var out = self
+    rt_apply_int(out, 1, size)
+    return out
+}
+
+pub fn rich_text_t.text_sm(self):rich_text_t {
+    var out = self
+    rt_apply_int(out, 1, -2.0)
+    return out
+}
+
+pub fn rich_text_t.line_height(self, f32 height):rich_text_t {
+    var out = self
+    rt_apply_int(out, 2, height)
+    return out
+}
+
+pub fn rich_text_t.text_color(self, core.color_t color):rich_text_t {
+    var out = self
+    var u = rt_ui(out)
+    var ch = u.nodes[out.idx].children
+    for int i = 0; i < ch.len(); i += 1 {
+        if !u.nodes[ch[i]].link_v {
+            u.nodes[ch[i]].style = u.nodes[ch[i]].style.text_color(color)
+        }
+    }
+    return out
+}
+
+pub fn rich_text_t.muted(self):rich_text_t {
+    var out = self
+    var u = rt_ui(out)
+    var ch = u.nodes[out.idx].children
+    for int i = 0; i < ch.len(); i += 1 {
+        if !u.nodes[ch[i]].link_v { u.nodes[ch[i]].muted_v = true }
+    }
+    return out
+}
+
+pub fn rich_text_t.text_align(self, core.text_align_t align):rich_text_t {
+    var out = self
+    var u = rt_ui(out)
+    var ch = u.nodes[out.idx].children
+    for int i = 0; i < ch.len(); i += 1 {
+        u.nodes[ch[i]].align_v = align
+    }
+    return out
+}
+
+pub fn rich_text_t.selectable(self):rich_text_t {
+    var out = self
+    var u = rt_ui(out)
+    var ch = u.nodes[out.idx].children
+    for int i = 0; i < ch.len(); i += 1 {
+        u.nodes[ch[i]].selectable_v = true
+    }
+    return out
+}
+
+pub fn rich_text_t.truncate(self):rich_text_t {
+    var out = self
+    var u = rt_ui(out)
+    var ch = u.nodes[out.idx].children
+    for int i = 0; i < ch.len(); i += 1 {
+        u.nodes[ch[i]].truncate_v = true
+    }
+    return out
+}
+
+pub fn rich_text_t.line_clamp(self, int lines):rich_text_t {
+    var out = self
+    var u = rt_ui(out)
+    var ch = u.nodes[out.idx].children
+    for int i = 0; i < ch.len(); i += 1 {
+        u.nodes[ch[i]].line_clamp_v = lines
+    }
+    return out
+}
+
+pub fn rich_text_t.w(self, f32 width):rich_text_t {
+    var out = self
+    var u = rt_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.w(width)
+    return out
+}
+
+pub fn rich_text_t.w_fill(self):rich_text_t {
+    var out = self
+    var u = rt_ui(out)
+    u.nodes[out.idx].style = u.nodes[out.idx].style.w_fill()
+    return out
+}
+
+pub fn rich_text_t.response(self):response_t {
+    var u = rt_ui(self)
+    return ui_node_response(u, self.idx)
+}
+
+pub fn rich_text_t.clicked_key(self):string {
+    var u = rt_ui(self)
+    var ch = u.nodes[self.idx].children
+    for int i = 0; i < ch.len(); i += 1 {
+        if u.nodes[ch[i]].interactive_v {
+            var r = ui_node_response(u, ch[i])
+            if r.clicked() { return u.nodes[ch[i]].value_v }
+        }
+    }
+    return ''
+}
+
+pub fn rich_text_t.middle_clicked_key(self):string {
+    var u = rt_ui(self)
+    var ch = u.nodes[self.idx].children
+    for int i = 0; i < ch.len(); i += 1 {
+        if u.nodes[ch[i]].interactive_v {
+            var r = ui_node_response(u, ch[i])
+            if r.middle_clicked() { return u.nodes[ch[i]].value_v }
+        }
+    }
+    return ''
+}
+
+pub type key_response_t = struct {
+    string key_v = ''
+    response_t resp_v = response_t{}
+}
+
+pub fn key_response_t.key(self):string { return self.key_v }
+pub fn key_response_t.response(self):response_t { return self.resp_v }
+
+pub fn rich_text_t.key_with_response(self):key_response_t {
+    var key = self.clicked_key()
+    var mkey = self.middle_clicked_key()
+    if key == '' { key = mkey }
+    return key_response_t{key_v: key, resp_v: self.response()}
+}

@@ -1,0 +1,929 @@
+mod core
+
+// ---------------------------------------------------------------------------
+// Images / Bitmaps and PNG decoding (pure-Nax inflate + filters).
+// `image_t` stores straight (non-premultiplied) RGBA pixels packed as
+// R,G,B,A in u32, matching Color::pack.
+// ---------------------------------------------------------------------------
+
+pub type image_t = struct {
+    int width_v = 0
+    int height_v = 0
+    [u32] pixels = []
+    bool valid_v = false
+}
+
+// CPUI's Bitmap name is available as an alias of image_t.
+pub type bitmap_t = image_t
+
+pub fn image_t.width(self):int { return self.width_v }
+pub fn image_t.height(self):int { return self.height_v }
+pub fn image_t.is_valid(self):bool { return self.valid_v }
+pub fn image_t.size(self):size_t { return size_t.new(self.width_v as f32, self.height_v as f32) }
+
+pub fn image_t.empty():image_t {
+    return image_t{width_v: 0, height_v: 0, pixels: [], valid_v: false}
+}
+
+pub fn image_t.pixel_at(self, int x, int y):color_t {
+    if x < 0 || y < 0 || x >= self.width_v || y >= self.height_v {
+        return color_t{r: 0, g: 0, b: 0, a: 0}
+    }
+    if y * self.width_v + x >= self.pixels.len() {
+        return color_t{r: 0, g: 0, b: 0, a: 0}
+    }
+    return color_t.unpack(self.pixels[y * self.width_v + x])
+}
+
+pub fn image_t.set_pixel(*self, int x, int y, color_t c) {
+    if x < 0 || y < 0 || x >= self.width_v || y >= self.height_v { return }
+    var idx = y * self.width_v + x
+    if idx >= self.pixels.len() { return }
+    self.pixels[idx] = c.pack()
+}
+
+pub fn image_t.from_rgb(int width, int height, [u8] rgb):image_t {
+    if width <= 0 || height <= 0 { return image_t.empty() }
+    var n = width * height
+    if rgb.len() < n * 3 { return image_t.empty() }
+    [u32] px = []
+    for int i = 0; i < n; i += 1 {
+        var c = color_t.rgb(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2])
+        px.push(c.pack())
+    }
+    return image_t{width_v: width, height_v: height, pixels: px, valid_v: true}
+}
+
+pub fn image_t.from_rgba(int width, int height, [u8] rgba):image_t {
+    if width <= 0 || height <= 0 { return image_t.empty() }
+    var n = width * height
+    if rgba.len() < n * 4 { return image_t.empty() }
+    [u32] px = []
+    for int i = 0; i < n; i += 1 {
+        var c = color_t.rgba(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3])
+        px.push(c.pack())
+    }
+    return image_t{width_v: width, height_v: height, pixels: px, valid_v: true}
+}
+
+// Decoder stubs for formats not implemented in the pure-Nax renderer.
+pub fn image_t.from_jpeg([u8] data):image_t? {
+    return null
+}
+
+pub fn image_t.from_webp([u8] data):image_t? {
+    return null
+}
+
+pub fn image_t.from_png([u8] data):image_t? {
+    return decode_png(data)
+}
+
+// ---------------------------------------------------------------------------
+// Bit reader + canonical Huffman decoder for raw DEFLATE (RFC 1951).
+// ---------------------------------------------------------------------------
+
+type bit_reader_t = struct {
+    [u8] data = []
+    int pos = 0
+    int bits_v = 0
+    int nbits = 0
+    bool failed = false
+}
+
+fn br_read(ptr<bit_reader_t> br, int n):int {
+    if n == 0 { return 0 }
+    var val = 0
+    var got = 0
+    for int i = 0; i < n; i += 1 {
+        if br.nbits == 0 {
+            if br.pos >= br.data.len() {
+                br.failed = true
+                return 0
+            }
+            br.bits_v = br.data[br.pos] as int
+            br.pos += 1
+            br.nbits = 8
+        }
+        var bit = br.bits_v & 1
+        br.bits_v = br.bits_v >> 1
+        br.nbits -= 1
+        val = val | (bit << got)
+        got += 1
+    }
+    return val
+}
+
+type huff_t = struct {
+    [int] counts = []
+    [int] first = []
+    [int] base = []
+    [int] syms = []
+    int maxlen = 0
+}
+
+fn huff_build([int] lens):huff_t {
+    int n = lens.len()
+    var maxlen = 0
+    for int i = 0; i < n; i += 1 {
+        if lens[i] > maxlen { maxlen = lens[i] }
+    }
+    if maxlen < 1 || maxlen > 15 {
+        return huff_t{counts: [], first: [], base: [], syms: [], maxlen: 0}
+    }
+    [int] counts = []
+    [int] first = []
+    [int] base = []
+    [int] next = []
+    for int l = 0; l <= maxlen; l += 1 {
+        counts.push(0)
+        first.push(0)
+        base.push(0)
+        next.push(0)
+    }
+    for int i = 0; i < n; i += 1 {
+        var l = lens[i]
+        if l > 0 && l <= maxlen { counts[l] = counts[l] + 1 }
+    }
+    var code = 0
+    var off = 0
+    for int l = 1; l <= maxlen; l += 1 {
+        base[l] = off
+        next[l] = off
+        first[l] = code
+        code = (code + counts[l]) << 1
+        off += counts[l]
+    }
+    [int] syms = []
+    for int i = 0; i < off; i += 1 {
+        syms.push(0)
+    }
+    for int s = 0; s < n; s += 1 {
+        var l2 = lens[s]
+        if l2 > 0 && l2 <= maxlen {
+            var at = next[l2]
+            if at < syms.len() {
+                syms[at] = s
+                next[l2] = at + 1
+            }
+        }
+    }
+    return huff_t{counts: counts, first: first, base: base, syms: syms, maxlen: maxlen}
+}
+
+fn huff_decode(ptr<bit_reader_t> br, huff_t h):int {
+    if h.maxlen <= 0 { return -1 }
+    var code = 0
+    for int l = 1; l <= h.maxlen; l += 1 {
+        var bit = br_read(br, 1)
+        if br.failed { return -1 }
+        code = (code << 1) | bit
+        var cnt = h.counts[l]
+        var f = h.first[l]
+        if code >= f && code - f < cnt {
+            var si = h.base[l] + code - f
+            if si >= 0 && si < h.syms.len() { return h.syms[si] }
+            return -1
+        }
+    }
+    return -1
+}
+
+fn fixed_lit_huff():huff_t {
+    [int] lens = []
+    for int i = 0; i < 288; i += 1 {
+        if i < 144 {
+            lens.push(8)
+        } else if i < 256 {
+            lens.push(9)
+        } else if i < 280 {
+            lens.push(7)
+        } else {
+            lens.push(8)
+        }
+    }
+    return huff_build(lens)
+}
+
+fn fixed_dist_huff():huff_t {
+    [int] lens = []
+    for int i = 0; i < 32; i += 1 {
+        lens.push(5)
+    }
+    return huff_build(lens)
+}
+
+fn inflate_zlib([u8] data):[u8]? {
+    if data.len() < 7 { return null }
+    // zlib CMF/FLG: require deflate method (CM == 8) with 32K window.
+    var cmf = data[0] as int
+    if (cmf & 15) != 8 { return null }
+    var cinfo = (cmf >> 4) & 15
+    if cinfo > 7 { return null }
+    var br = bit_reader_t{data: data, pos: 2, bits_v: 0, nbits: 0, failed: false}
+    [int] len_base = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+    [int] len_extra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+    [int] dist_base = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+    [int] dist_extra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+    [int] cl_order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+    var fixed_lit = fixed_lit_huff()
+    var fixed_dist = fixed_dist_huff()
+    [u8] out = []
+    var done = false
+    for int guard = 0; guard < 1000000; guard += 1 {
+        if done { break }
+        var bfinal = br_read(&br, 1)
+        var btype = br_read(&br, 2)
+        if br.failed { break }
+        if btype == 0 {
+            // Stored block: discard the rest of the current payload byte.
+            br.nbits = 0
+            br.bits_v = 0
+            var lenb = br_read(&br, 16)
+            var nlenb = br_read(&br, 16)
+            if br.failed { break }
+            var lval = lenb & 65535
+            var nlval = nlenb & 65535
+            if ((nlval ^ 65535) & 65535) != lval {
+                br.failed = true
+                break
+            }
+            if br.pos + lval > br.data.len() {
+                br.failed = true
+                break
+            }
+            for int i = 0; i < lval; i += 1 {
+                out.push(br.data[br.pos])
+                br.pos += 1
+            }
+            if bfinal != 0 { done = true }
+        } else if btype == 1 || btype == 2 {
+            var lit_h = fixed_lit
+            var dist_h = fixed_dist
+            if btype == 2 {
+                var hlit = br_read(&br, 5) + 257
+                var hdist = br_read(&br, 5) + 1
+                var hclen = br_read(&br, 4) + 4
+                if br.failed { break }
+                var total_len = hlit + hdist
+                [int] cl_lens = []
+                for int c0 = 0; c0 < 19; c0 += 1 {
+                    cl_lens.push(0)
+                }
+                for int ci = 0; ci < hclen; ci += 1 {
+                    if ci < cl_order.len() {
+                        cl_lens[cl_order[ci]] = br_read(&br, 3)
+                    } else {
+                        br.failed = true
+                        break
+                    }
+                }
+                var cl_h = huff_build(cl_lens)
+                if cl_h.maxlen == 0 { br.failed = true }
+                [int] lens = []
+                for int li = 0; li < total_len; li += 1 {
+                    lens.push(0)
+                }
+                var li_pos = 0
+                for int step = 0; step < total_len; step += 1 {
+                    if li_pos >= total_len { break }
+                    var sym = huff_decode(&br, cl_h)
+                    if sym < 0 || br.failed { br.failed = true; break }
+                    if sym <= 15 {
+                        lens[li_pos] = sym
+                        li_pos += 1
+                    } else if sym == 16 {
+                        if li_pos == 0 { br.failed = true; break }
+                        var prev = lens[li_pos - 1]
+                        var rep = 3 + br_read(&br, 2)
+                        for int r = 0; r < rep; r += 1 {
+                            if li_pos < total_len {
+                                lens[li_pos] = prev
+                                li_pos += 1
+                            } else {
+                                br.failed = true
+                            }
+                        }
+                    } else if sym == 17 {
+                        var rep17 = 3 + br_read(&br, 3)
+                        for int r17 = 0; r17 < rep17; r17 += 1 {
+                            if li_pos < total_len {
+                                lens[li_pos] = 0
+                                li_pos += 1
+                            } else {
+                                br.failed = true
+                            }
+                        }
+                    } else if sym == 18 {
+                        var rep18 = 11 + br_read(&br, 7)
+                        for int r18 = 0; r18 < rep18; r18 += 1 {
+                            if li_pos < total_len {
+                                lens[li_pos] = 0
+                                li_pos += 1
+                            } else {
+                                br.failed = true
+                            }
+                        }
+                    } else {
+                        br.failed = true
+                        break
+                    }
+                }
+                if br.failed { break }
+                [int] lit_lens = []
+                for int i0 = 0; i0 < hlit; i0 += 1 {
+                    lit_lens.push(lens[i0])
+                }
+                [int] dist_lens = []
+                for int i1 = 0; i1 < hdist; i1 += 1 {
+                    if hlit + i1 < lens.len() {
+                        dist_lens.push(lens[hlit + i1])
+                    } else {
+                        dist_lens.push(0)
+                    }
+                }
+                lit_h = huff_build(lit_lens)
+                dist_h = huff_build(dist_lens)
+            }
+            var block_done = false
+            for int guard2 = 0; guard2 < 100000000; guard2 += 1 {
+                if block_done || br.failed { break }
+                var sym2 = huff_decode(&br, lit_h)
+                if sym2 < 0 || br.failed { br.failed = true; break }
+                if sym2 < 256 {
+                    out.push(sym2 as u8)
+                } else if sym2 == 256 {
+                    block_done = true
+                } else if sym2 <= 285 {
+                    var li2 = sym2 - 257
+                    if li2 < 0 || li2 >= len_base.len() {
+                        br.failed = true
+                        break
+                    }
+                    var clen = len_base[li2] + br_read(&br, len_extra[li2])
+                    var dsym = huff_decode(&br, dist_h)
+                    if dsym < 0 || br.failed || dsym >= dist_base.len() {
+                        br.failed = true
+                        break
+                    }
+                    var dist = dist_base[dsym] + br_read(&br, dist_extra[dsym])
+                    if dist <= 0 || dist > out.len() {
+                        br.failed = true
+                        break
+                    }
+                    var start = out.len() - dist
+                    for int k = 0; k < clen; k += 1 {
+                        out.push(out[start + k])
+                    }
+                } else {
+                    br.failed = true
+                    break
+                }
+            }
+            if br.failed { break }
+            if bfinal != 0 { done = true }
+        } else {
+            br.failed = true
+            break
+        }
+    }
+    if br.failed || !done { return null }
+    return out
+}
+
+// ---------------------------------------------------------------------------
+// PNG chunk parsing, unfiltering and color conversion.
+// ---------------------------------------------------------------------------
+
+fn be32([u8] b, int p):int {
+    if p + 3 >= b.len() { return 0 }
+    var a0 = b[p] as int
+    var a1 = b[p + 1] as int
+    var a2 = b[p + 2] as int
+    var a3 = b[p + 3] as int
+    return (a0 << 24) | (a1 << 16) | (a2 << 8) | a3
+}
+
+fn abs_i(int v):int {
+    if v < 0 { return -v }
+    return v
+}
+
+fn paeth_predictor(int a, int b, int c):int {
+    var p = a + b - c
+    var pa = abs_i(p - a)
+    var pb = abs_i(p - b)
+    var pc = abs_i(p - c)
+    if pa <= pb && pa <= pc { return a }
+    if pb <= pc { return b }
+    return c
+}
+
+fn png_unfilter([u8] raw, int h, int stride, int bpp):[u8]? {
+    var expected = h * (stride + 1)
+    if raw.len() < expected { return null }
+    [u8] out = []
+    [u8] prev = []
+    for int i = 0; i < stride; i += 1 {
+        prev.push(0)
+    }
+    for int y = 0; y < h; y += 1 {
+        var rp = y * (stride + 1)
+        var ft = raw[rp] as int
+        [u8] row = []
+        for int x = 0; x < stride; x += 1 {
+            var rb = raw[rp + 1 + x] as int
+            var a = 0
+            if x >= bpp { a = row[x - bpp] as int }
+            var b = 0
+            if y > 0 { b = prev[x] as int }
+            var c = 0
+            if y > 0 && x >= bpp { c = prev[x - bpp] as int }
+            var val = rb
+            if ft == 1 {
+                val = rb + a
+            } else if ft == 2 {
+                val = rb + b
+            } else if ft == 3 {
+                val = rb + (a + b) / 2
+            } else if ft == 4 {
+                val = rb + paeth_predictor(a, b, c)
+            } else if ft == 0 {
+                val = rb
+            } else {
+                return null
+            }
+            row.push((val & 255) as u8)
+        }
+        for int x2 = 0; x2 < stride; x2 += 1 {
+            out.push(row[x2])
+        }
+        prev = row
+    }
+    return out
+}
+
+fn png_scale_low(int sample, int bits):int {
+    if bits == 1 { return sample * 255 }
+    if bits == 2 { return sample * 85 }
+    if bits == 4 { return sample * 17 }
+    if sample > 255 { return 255 }
+    return sample
+}
+
+fn png_color_channels(int color_type):int {
+    if color_type == 0 { return 1 }
+    if color_type == 2 { return 3 }
+    if color_type == 3 { return 1 }
+    if color_type == 4 { return 2 }
+    if color_type == 6 { return 4 }
+    return 0
+}
+
+pub fn decode_png([u8] data):image_t? {
+    if data.len() < 33 { return null }
+    // PNG signature.
+    if (data[0] as int) != 137 || (data[1] as int) != 80 || (data[2] as int) != 78 || (data[3] as int) != 71 {
+        return null
+    }
+    var width = 0
+    var height = 0
+    var bit_depth = 0
+    var color_type = 0
+    var interlace = 0
+    var have_ihdr = false
+    [u8] idat = []
+    [u8] plte = []
+    [u8] trns = []
+    var pos = 8
+    for int guard = 0; guard < 100000; guard += 1 {
+        if pos + 8 > data.len() { break }
+        if pos + 12 > data.len() { break }
+        var clen = be32(data, pos)
+        var off = pos + 8
+        var end = off + clen
+        if end + 4 > data.len() { break }
+        if clen < 0 || clen > 100000000 { return null }
+        var t0 = data[pos + 4] as int
+        var t1 = data[pos + 5] as int
+        var t2 = data[pos + 6] as int
+        var t3 = data[pos + 7] as int
+        if t0 == 73 && t1 == 72 && t2 == 68 && t3 == 82 {
+            if clen < 13 { return null }
+            width = be32(data, off)
+            height = be32(data, off + 4)
+            bit_depth = data[off + 8] as int
+            color_type = data[off + 9] as int
+            interlace = data[off + 12] as int
+            have_ihdr = true
+        } else if t0 == 80 && t1 == 76 && t2 == 84 && t3 == 69 {
+            for int pi = 0; pi < clen; pi += 1 {
+                plte.push(data[off + pi])
+            }
+        } else if t0 == 116 && t1 == 82 && t2 == 78 && t3 == 83 {
+            for int ti = 0; ti < clen; ti += 1 {
+                trns.push(data[off + ti])
+            }
+        } else if t0 == 73 && t1 == 68 && t2 == 65 && t3 == 84 {
+            for int ii = 0; ii < clen; ii += 1 {
+                idat.push(data[off + ii])
+            }
+        } else if t0 == 73 && t1 == 69 && t2 == 78 && t3 == 68 {
+            break
+        }
+        pos = end + 4
+    }
+    if !have_ihdr || width <= 0 || height <= 0 { return null }
+    if width > 20000 || height > 20000 { return null }
+    if width * height > 120000000 { return null }
+    if interlace != 0 { return null }
+    if bit_depth != 1 && bit_depth != 2 && bit_depth != 4 && bit_depth != 8 && bit_depth != 16 { return null }
+    var channels = png_color_channels(color_type)
+    if channels == 0 { return null }
+    if color_type == 3 && bit_depth == 16 { return null }
+    var inflated = inflate_zlib(idat)
+    if inflated is null { return null }
+    var raw = inflated as [u8]
+    var bits_per_pixel = channels * bit_depth
+    var bpp = (bits_per_pixel + 7) / 8
+    if bpp < 1 { bpp = 1 }
+    var stride = (width * bits_per_pixel + 7) / 8
+    var unf = png_unfilter(raw, height, stride, bpp)
+    if unf is null { return null }
+    var rows = unf as [u8]
+    [u32] px = []
+    for int i0 = 0; i0 < width * height; i0 += 1 {
+        px.push(0 as u32)
+    }
+    var out = image_t{width_v: width, height_v: height, pixels: px, valid_v: true}
+    for int y = 0; y < height; y += 1 {
+        var rowbase = y * stride
+        for int x = 0; x < width; x += 1 {
+            var r = 0
+            var g = 0
+            var b = 0
+            var a = 255
+            if bit_depth == 8 {
+                if color_type == 0 {
+                    var gray = rows[rowbase + x] as int
+                    r = gray
+                    g = gray
+                    b = gray
+                    if trns.len() >= 2 {
+                        var key = trns[1] as int
+                        if gray == key { a = 0 }
+                    }
+                } else if color_type == 2 {
+                    r = rows[rowbase + x * 3] as int
+                    g = rows[rowbase + x * 3 + 1] as int
+                    b = rows[rowbase + x * 3 + 2] as int
+                    if trns.len() >= 6 {
+                        if r == (trns[1] as int) && g == (trns[3] as int) && b == (trns[5] as int) { a = 0 }
+                    }
+                } else if color_type == 3 {
+                    var idx = rows[rowbase + x] as int
+                    if idx * 3 + 2 < plte.len() {
+                        r = plte[idx * 3] as int
+                        g = plte[idx * 3 + 1] as int
+                        b = plte[idx * 3 + 2] as int
+                    }
+                    if idx < trns.len() { a = trns[idx] as int }
+                } else if color_type == 4 {
+                    var gv = rows[rowbase + x * 2] as int
+                    r = gv
+                    g = gv
+                    b = gv
+                    a = rows[rowbase + x * 2 + 1] as int
+                } else if color_type == 6 {
+                    r = rows[rowbase + x * 4] as int
+                    g = rows[rowbase + x * 4 + 1] as int
+                    b = rows[rowbase + x * 4 + 2] as int
+                    a = rows[rowbase + x * 4 + 3] as int
+                }
+            } else if bit_depth == 16 {
+                var step = channels * 2
+                var base2 = rowbase + x * step
+                if color_type == 0 {
+                    var gray16 = rows[base2] as int
+                    r = gray16
+                    g = gray16
+                    b = gray16
+                } else if color_type == 2 {
+                    r = rows[base2] as int
+                    g = rows[base2 + 2] as int
+                    b = rows[base2 + 4] as int
+                } else if color_type == 4 {
+                    var gv2 = rows[base2] as int
+                    r = gv2
+                    g = gv2
+                    b = gv2
+                    a = rows[base2 + 2] as int
+                } else if color_type == 6 {
+                    r = rows[base2] as int
+                    g = rows[base2 + 2] as int
+                    b = rows[base2 + 4] as int
+                    a = rows[base2 + 6] as int
+                }
+            } else {
+                // Sub-byte depth: grayscale or palette index, MSB-first packing.
+                var bitpos = x * bit_depth
+                var byte_i = rowbase + bitpos / 8
+                var shift = 8 - bit_depth - (bitpos % 8)
+                var sample = 0
+                if byte_i < rows.len() {
+                    sample = ((rows[byte_i] as int) >> shift) & ((1 << bit_depth) - 1)
+                }
+                if color_type == 0 {
+                    var sv = png_scale_low(sample, bit_depth)
+                    r = sv
+                    g = sv
+                    b = sv
+                } else if color_type == 3 {
+                    if sample * 3 + 2 < plte.len() {
+                        r = plte[sample * 3] as int
+                        g = plte[sample * 3 + 1] as int
+                        b = plte[sample * 3 + 2] as int
+                    }
+                    if sample < trns.len() { a = trns[sample] as int }
+                }
+            }
+            var c = color_t.rgba(r as u8, g as u8, b as u8, a as u8)
+            out.pixels[y * width + x] = c.pack()
+        }
+    }
+    return out
+}
+
+// ---------------------------------------------------------------------------
+// Scaling, cropping and direct pixel access.
+// ---------------------------------------------------------------------------
+
+fn image_lerp_channel(int c00, int c10, int c01, int c11, f32 tx, f32 ty):int {
+    var top = c00 as f32 * (1.0 as f32 - tx) + c10 as f32 * tx
+    var bot = c01 as f32 * (1.0 as f32 - tx) + c11 as f32 * tx
+    var v = top * (1.0 as f32 - ty) + bot * ty
+    if v < 0.0 { v = 0.0 }
+    if v > 255.0 { v = 255.0 }
+    return (v + 0.5) as int
+}
+
+pub fn image_t.scale_nearest(self, int new_w, int new_h):image_t {
+    if new_w <= 0 || new_h <= 0 || !self.valid_v || self.width_v <= 0 || self.height_v <= 0 {
+        return image_t.empty()
+    }
+    // Preallocate and assign by index: Nax may overwrite the last element when
+    // an array populated by push() inside nested loops is returned in a struct.
+    [u32] out = []
+    var count = new_w * new_h
+    for int i = 0; i < count; i += 1 {
+        out.push(0 as u32)
+    }
+    var sx = self.width_v as f32 / new_w as f32
+    var sy = self.height_v as f32 / new_h as f32
+    for int y = 0; y < new_h; y += 1 {
+        var src_y = (y as f32 * sy) as int
+        if src_y >= self.height_v { src_y = self.height_v - 1 }
+        if src_y < 0 { src_y = 0 }
+        for int x = 0; x < new_w; x += 1 {
+            var src_x = (x as f32 * sx) as int
+            if src_x >= self.width_v { src_x = self.width_v - 1 }
+            if src_x < 0 { src_x = 0 }
+            out[y * new_w + x] = self.pixels[src_y * self.width_v + src_x]
+        }
+    }
+    return image_t{width_v: new_w, height_v: new_h, pixels: out, valid_v: true}
+}
+
+pub fn image_t.scale_bilinear(self, int new_w, int new_h):image_t {
+    if new_w <= 0 || new_h <= 0 || !self.valid_v || self.width_v <= 0 || self.height_v <= 0 {
+        return image_t.empty()
+    }
+    [u32] out = []
+    var count = new_w * new_h
+    for int i = 0; i < count; i += 1 {
+        out.push(0 as u32)
+    }
+    var sx = self.width_v as f32 / new_w as f32
+    var sy = self.height_v as f32 / new_h as f32
+    for int y = 0; y < new_h; y += 1 {
+        var fy = ((y as f32 + 0.5 as f32) * sy) - 0.5 as f32
+        var y0 = fy as int
+        if fy < y0 as f32 { y0 -= 1 }
+        var ty = fy - y0 as f32
+        if y0 < 0 { y0 = 0; ty = 0.0 }
+        var y1 = y0 + 1
+        if y1 >= self.height_v { y1 = self.height_v - 1; ty = 0.0 }
+        for int x = 0; x < new_w; x += 1 {
+            var fx = ((x as f32 + 0.5 as f32) * sx) - 0.5 as f32
+            var x0 = fx as int
+            if fx < x0 as f32 { x0 -= 1 }
+            var tx = fx - x0 as f32
+            if x0 < 0 { x0 = 0; tx = 0.0 }
+            var x1 = x0 + 1
+            if x1 >= self.width_v { x1 = self.width_v - 1; tx = 0.0 }
+            var c00 = self.pixel_at(x0, y0)
+            var c10 = self.pixel_at(x1, y0)
+            var c01 = self.pixel_at(x0, y1)
+            var c11 = self.pixel_at(x1, y1)
+            var r = image_lerp_channel(c00.r as int, c10.r as int, c01.r as int, c11.r as int, tx, ty)
+            var g = image_lerp_channel(c00.g as int, c10.g as int, c01.g as int, c11.g as int, tx, ty)
+            var b = image_lerp_channel(c00.b as int, c10.b as int, c01.b as int, c11.b as int, tx, ty)
+            var a = image_lerp_channel(c00.a as int, c10.a as int, c01.a as int, c11.a as int, tx, ty)
+            out[y * new_w + x] = color_t.rgba(r as u8, g as u8, b as u8, a as u8).pack()
+        }
+    }
+    return image_t{width_v: new_w, height_v: new_h, pixels: out, valid_v: true}
+}
+
+pub fn image_t.scale(self, int new_w, int new_h, bool bilinear):image_t {
+    if bilinear { return self.scale_bilinear(new_w, new_h) }
+    return self.scale_nearest(new_w, new_h)
+}
+
+pub fn image_t.resize(self, f32 scale_factor, bool bilinear):image_t {
+    var sf = scale_factor
+    if sf <= 0.0 { return image_t.empty() }
+    var nw = (self.width_v as f32 * sf + 0.5) as int
+    var nh = (self.height_v as f32 * sf + 0.5) as int
+    if nw < 1 { nw = 1 }
+    if nh < 1 { nh = 1 }
+    return self.scale(nw, nh, bilinear)
+}
+
+pub fn image_t.crop(self, int x0, int y0, int cw, int ch):image_t {
+    if !self.valid_v || cw <= 0 || ch <= 0 { return image_t.empty() }
+    [u32] out = []
+    for int i = 0; i < cw * ch; i += 1 {
+        out.push(0 as u32)
+    }
+    var out_img = image_t{width_v: cw, height_v: ch, pixels: out, valid_v: true}
+    for int y = 0; y < ch; y += 1 {
+        for int x = 0; x < cw; x += 1 {
+            var sx = x + x0
+            var sy = y + y0
+            if sx >= 0 && sy >= 0 && sx < self.width_v && sy < self.height_v {
+                out_img.pixels[y * cw + x] = self.pixels[sy * self.width_v + sx]
+            }
+        }
+    }
+    return out_img
+}
+
+// ---------------------------------------------------------------------------
+// Canvas blitting (scaled, clipped, optional rounded corners / opacity).
+// ---------------------------------------------------------------------------
+
+pub fn canvas_t.draw_image(*self, image_t img, rect_t dst, rect_t src_box, corners_t corners, bool rounded_clip, f32 opacity, bool bilinear) {
+    if !img.valid_v || img.width_v <= 0 || img.height_v <= 0 { return }
+    if dst.w <= 0.0 || dst.h <= 0.0 { return }
+    var opa = opacity
+    if opa < 0.0 { opa = 0.0 }
+    if opa > 1.0 { opa = 1.0 }
+    if opa <= 0.0 { return }
+    var src = src_box
+    if src.w <= 0.0 || src.h <= 0.0 {
+        src = rect_t.new(0.0, 0.0, img.width_v as f32, img.height_v as f32)
+    }
+    var clip = self.bounds_clip()
+    var dr = dst.intersect(clip)
+    if dr.w <= 0.0 || dr.h <= 0.0 { return }
+    var ix0 = floor_i(dr.x)
+    var iy0 = floor_i(dr.y)
+    var ix1 = ceil_i(dr.right())
+    var iy1 = ceil_i(dr.bottom())
+    if ix0 < 0 { ix0 = 0 }
+    if iy0 < 0 { iy0 = 0 }
+    if ix1 > self.width_v { ix1 = self.width_v }
+    if iy1 > self.height_v { iy1 = self.height_v }
+    for int y = iy0; y < iy1; y += 1 {
+        var py = y as f32 + 0.5
+        for int x = ix0; x < ix1; x += 1 {
+            var px = x as f32 + 0.5
+            var cov = 1.0 as f32
+            if rounded_clip {
+                var sdf = rounded_sdf(dst, corners, px, py)
+                cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
+                if cov <= 0.0 { continue }
+            }
+            cov = cov * opa
+            if cov <= 0.0 { continue }
+            var u = (px - dst.x) / dst.w
+            var v = (py - dst.y) / dst.h
+            var sx_f = src.x + u * src.w
+            var sy_f = src.y + v * src.h
+            var col = color_t{r: 0, g: 0, b: 0, a: 0}
+            if bilinear {
+                var fx = sx_f - 0.5 as f32
+                var x0 = fx as int
+                if fx < x0 as f32 { x0 -= 1 }
+                var tx = fx - x0 as f32
+                if x0 < 0 { x0 = 0; tx = 0.0 }
+                var x1 = x0 + 1
+                if x1 >= img.width_v { x1 = img.width_v - 1; tx = 0.0 }
+                if x0 >= img.width_v { x0 = img.width_v - 1 }
+                var fy = sy_f - 0.5 as f32
+                var y0 = fy as int
+                if fy < y0 as f32 { y0 -= 1 }
+                var ty = fy - y0 as f32
+                if y0 < 0 { y0 = 0; ty = 0.0 }
+                var y1 = y0 + 1
+                if y1 >= img.height_v { y1 = img.height_v - 1; ty = 0.0 }
+                if y0 >= img.height_v { y0 = img.height_v - 1 }
+                var c00 = img.pixel_at(x0, y0)
+                var c10 = img.pixel_at(x1, y0)
+                var c01 = img.pixel_at(x0, y1)
+                var c11 = img.pixel_at(x1, y1)
+                var lr = image_lerp_channel(c00.r as int, c10.r as int, c01.r as int, c11.r as int, tx, ty)
+                var lg = image_lerp_channel(c00.g as int, c10.g as int, c01.g as int, c11.g as int, tx, ty)
+                var lb = image_lerp_channel(c00.b as int, c10.b as int, c01.b as int, c11.b as int, tx, ty)
+                var la = image_lerp_channel(c00.a as int, c10.a as int, c01.a as int, c11.a as int, tx, ty)
+                col = color_t.rgba(lr as u8, lg as u8, lb as u8, la as u8)
+            } else {
+                var nx = sx_f as int
+                if sx_f < nx as f32 { nx -= 1 }
+                var ny = sy_f as int
+                if sy_f < ny as f32 { ny -= 1 }
+                if nx < 0 { nx = 0 }
+                if ny < 0 { ny = 0 }
+                if nx >= img.width_v { nx = img.width_v - 1 }
+                if ny >= img.height_v { ny = img.height_v - 1 }
+                col = img.pixel_at(nx, ny)
+            }
+            if col.a as int <= 0 { continue }
+            self.blend_at(x, y, col, cov)
+        }
+    }
+}
+
+pub fn canvas_t.blit_image(*self, image_t img, rect_t dst, f32 opacity) {
+    self.draw_image(img, dst, rect_t{}, corners_t{}, false, opacity, false)
+}
+
+// ---------------------------------------------------------------------------
+// Frame image drawing wrappers (logical -> physical scaling) and clipboard
+// image values. Bitmap pixels are straight RGBA; canvases are premultiplied.
+// ---------------------------------------------------------------------------
+
+pub fn frame_t.draw_image(*self, image_t img, rect_t rect, bool bilinear, f32 radius, bool rounded, f32 opacity) {
+    var c = self.canvas_p as ptr<canvas_t>
+    var s = self.scale_v
+    var dst = rect_t.new(rect.x * s, rect.y * s, rect.w * s, rect.h * s)
+    var corners = corners_t.new(radius * s)
+    c.draw_image(img, dst, rect_t{}, corners, rounded, opacity, bilinear)
+}
+
+pub fn frame_t.image(*self, image_t img, rect_t rect) {
+    self.draw_image(img, rect, false, 0.0, false, 1.0)
+}
+
+pub fn frame_t.image_rounded(*self, image_t img, rect_t rect, f32 radius, bool bilinear) {
+    self.draw_image(img, rect, bilinear, radius, true, 1.0)
+}
+
+pub fn frame_t.blit_image(*self, image_t img, rect_t dst, f32 opacity) {
+    self.draw_image(img, dst, false, 0.0, false, opacity)
+}
+
+pub type clipboard_image_t = struct {
+    int width_v = 0
+    int height_v = 0
+    [u8] png_v = []
+    bool valid_v = false
+}
+
+pub fn clipboard_image_t.from_png([u8] bytes):clipboard_image_t {
+    var img = decode_png(bytes)
+    if img is null {
+        return clipboard_image_t{width_v: 0, height_v: 0, png_v: [], valid_v: false}
+    }
+    var im = img as image_t
+    return clipboard_image_t{width_v: im.width_v, height_v: im.height_v, png_v: bytes, valid_v: true}
+}
+
+pub fn clipboard_image_t.from_bitmap(image_t img):clipboard_image_t {
+    if !img.valid_v || img.width_v <= 0 || img.height_v <= 0 {
+        return clipboard_image_t{width_v: 0, height_v: 0, png_v: [], valid_v: false}
+    }
+    var cv = canvas_t.new(img.width_v, img.height_v)
+    for int y = 0; y < img.height_v; y += 1 {
+        for int x = 0; x < img.width_v; x += 1 {
+            var c = img.pixel_at(x, y)
+            cv.pixels[y * img.width_v + x] = color_t.premul(c, 1.0)
+        }
+    }
+    var bytes = png_encode(cv)
+    return clipboard_image_t{width_v: img.width_v, height_v: img.height_v, png_v: bytes, valid_v: true}
+}
+
+pub fn clipboard_image_t.width(self):int { return self.width_v }
+pub fn clipboard_image_t.height(self):int { return self.height_v }
+pub fn clipboard_image_t.png(self):[u8] { return self.png_v }
+pub fn clipboard_image_t.size(self):size_t { return size_t.new(self.width_v as f32, self.height_v as f32) }
+pub fn clipboard_image_t.is_valid(self):bool { return self.valid_v }
+pub fn clipboard_image_t.is_empty(self):bool { return self.png_v.len() == 0 }
+
+pub fn clipboard_image_t.to_image(self):image_t {
+    var img = decode_png(self.png_v)
+    if img is null { return image_t.empty() }
+    return img as image_t
+}

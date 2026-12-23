@@ -1,0 +1,773 @@
+mod ui
+
+import fmt
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// FrameOutput and Context (ports context.rs, headless software renderer).
+// ---------------------------------------------------------------------------
+
+pub type frame_output_t = struct {
+    bool drawn_v = false
+    bool repaint_v = false
+    bool ime_v = false
+    bool has_ime_area_v = false
+    core.rect_t ime_area_v = core.rect_t{}
+    f32 damaged_v = 0.0
+    bool has_wake_v = false
+    f64 wake_v = 0.0
+    core.cursor_icon_t cursor_v = core.cursor_icon_t.ARROW
+    bool has_clipboard_v = false
+    string clipboard_text_v = ''
+    bool has_clipboard_image_v = false
+    string clipboard_image_v = ''
+    [u8] clipboard_image_png_v = []
+    int clipboard_image_w_v = 0
+    int clipboard_image_h_v = 0
+    [core.rect_t] dirty_rects_v = []
+    bool has_title_v = false
+    string title_v = ''
+    bool has_fullscreen_v = false
+    bool fullscreen_v = false
+    bool has_always_on_top_v = false
+    bool always_on_top_v = false
+    bool has_decorations_v = false
+    bool decorations_v = false
+    bool has_click_through_v = false
+    bool click_through_v = false
+    bool has_window_pos_v = false
+    f32 window_x_v = 0.0
+    f32 window_y_v = 0.0
+    bool has_window_size_v = false
+    f32 window_w_v = 0.0
+    f32 window_h_v = 0.0
+    bool minimize_window_v = false
+    bool has_window_maximized_v = false
+    bool window_maximized_v = false
+    bool focus_window_v = false
+    bool drag_window_v = false
+    bool title_bar_double_click_v = false
+    bool quit_v = false
+    bool close_window_v = false
+    bool request_close_v = false
+    bool hide_window_v = false
+    [window_t] open_windows_v = []
+    [open_req_t] open_requests_v = []
+}
+
+pub fn frame_output_t.drawn(self):bool { return self.drawn_v }
+pub fn frame_output_t.repaint(self):bool { return self.repaint_v }
+pub fn frame_output_t.ime(self):bool { return self.ime_v }
+pub fn frame_output_t.has_ime_area(self):bool { return self.has_ime_area_v }
+pub fn frame_output_t.ime_area(self):core.rect_t { return self.ime_area_v }
+pub fn frame_output_t.damaged(self):f32 { return self.damaged_v }
+pub fn frame_output_t.has_wake(self):bool { return self.has_wake_v }
+pub fn frame_output_t.wake(self):f64 { return self.wake_v }
+pub fn frame_output_t.cursor(self):core.cursor_icon_t { return self.cursor_v }
+pub fn frame_output_t.has_clipboard(self):bool { return self.has_clipboard_v }
+pub fn frame_output_t.clipboard(self):string { return self.clipboard_text_v }
+pub fn frame_output_t.clipboard_text(self):string { return self.clipboard_text_v }
+pub fn frame_output_t.has_clipboard_image(self):bool { return self.has_clipboard_image_v }
+pub fn frame_output_t.clipboard_image(self):string { return self.clipboard_image_v }
+pub fn frame_output_t.clipboard_image_png(self):[u8] { return self.clipboard_image_png_v }
+pub fn frame_output_t.clipboard_image_width(self):int { return self.clipboard_image_w_v }
+pub fn frame_output_t.clipboard_image_height(self):int { return self.clipboard_image_h_v }
+pub fn frame_output_t.dirty_rects(self):[core.rect_t] { return self.dirty_rects_v }
+pub fn frame_output_t.dirty_count(self):int { return self.dirty_rects_v.len() }
+pub fn frame_output_t.has_title(self):bool { return self.has_title_v }
+pub fn frame_output_t.title(self):string { return self.title_v }
+pub fn frame_output_t.has_fullscreen(self):bool { return self.has_fullscreen_v }
+pub fn frame_output_t.fullscreen(self):bool { return self.fullscreen_v }
+pub fn frame_output_t.has_always_on_top(self):bool { return self.has_always_on_top_v }
+pub fn frame_output_t.always_on_top(self):bool { return self.always_on_top_v }
+pub fn frame_output_t.has_decorations(self):bool { return self.has_decorations_v }
+pub fn frame_output_t.decorations(self):bool { return self.decorations_v }
+pub fn frame_output_t.has_click_through(self):bool { return self.has_click_through_v }
+pub fn frame_output_t.click_through(self):bool { return self.click_through_v }
+pub fn frame_output_t.has_window_position(self):bool { return self.has_window_pos_v }
+pub fn frame_output_t.window_x(self):f32 { return self.window_x_v }
+pub fn frame_output_t.window_y(self):f32 { return self.window_y_v }
+pub fn frame_output_t.has_window_size(self):bool { return self.has_window_size_v }
+pub fn frame_output_t.window_w(self):f32 { return self.window_w_v }
+pub fn frame_output_t.window_h(self):f32 { return self.window_h_v }
+pub fn frame_output_t.minimize_window(self):bool { return self.minimize_window_v }
+pub fn frame_output_t.has_window_maximized(self):bool { return self.has_window_maximized_v }
+pub fn frame_output_t.window_maximized(self):bool { return self.window_maximized_v }
+pub fn frame_output_t.focus_window(self):bool { return self.focus_window_v }
+pub fn frame_output_t.drag_window(self):bool { return self.drag_window_v }
+pub fn frame_output_t.title_bar_double_click(self):bool { return self.title_bar_double_click_v }
+pub fn frame_output_t.quit(self):bool { return self.quit_v }
+pub fn frame_output_t.close_window(self):bool { return self.close_window_v }
+pub fn frame_output_t.request_close(self):bool { return self.request_close_v }
+pub fn frame_output_t.hide_window(self):bool { return self.hide_window_v }
+pub fn frame_output_t.open_windows(self):[window_t] { return self.open_windows_v }
+pub fn frame_output_t.open_requests(self):[open_req_t] { return self.open_requests_v }
+
+fn bit_i(bool on):int {
+    if on { return 1 }
+    return 0
+}
+
+fn node_paint_key(node_t n):string {
+    var key = n.text + '|' + n.label + '|' + n.placeholder + '|' + n.input_value_v
+    key = key + '|' + n.icon_name + '|' + n.value_v + '|' + n.title_text_v + '|' + n.description_v + '|' + n.badge_text_v + '|' + n.shortcut_v + '|' + n.key_v
+    key = key + fmt.sprintf('|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f', n.slider_value_v, n.progress_value_v, n.progress_max_v, n.style.opacity_v, n.image_opacity_v, n.scroll_offset_v, n.scroll_content_v, n.scroll_view_v)
+    // Hover/press/focus only alter painting for nodes that react to pointer or
+    // keyboard focus; non-interactive containers must not dirty the whole tree.
+    var hov_i = 0
+    var press_i = 0
+    var foc_i = 0
+    var ring_i = 0
+    if n.interactive_v || n.focusable_v || n.track_pointer_v {
+        hov_i = bit_i(n.resp_v.hovered_v)
+        press_i = bit_i(n.resp_v.pressed_v)
+        foc_i = bit_i(n.resp_v.focused_v)
+        ring_i = bit_i(n.resp_v.focus_ring_v)
+    }
+    key = key + fmt.sprintf('|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d', bit_i(n.disabled_v), hov_i, press_i, foc_i, ring_i, bit_i(n.loading_v), bit_i(n.icon_only_v), bit_i(n.checked_v), bit_i(n.selected_v), bit_i(n.open_v))
+    key = key + fmt.sprintf('|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d', bit_i(n.current_v), bit_i(n.active_item_v), bit_i(n.danger_v), bit_i(n.hidden_v), bit_i(n.muted_v), bit_i(n.underline_v), bit_i(n.line_through_v), bit_i(n.has_image_v), bit_i(n.image_bilinear_v), bit_i(n.has_aria_range_v))
+    key = key + fmt.sprintf('|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d', n.button_variant_v, n.image_fit_v, n.revision_v, n.custom_tag_v, bit_i(n.custom_opaque_v), bit_i(n.track_pointer_v), bit_i(n.canvas_ime_v), bit_i(n.wrap_v), bit_i(n.has_children_v), n.tone_v)
+    key = key + fmt.sprintf('|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f', n.text_size_v, n.line_height_v, n.letter_spacing_v, n.style.radius.tl, n.style.radius.tr, n.style.radius.br, n.style.radius.bl, n.style.border_w, n.style.ring_w)
+    key = key + fmt.sprintf('|%d|%d|%d|%d|%d|%d|%d|%d', n.style.bg_v.pack() as int, n.style.border_color.pack() as int, n.style.text_color_v.pack() as int, n.style.ring_color.pack() as int, n.style.padding_v.top as int, n.style.padding_v.right as int, n.style.padding_v.bottom as int, n.style.padding_v.left as int)
+    key = key + fmt.sprintf('|%d|%d|%d|%d|%d|%d|%d|%d', bit_i(n.style.has_bg), bit_i(n.style.has_border), bit_i(n.style.has_bg_gradient), bit_i(n.style.overflow_hidden_v), bit_i(n.style.has_text_color), bit_i(n.style.text_muted), bit_i(n.style.italic_v), bit_i(n.style.mono_v))
+    var bs_i = 0
+    if n.style.border_style == core.border_style_t.DASHED { bs_i = 1 }
+    if n.style.border_style == core.border_style_t.DOTTED { bs_i = 2 }
+    var weight_i = 0
+    if n.style.weight == core.font_weight_t.MEDIUM { weight_i = 1 }
+    if n.style.weight == core.font_weight_t.SEMIBOLD { weight_i = 2 }
+    if n.style.weight == core.font_weight_t.BOLD { weight_i = 3 }
+    if n.weight_v == core.font_weight_t.MEDIUM { weight_i = 4 }
+    if n.weight_v == core.font_weight_t.SEMIBOLD { weight_i = 5 }
+    if n.weight_v == core.font_weight_t.BOLD { weight_i = 6 }
+    var align_i = 0
+    if n.style.text_align_v == core.text_align_t.CENTER { align_i = 1 }
+    if n.style.text_align_v == core.text_align_t.END { align_i = 2 }
+    if n.align_v == core.text_align_t.CENTER { align_i = 3 }
+    if n.align_v == core.text_align_t.END { align_i = 4 }
+    key = key + fmt.sprintf('|%.3f|%d|%d|%d|%d|%d|%.3f|%.3f', n.style.text_size_v, bs_i, n.style.bg_gradient_v.shape.kind, n.style.shadows.len(), weight_i, align_i, n.style.bg_gradient_v.shape.angle, n.style.letter_spacing_v)
+    var stops_sig = ''
+    for int gs = 0; gs < n.style.bg_gradient_v.stops.len(); gs += 1 {
+        var stp = n.style.bg_gradient_v.stops[gs]
+        stops_sig = stops_sig + fmt.sprintf('%d:%.3f,', stp.color.pack() as int, stp.at)
+    }
+    key = key + '|' + stops_sig
+    key = key + fmt.sprintf('|%d|%.2f|%.2f|%.2f|%.3f', bit_i(n.has_image_v) + bit_i(n.image_v.valid_v), n.image_v.width_v as f32, n.image_v.height_v as f32, n.aria_value_num_v, n.aria_min_v)
+    key = key + '|' + n.aria_label_v + '|' + n.aria_description_v + '|' + n.aria_value_v
+    return key
+}
+
+pub type context_t = struct {
+    // Public field like CPUI's `Context::input`; a window backend or a test
+    // fills it before calling frame().
+    core.input_t input = core.input_t{}
+    core.theme_t theme_v = core.theme_t.light()
+    core.theme_t theme_light_v = core.theme_t.light()
+    core.theme_t theme_dark_v = core.theme_t.dark()
+    core.appearance_t appearance_v = core.appearance_t.SYSTEM
+    bool system_dark_v = false
+    core.text_scale_t text_scale_v = core.text_scale_t{}
+    f32 system_text_scale_v = 1.0
+    core.locale_t locale_v = core.locale_t.en()
+    f32 zoom_v = 1.0
+    f64 frame_time_v = 0.0
+    context_state_t state_v = context_state_t{}
+    window_t window_v = window_t{}
+    [window_t] windows_v = []
+    [window_t] hidden_windows_v = []
+    string last_title_v = ''
+    bool profile_v = false
+    bool inspect_v = false
+    [node_t] last_nodes = []
+}
+
+fn context_text_scale_now(ptr<context_t> c):f32 {
+    if c.text_scale_v.system_v { return c.system_text_scale_v }
+    return c.text_scale_v.value
+}
+
+fn context_pick_theme(core.theme_t light, core.theme_t dark, core.appearance_t appearance, bool system_dark):core.theme_t {
+    if appearance == core.appearance_t.DARK {
+        return dark
+    }
+    if appearance == core.appearance_t.LIGHT {
+        return light
+    }
+    if system_dark {
+        return dark
+    }
+    return light
+}
+
+fn context_apply_theme(ptr<context_t> c) {
+    var base = context_pick_theme(c.theme_light_v, c.theme_dark_v, c.appearance_v, c.system_dark_v)
+    var scale = context_text_scale_now(c)
+    if scale <= 0.0 { scale = 1.0 }
+    c.theme_v = base.with_text_scale(scale)
+    c.state_v.theme_val = c.theme_v
+}
+
+pub fn context_t.new(core.theme_t theme):context_t {
+    var c = context_t{}
+    var base = theme.with_text_scale(1.0)
+    c.theme_light_v = base
+    c.theme_dark_v = base
+    c.theme_v = base
+    c.locale_v = core.locale_t.en()
+    c.text_scale_v = core.text_scale_t.system()
+    c.system_text_scale_v = 1.0
+    c.zoom_v = 1.0
+    c.window_v = window_t.main()
+    c.windows_v = [window_t.main()]
+    c.state_v.theme_val = base
+    c.state_v.locale = 'en-US'
+    c.state_v.text_scale = core.text_scale_t.system()
+    return c
+}
+
+pub fn context_t.theme(self):core.theme_t {
+    return self.theme_v
+}
+
+pub fn context_t.window(self):window_t {
+    return self.window_v
+}
+
+pub fn context_t.windows(self):[window_t] {
+    return self.windows_v
+}
+
+pub fn context_t.set_windows(*self, window_t window, [window_t] open) {
+    self.window_v = window
+    self.windows_v = open
+}
+
+pub fn context_t.hidden_windows(self):[window_t] {
+    return self.hidden_windows_v
+}
+
+pub fn context_t.is_window_open(self, window_t window):bool {
+    for int i = 0; i < self.windows_v.len(); i += 1 {
+        if self.windows_v[i].eq(window) { return true }
+    }
+    return false
+}
+
+pub fn context_t.set_theme(*self, core.theme_t theme) {
+    self.set_themes(theme, theme)
+}
+
+pub fn context_t.set_themes(*self, core.theme_t light, core.theme_t dark) {
+    // Kept at text scale 1; the context's text scale applies when shown.
+    self.theme_light_v = light.with_text_scale(1.0)
+    self.theme_dark_v = dark.with_text_scale(1.0)
+    context_apply_theme(self)
+    self.state_v.repaint_requested = true
+}
+
+pub fn context_t.appearance(self):core.appearance_t {
+    return self.appearance_v
+}
+
+pub fn context_t.set_appearance(*self, core.appearance_t appearance) {
+    self.appearance_v = appearance
+    context_apply_theme(self)
+    self.state_v.repaint_requested = true
+}
+
+pub fn context_t.system_dark(self):bool {
+    return self.system_dark_v
+}
+
+pub fn context_t.set_system_dark(*self, bool dark) {
+    self.system_dark_v = dark
+    context_apply_theme(self)
+    self.state_v.repaint_requested = true
+}
+
+pub fn context_t.locale(self):core.locale_t {
+    return self.locale_v
+}
+
+pub fn context_t.set_locale(*self, core.locale_t locale) {
+    self.locale_v = locale
+    self.state_v.locale = locale.code()
+}
+
+pub fn context_t.zoom(self):f32 {
+    return self.zoom_v
+}
+
+pub fn context_t.set_zoom(*self, f32 zoom) {
+    var z = zoom
+    if z < 0.5 { z = 0.5 }
+    if z > 3.0 { z = 3.0 }
+    self.zoom_v = z
+    self.state_v.zoom_val = z
+    self.state_v.repaint_requested = true
+}
+
+pub fn context_t.text_scale(self):core.text_scale_t {
+    return self.text_scale_v
+}
+
+pub fn context_t.set_text_scale(*self, core.text_scale_t scale) {
+    self.text_scale_v = scale
+    self.state_v.text_scale = scale
+    context_apply_theme(self)
+    self.state_v.repaint_requested = true
+}
+
+pub fn context_t.set_system_text_scale(*self, f32 scale) {
+    if scale > 0.0 {
+        self.system_text_scale_v = scale
+        context_apply_theme(self)
+        self.state_v.repaint_requested = true
+    }
+}
+
+pub fn context_t.profile_frames(*self, bool on) {
+    self.profile_v = on
+}
+
+pub fn context_t.inspect_focus(*self, bool on) {
+    self.inspect_v = on
+}
+
+pub fn context_t.request_repaint(*self) {
+    self.state_v.repaint_requested = true
+}
+
+fn context_remove_window(ptr<context_t> c, window_t window) {
+    [window_t] kept = []
+    for int i = 0; i < c.windows_v.len(); i += 1 {
+        if !c.windows_v[i].eq(window) { kept.push(c.windows_v[i]) }
+    }
+    c.windows_v = kept
+}
+
+fn context_rect_changed(core.rect_t a, core.rect_t b):bool {
+    if a.x != b.x || a.y != b.y { return true }
+    if a.w != b.w || a.h != b.h { return true }
+    return false
+}
+
+fn ctx_clamp_rect(core.rect_t r, core.rect_t bounds):core.rect_t {
+    var x0 = r.x
+    var y0 = r.y
+    var x1 = r.right()
+    var y1 = r.bottom()
+    if x0 < bounds.x { x0 = bounds.x }
+    if y0 < bounds.y { y0 = bounds.y }
+    if x1 > bounds.right() { x1 = bounds.right() }
+    if y1 > bounds.bottom() { y1 = bounds.bottom() }
+    if x1 <= x0 || y1 <= y0 { return core.rect_t{} }
+    return core.rect_t.new(x0, y0, x1 - x0, y1 - y0)
+}
+
+fn ctx_rects_touch(core.rect_t a, core.rect_t b):bool {
+    if a.w <= 0.0 || a.h <= 0.0 { return false }
+    if b.w <= 0.0 || b.h <= 0.0 { return false }
+    return a.x <= b.right() && b.x <= a.right() && a.y <= b.bottom() && b.y <= a.bottom()
+}
+
+fn ctx_dirty_compact([core.rect_t] list, core.rect_t bounds):[core.rect_t] {
+    [core.rect_t] out = []
+    [bool] used = []
+    for int i = 0; i < list.len(); i += 1 {
+        used.push(false)
+    }
+    for int i = 0; i < list.len(); i += 1 {
+        if used[i] { continue }
+        var cur = list[i]
+        used[i] = true
+        for int j = i + 1; j < list.len(); j += 1 {
+            if !used[j] && ctx_rects_touch(cur, list[j]) {
+                cur = cur.merge(list[j])
+                used[j] = true
+            }
+        }
+        var cr = ctx_clamp_rect(cur, bounds)
+        if cr.w > 0.0 && cr.h > 0.0 { out.push(cr) }
+    }
+    return out
+}
+
+// One immediate-mode frame: declare widgets with app.ui(&mut ui), resolve
+// interactions against the previous frame's layout, lay out, paint.
+pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t {
+    var st = &self.state_v
+    st.frame_index += 1
+    if self.input.time > 0.0 {
+        st.time_seconds = self.input.time as f32
+    } else {
+        st.time_seconds = st.time_seconds + 0.016
+    }
+    st.theme_val = self.theme_v
+    st.hover_id = -1
+    st.toast_frame_count = 0
+    st.ime_caret_set_v = false
+    if self.input.clipboard_text_read != '' {
+        st.clipboard_text = self.input.clipboard_text_read
+    }
+    if self.input.clipboard_image_read.valid_v {
+        st.clipboard_image_png = self.input.clipboard_image_read.png_v
+        st.clipboard_image_w = self.input.clipboard_image_read.width_v
+        st.clipboard_image_h = self.input.clipboard_image_read.height_v
+    }
+    if st.wake_pending_v {
+        st.wake_pending_v = false
+        st.repaint_requested = true
+    }
+
+    var u = ui_t{}
+    u.theme_val = self.theme_v
+    u.inp = &self.input
+    u.state_p = &self.state_v
+    u.ctx_p = self
+    u.window_v = self.window_v
+    var zoom = self.zoom_v
+    if zoom < 0.5 { zoom = 0.5 }
+    if zoom > 3.0 { zoom = 3.0 }
+    var lw = (target.logical_w_v as f32) / zoom
+    var lh = (target.logical_h_v as f32) / zoom
+    u.width_logical = lw
+    u.height_logical = lh
+    u.scale_v = target.scale_v
+    u.elapsed_v = self.input.time
+    u.locale_p = &self.locale_v
+    u.quit_requested_v = false
+    u.focus_on_open_v = st.focus_on_open
+    if st.focus_on_open >= 0 {
+        st.focused_id = st.focus_on_open
+        st.focus_visible = true
+        st.focus_on_open = -1
+    }
+
+    var root = node_t{}
+    root.kind = node_kind_t.ROOT
+    root.style = core.style_t.column()
+    root.finalized_v = true
+    root.rect = core.rect_t.new(0.0, 0.0, u.width_logical, u.height_logical)
+    root.content = root.rect
+    u.nodes.push(root)
+
+    // Keyboard input makes the focus ring visible; Tab is handled in finalize.
+    if self.input.keys.len() > 0 || self.input.shortcuts.len() > 0 {
+        st.focus_visible = true
+    }
+
+    app.ui(&u)
+    // ui.set_zoom() called during the build applies immediately: recompute the
+    // logical viewport and root rect before layout and rasterization.
+    var zoom_after = self.zoom_v
+    if zoom_after < 0.5 { zoom_after = 0.5 }
+    if zoom_after > 3.0 { zoom_after = 3.0 }
+    if zoom_after != zoom {
+        zoom = zoom_after
+        lw = (target.logical_w_v as f32) / zoom
+        lh = (target.logical_h_v as f32) / zoom
+        u.width_logical = lw
+        u.height_logical = lh
+        u.nodes[0].rect = core.rect_t.new(0.0, 0.0, lw, lh)
+        u.nodes[0].content = u.nodes[0].rect
+    }
+    // Finalize regular widgets first; deferred overlays are appended and
+    // finalized afterwards so popups are topmost for hit-testing/press capture.
+    ui_finalize_all(&u)
+    ui_flush_overlays(&u)
+    ui_finalize_all(&u)
+    layout_tree(&u)
+
+    // Responses carry this frame's rect once layout has run.
+    for int i = 0; i < u.nodes.len(); i += 1 {
+        var n = u.nodes[i]
+        var rr = n.resp_v
+        rr.rect_v = n.rect
+        n.resp_v = rr
+        u.nodes[i] = n
+    }
+
+    // Canvas command-signature pass: the paint closure runs now in recording
+    // mode (no pixels drawn) and its draw-call signature is compared with the
+    // previous frame. Changed signatures damage the canvas rect so the paint
+    // pass replays the closure; matching signatures skip it.
+    [string] cur_canvas_sigs = []
+    [core.rect_t] canvas_dirty = []
+    for int i = 0; i < u.nodes.len(); i += 1 {
+        var cn = u.nodes[i]
+        var sig = ''
+        if cn.kind == node_kind_t.CANVAS && !(cn.canvas_paint_cb is null) && !cn.hidden_v {
+            var cbr = cn.content
+            if cbr.w <= 0.0 || cbr.h <= 0.0 { cbr = cn.rect }
+            var probe = painter_t{}
+            probe.area = cbr
+            probe.resp_val = cn.resp_v
+            probe.theme_val = self.theme_v
+            probe.record_v = true
+            if cn.canvas_ime_v && cn.resp_v.focused_v {
+                probe.ime_enabled_v = true
+                probe.ime_preedit_v = self.input.preedit
+                probe.ime_cursor_v = self.input.preedit_cursor
+            }
+            var cb = cn.canvas_paint_cb as painter_cb_t
+            cb(&probe)
+            sig = probe.sig_v
+        }
+        cur_canvas_sigs.push(sig)
+        if i < st.canvas_sigs.len() && st.canvas_sigs[i] != sig {
+            if cn.rect.w > 0.0 && cn.rect.h > 0.0 { canvas_dirty.push(cn.rect) }
+        }
+    }
+
+    // Damage computation against previous layout: build logical dirty rects,
+    // merge touching regions, then repaint only those regions.
+    var bounds = core.rect_t.new(0.0, 0.0, u.width_logical, u.height_logical)
+    var want_repaint = st.repaint_requested
+    st.repaint_requested = false
+    var full = want_repaint || target.dirty || st.prev_rects.len() == 0
+    [core.rect_t] dirty = []
+    [string] cur_keys = []
+    for int i = 0; i < u.nodes.len(); i += 1 {
+        var cur = u.nodes[i].rect
+        var old = core.rect_t{}
+        var had = i < st.prev_rects.len()
+        if had { old = st.prev_rects[i] }
+        if !had || context_rect_changed(old, cur) {
+            var merged = cur.merge(old)
+            if merged.w > 0.0 && merged.h > 0.0 { dirty.push(merged) }
+        }
+        var nk = node_paint_key(u.nodes[i])
+        cur_keys.push(nk)
+        if had && i < st.prev_keys.len() && st.prev_keys[i] != nk {
+            if cur.w > 0.0 && cur.h > 0.0 { dirty.push(cur) }
+        }
+    }
+    // Nodes removed since the previous frame leave damage behind where they were.
+    if st.prev_rects.len() > u.nodes.len() {
+        for int i = u.nodes.len(); i < st.prev_rects.len(); i += 1 {
+            var rem = st.prev_rects[i]
+            if rem.w > 0.0 && rem.h > 0.0 { dirty.push(rem) }
+        }
+    }
+    for int ci = 0; ci < canvas_dirty.len(); ci += 1 {
+        dirty.push(canvas_dirty[ci])
+    }
+    if full {
+        dirty = [bounds]
+    } else {
+        var d1 = ctx_dirty_compact(dirty, bounds)
+        var d2 = ctx_dirty_compact(d1, bounds)
+        dirty = d2
+    }
+
+    // Paint onto the retained offscreen canvas. Full repaints clear and fill
+    // the whole target; partial repaints fill/clear and paint only dirty rects.
+    var cv = &target.canvas
+    cv.clear()
+    if !full && dirty.len() == 0 {
+        // Nothing changed: keep the existing pixels and snapshot untouched.
+        target.dirty = false
+    } else {
+        var fr = core.frame_t.new(cv, target.scale_v * zoom, u.width_logical, u.height_logical, self.theme_v)
+        if full {
+            var full_phys = core.rect_t.new(0.0, 0.0, cv.width_v as f32, cv.height_v as f32)
+            if !target.transparent {
+                cv.fill_rect(full_phys, self.theme_v.background)
+            } else {
+                cv.clear_rect(full_phys)
+            }
+            fr.push_clip(bounds)
+            paint_tree(&u, &fr, app)
+            fr.pop_clip()
+        } else {
+            for int di = 0; di < dirty.len(); di += 1 {
+                var dr = dirty[di]
+                var sc = target.scale_v * zoom
+                var dr_phys = core.rect_t.new(dr.x * sc, dr.y * sc, dr.w * sc, dr.h * sc)
+                if !target.transparent {
+                    cv.fill_rect(dr_phys, self.theme_v.background)
+                } else {
+                    cv.clear_rect(dr_phys)
+                }
+                fr.push_clip(dr)
+                paint_tree(&u, &fr, app)
+                fr.pop_clip()
+            }
+        }
+        target.refresh_snapshot()
+        target.dirty = false
+    }
+    var damaged_area = 0.0 as f32
+    if full {
+        damaged_area = bounds.area()
+    } else {
+        for int di = 0; di < dirty.len(); di += 1 {
+            damaged_area += dirty[di].area()
+        }
+    }
+
+    // Persist layout for next frame's hit testing and layout damage.
+    [core.rect_t] pr = []
+    [core.rect_t] pc = []
+    for int i = 0; i < u.nodes.len(); i += 1 {
+        pr.push(u.nodes[i].rect)
+        pc.push(u.nodes[i].content)
+    }
+    st.prev_rects = pr
+    st.prev_contents = pc
+    st.prev_focused_id = st.focused_id
+    st.prev_keys = cur_keys
+    st.canvas_sigs = cur_canvas_sigs
+    self.last_nodes = u.nodes
+    if st.pressed_id >= u.nodes.len() { st.pressed_id = -1 }
+    if st.focused_id >= u.nodes.len() { st.focused_id = -1 }
+
+    // Focus / input method hints.
+    var out = frame_output_t{}
+    out.drawn_v = true
+    var focused_text = false
+    var hovered_interactive = false
+    if st.focused_id >= 0 && st.focused_id < u.nodes.len() {
+        var fn_node = u.nodes[st.focused_id]
+        if fn_node.kind == node_kind_t.TEXT_INPUT && !fn_node.disabled_v {
+            focused_text = true
+            out.ime_v = true
+            out.has_ime_area_v = true
+            out.ime_area_v = fn_node.rect
+        } else if (fn_node.kind == node_kind_t.CANVAS || fn_node.kind == node_kind_t.CUSTOM) && fn_node.canvas_ime_v && !fn_node.disabled_v {
+            focused_text = true
+            out.ime_v = true
+            out.has_ime_area_v = true
+            out.ime_area_v = fn_node.rect
+            if st.ime_caret_set_v {
+                out.ime_area_v = st.ime_caret_v
+            }
+        }
+    }
+    if st.hover_id >= 0 && st.hover_id < u.nodes.len() {
+        hovered_interactive = u.nodes[st.hover_id].interactive_v
+    }
+    if focused_text {
+        out.cursor_v = core.cursor_icon_t.IBEAM
+    } else if hovered_interactive {
+        out.cursor_v = core.cursor_icon_t.POINTER
+    } else {
+        out.cursor_v = st.cursor
+    }
+
+    out.repaint_v = want_repaint
+    if st.wake_requested {
+        out.has_wake_v = true
+        out.wake_v = st.wake_at
+        st.wake_requested = false
+    }
+    out.damaged_v = damaged_area
+    out.dirty_rects_v = dirty
+    if out.repaint_v && damaged_area <= 0.0 {
+        out.damaged_v = u.width_logical * u.height_logical
+    }
+
+    if st.clipboard_text != '' {
+        out.has_clipboard_v = true
+        out.clipboard_text_v = st.clipboard_text
+        st.clipboard_text = ''
+    }
+    if st.clipboard_image_png.len() > 0 {
+        out.has_clipboard_image_v = true
+        out.clipboard_image_png_v = st.clipboard_image_png
+        out.clipboard_image_w_v = st.clipboard_image_w
+        out.clipboard_image_h_v = st.clipboard_image_h
+        st.clipboard_image_png = []
+        st.clipboard_image_w = 0
+        st.clipboard_image_h = 0
+    }
+    if st.clipboard_image != '' {
+        out.has_clipboard_image_v = true
+        out.clipboard_image_v = st.clipboard_image
+        st.clipboard_image = ''
+    }
+    if st.title != '' && st.title != self.last_title_v {
+        out.has_title_v = true
+        out.title_v = st.title
+        self.last_title_v = st.title
+    }
+    if st.fullscreen_set {
+        out.has_fullscreen_v = true
+        out.fullscreen_v = st.fullscreen_val
+        st.fullscreen_set = false
+    }
+    if st.always_on_top_set {
+        out.has_always_on_top_v = true
+        out.always_on_top_v = st.always_on_top_val
+        st.always_on_top_set = false
+    }
+    if st.decorations_set {
+        out.has_decorations_v = true
+        out.decorations_v = st.decorations_val
+        st.decorations_set = false
+    }
+    if st.click_through_set {
+        out.has_click_through_v = true
+        out.click_through_v = st.click_through_val
+        st.click_through_set = false
+    }
+    if st.maximize_set {
+        out.has_window_maximized_v = true
+        out.window_maximized_v = st.maximize_val
+        st.maximize_set = false
+    }
+    if st.has_window_pos_request {
+        out.has_window_pos_v = true
+        out.window_x_v = st.window_pos_x
+        out.window_y_v = st.window_pos_y
+        st.has_window_pos_request = false
+    }
+    if st.has_window_size_request {
+        out.has_window_size_v = true
+        out.window_w_v = st.window_resize_w
+        out.window_h_v = st.window_resize_h
+        st.has_window_size_request = false
+    }
+    out.minimize_window_v = st.minimize_requested
+    st.minimize_requested = false
+    out.focus_window_v = st.focus_window_requested
+    st.focus_window_requested = false
+    out.drag_window_v = st.drag_window
+    st.drag_window = false
+    out.quit_v = st.quit_requested
+    st.quit_requested = false
+    out.close_window_v = st.close_window_requested
+    st.close_window_requested = false
+    out.request_close_v = st.request_close_requested
+    st.request_close_requested = false
+    out.hide_window_v = st.hide_window_requested
+    st.hide_window_requested = false
+
+    // Open requests are emitted like CPUI's FrameOutput::open_windows. The
+    // headless context also updates its own window list so the next frame's
+    // Ui::is_window_open() sees newly opened windows.
+    for int i = 0; i < st.pending_open.len(); i += 1 {
+        var req = st.pending_open[i]
+        out.open_windows_v.push(req.window)
+        out.open_requests_v.push(req)
+        var exists = false
+        for int wi = 0; wi < self.windows_v.len(); wi += 1 {
+            if self.windows_v[wi].eq(req.window) { exists = true }
+        }
+        if !exists { self.windows_v.push(req.window) }
+    }
+    st.pending_open = []
+    if out.close_window_v {
+        context_remove_window(self, self.window_v)
+    }
+    if out.request_close_v {
+        if app.close_requested(self.window_v) {
+            context_remove_window(self, self.window_v)
+        }
+    }
+    if out.hide_window_v {
+        self.hidden_windows_v.push(self.window_v)
+    }
+    return out
+}

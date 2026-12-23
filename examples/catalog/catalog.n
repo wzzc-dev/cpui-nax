@@ -1,0 +1,810 @@
+mod catalog
+
+import fmt
+import os
+import cpui.core as core
+import cpui.ui as ui
+
+// ---------------------------------------------------------------------------
+// catalog: CPUI widget catalog adapted to a headless offscreen run.
+//
+// One widget (or small group) per labeled row inside a scrollable page, with
+// zh-CN framework locale like the upstream catalog example. Covers text/media,
+// controls, data widgets, containers/disclosure, feedback and overlays.
+// Renders PNG + JSON and can drive a few clicks with --simulate.
+// ---------------------------------------------------------------------------
+
+fn bi(bool b):int {
+    if b { return 1 }
+    return 0
+}
+
+fn catalog_make_image(int w, int h):core.image_t {
+    [u8] rgba = []
+    for int y = 0; y < h; y += 1 {
+        for int x = 0; x < w; x += 1 {
+            var r = (x * 255 / (w - 1)) as u8
+            var g = (y * 255 / (h - 1)) as u8
+            var b = (128 + ((x + y) * 80 / (w + h))) as u8
+            rgba.push(r)
+            rgba.push(g)
+            rgba.push(b)
+            rgba.push(255 as u8)
+        }
+    }
+    return core.image_t.from_rgba(w, h, rgba)
+}
+
+fn catalog_section(ptr<ui.ui_t> body, string title) {
+    body.heading(title)
+}
+
+fn catalog_row(ptr<ui.ui_t> body, string api, string what, fn(ptr<ui.ui_t>):void show) {
+    var t = body.theme()
+    var row = body.container(core.style_t.row().w_fill().gap(14.0).items_start().p(10.0).rounded(t.radius).bg(t.surface).border(1.0, t.border))
+    row.children(fn(ptr<ui.ui_t> r) {
+        var label_col = r.column().w(190.0).gap(2.0)
+        label_col.children(fn(ptr<ui.ui_t> lc) {
+            var a = lc.text(api).mono().text_sm()
+            var b = lc.text(what).text_sm().muted()
+        })
+        var content = r.column().w_fill().gap(4.0)
+        content.children(fn(ptr<ui.ui_t> cu) {
+            show(cu)
+        })
+    })
+}
+
+type catalog_app_t:ui.app_t = struct {
+    string title_v = ''
+    core.image_t pic = core.image_t{}
+    // selection / toggles
+    string tab = 'General'
+    string seg = 'light'
+    string radio = 'a'
+    string sidebar_page = 'inbox'
+    string rt_key = ''
+    string sel = 'b'
+    string combo = 'nax'
+    [string] tags = ['nax']
+    string tg = 'grid'
+    [string] mtags = ['bold']
+    string tree_sel = 'src/main.n'
+    [string] tree_expanded = ['src']
+    int sel_row = 1
+    [int] rows_sel = [0]
+    ui.sort_t sort = ui.sort_t.none()
+    [f32] col_widths = []
+    bool toggle_on = true
+    bool switch_on = false
+    bool checked = true
+    bool collapsed = false
+    int accordion_open = 0
+    // inputs
+    string name = 'Ada'
+    string notes = 'Notes'
+    string created_val = ''
+    int copies = 3
+    f32 amount = 12.5
+    f32 quality = 40.0
+    f32 range_low = 20.0
+    f32 range_high = 75.0
+    f32 level = 0.62
+    int alarm = 450
+    int page = 2
+    core.date_t cal_date = core.date_t.new(2026, 12, 21)
+    core.date_t pick_date = core.date_t.new(2026, 12, 25)
+    core.date_range_t range = core.date_range_t.new(core.date_t.new(2026, 12, 10), core.date_t.new(2026, 12, 16))
+    core.color_t color = core.color_t.rgb(64, 128, 200)
+    // containers / overlays
+    f32 resize_size = 160.0
+    int resize_changes = 0
+    int reorder_moves = 0
+    bool drop_hover = false
+    string dropped = ''
+    bool alert_alive = true
+    bool badge_alive = true
+    bool panel_hidden = false
+    core.point_t panel_pos = core.point_t.new(620.0, 380.0)
+    core.size_t panel_size = core.size_t.new(220.0, 150.0)
+    string pop_trigger = ''
+    int actions = 0
+    int changes = 0
+    int frames = 0
+}
+
+fn catalog_app_t.paint(&self, u32 tag, ptr<core.frame_t> frame, core.rect_t rect) {
+    if tag == 0 {
+        var t = frame.theme()
+        var g = core.gradient_t.linear(45.0, t.surface, t.accent)
+        frame.fill_gradient_t(rect, 8.0, g)
+        frame.stroke_rounded(rect, 8.0, 1.0, t.border_strong)
+        frame.line(rect.x + 10.0, rect.y + rect.h * 0.5, rect.x + rect.w - 10.0, rect.y + rect.h * 0.5, 2.0, t.accent_foreground)
+    }
+}
+
+fn catalog_app_t.ui(&self, ptr<ui.ui_t> ui_p) {
+    self.frames += 1
+    self.title_v = 'CPUI widget catalog'
+    ui_p.set_title('CPUI Catalog')
+    var scroll_root = ui_p.scroll().fill()
+    scroll_root.children(fn(ptr<ui.ui_t> sc) {
+        var col = sc.column().w_fill().px(24.0).py(20.0).gap(10.0)
+        col.children(fn(ptr<ui.ui_t> body) {
+            var page_title = body.title('CPUI widget catalog')
+            var intro = body.text('One widget per row; all drawn by CPUI on the CPU, with no native controls.').muted()
+
+            catalog_section(body, 'Text and media')
+            catalog_row(body, 'ui.text', 'sizes, weights, color, wrap, truncate, alignment', fn(ptr<ui.ui_t> cu) {
+                var t = cu.theme()
+                var sizes = cu.row().gap(12.0).items_center()
+                sizes.children(fn(ptr<ui.ui_t> r) {
+                    var small = r.text('Small').text_sm()
+                    var normal = r.text('Body')
+                    var large = r.text('Large').text_size(20.0)
+                    var bold = r.text('Bold').font_bold()
+                    var ital = r.text('Italic').italic()
+                    var mono = r.text('Monospace').mono()
+                })
+                var colors = cu.row().gap(12.0).items_center()
+                colors.children(fn(ptr<ui.ui_t> r2) {
+                    var muted = r2.text('Muted').muted()
+                    var accent = r2.text('Accent').text_color(t.accent)
+                    var danger = r2.text('Danger').text_color(t.danger)
+                })
+                var wrap_box = cu.column().w(240.0).p(6.0).gap(4.0).rounded_md()
+                wrap_box.children(fn(ptr<ui.ui_t> r3) {
+                    var wrap_text = r3.text('Text wraps at the width of its container unless it is truncated.').wrap(true)
+                    var trunc_text = r3.text('One line that ends with an ellipsis when it does not fit.').truncate()
+                    var aligned = r3.text('Centered').text_align(core.text_align_t.CENTER)
+                })
+                var cjk = cu.text('正文文字，CPU 合成，只重绘改变的部分；中文与 English 混排。')
+            })
+            catalog_row(body, 'ui.rich_text', 'inline spans, links, code and tags', fn(ptr<ui.ui_t> cu) {
+                var rt = cu.rich_text(fn(ptr<ui.rich_text_ui_t> t) {
+                    t.text('Assigned to ')
+                    t.tag('@alice', 'user-7')
+                    t.text('. See ')
+                    t.link('the plan', 'plan.md')
+                    t.text(' and run ')
+                    t.code('cargo test')
+                    var bold = t.bold(' now')
+                    bold.italic()
+                })
+                var clicked_key = rt.clicked_key()
+                if clicked_key != '' { self.rt_key = clicked_key }
+            })
+            catalog_row(body, 'ui.heading / title / icon', 'typography and built-in icons', fn(ptr<ui.ui_t> cu) {
+                var head = cu.row().gap(14.0).items_center()
+                head.children(fn(ptr<ui.ui_t> r) {
+                    var heading = r.heading('Heading')
+                    var title = r.title('Title')
+                    var spaced = r.heading('STATUS').letter_spacing(1.0)
+                    var ic1 = r.icon('folder').size(16.0)
+                    var ic2 = r.icon('star').size(20.0)
+                    var ic3 = r.icon('check').size(24.0)
+                    var t = r.theme()
+                    var ok_icon = r.icon('success').text_color(t.success)
+                    var warn_icon = r.icon('warning').text_color(t.warning)
+                    var err_icon = r.icon('error').text_color(t.danger)
+                })
+            })
+            catalog_row(body, 'ui.image / avatar / avatar_group', 'bitmaps and initial avatars', fn(ptr<ui.ui_t> cu) {
+                var img_row = cu.row().gap(10.0).items_center()
+                img_row.children(fn(ptr<ui.ui_t> r) {
+                    var im = r.image(self.pic).size(96.0, 64.0).rounded(8.0).alt('Gradient bitmap')
+                    var av = r.avatar('Ada Lovelace')
+                    var avs = r.avatar('Grace Hopper').small()
+                    var avl = r.avatar('Alan Turing').large()
+                    var grp = r.avatar_group().max(3)
+                    grp.children(fn(ptr<ui.ui_t> g) {
+                        g.avatar('Linus Torvalds').small()
+                        g.avatar('Grace Hopper').small()
+                        g.avatar('Ada Lovelace').small()
+                    })
+                })
+            })
+            catalog_row(body, 'ui.badge / kbd / skeleton', 'chips, shortcuts and loading placeholders', fn(ptr<ui.ui_t> cu) {
+                var row = cu.row().gap(10.0).items_center()
+                row.children(fn(ptr<ui.ui_t> r) {
+                    var b1 = r.badge('Beta').primary()
+                    if self.badge_alive {
+                        var b2 = r.badge('Live').success().closable()
+                        if b2.closed() { self.badge_alive = false }
+                    }
+                    var b3 = r.badge('12').icon('info')
+                    var b4 = r.badge('Danger').danger()
+                    var k = r.kbd('Ctrl+K')
+                    var sk = r.skeleton().w(120.0).h(16.0)
+                    var sp = r.separator()
+                })
+            })
+            catalog_row(body, 'ui.breadcrumb / steps / pagination', 'navigation indicators', fn(ptr<ui.ui_t> cu) {
+                var bc = cu.breadcrumb()
+                bc.children(fn(ptr<ui.breadcrumb_ui_t> b) {
+                    b.item('Home')
+                    b.item('Library')
+                    b.current('Settings')
+                })
+                var stp = cu.steps(1)
+                stp.children(fn(ptr<ui.steps_ui_t> st) {
+                    var s0 = st.item('Account')
+                    var s1 = st.item('Profile')
+                    var s2 = st.item('Review')
+                    s2.description('Final check')
+                })
+                var pg = cu.pagination(&self.page, 7)
+                if pg.changed() { self.changes += 1 }
+            })
+            catalog_row(body, 'ui.canvas / custom_area', 'CPU painter callbacks and App paint', fn(ptr<ui.ui_t> cu) {
+                var row = cu.row().gap(12.0).items_center()
+                row.children(fn(ptr<ui.ui_t> r) {
+                    var cv = r.canvas(150.0, 78.0).rounded(8.0)
+                    var cv_r = cv.paint(fn(ptr<ui.painter_t> p) {
+                        var sz = p.size()
+                        var th = p.theme()
+                        p.rounded(core.rect_t.new(1.0, 1.0, sz.w - 1.0, sz.h - 1.0), 8.0, th.surface)
+                        p.circle(core.point_t.new(sz.w * 0.5, sz.h * 0.5), 20.0, 2.0, th.accent)
+                        p.line(core.point_t.new(10.0, sz.h - 10.0), core.point_t.new(sz.w - 10.0, sz.h - 10.0), 2.0, th.danger)
+                    })
+                    var ca = r.custom_area(0, 150.0, 78.0).revision(1).rounded(8.0)
+                })
+            })
+
+            catalog_section(body, 'Buttons and inputs')
+            catalog_row(body, 'ui.button', 'primary, outline, ghost, danger, link and sizes', fn(ptr<ui.ui_t> cu) {
+                var row = cu.row().gap(8.0).items_center()
+                row.children(fn(ptr<ui.ui_t> r) {
+                    var pri = r.button('Primary').primary()
+                    if pri.clicked() { self.actions += 1 }
+                    var out = r.button('Outline').outline()
+                    var gh = r.button('Ghost').ghost()
+                    var dng = r.button('Danger').danger()
+                    var lnk = r.button('Link').link()
+                    var sm = r.button('Small').small()
+                    var lg = r.button('Large').large()
+                    var dis = r.button('Disabled').disabled(true)
+                    var ld = r.button('Loading').loading(true)
+                })
+            })
+            catalog_row(body, 'ui.checkbox / switch / toggle', 'boolean controls', fn(ptr<ui.ui_t> cu) {
+                var row = cu.row().gap(12.0).items_center()
+                row.children(fn(ptr<ui.ui_t> r) {
+                    var cb = r.checkbox(&self.checked, 'Checked')
+                    if cb.changed() { self.changes += 1 }
+                    var sw = r.switch(&self.switch_on).label('Switch')
+                    if sw.changed() { self.changes += 1 }
+                    var tg = r.toggle(&self.toggle_on, 'Toggle').outline()
+                    if tg.changed() { self.changes += 1 }
+                })
+            })
+            catalog_row(body, 'ui.radio_group', 'single-choice radios', fn(ptr<ui.ui_t> cu) {
+                var rg = cu.radio_group(&self.radio).horizontal().aria_label('Quality')
+                rg.children(fn(ptr<ui.ui_t> g) {
+                    g.radio_item('a', 'Low')
+                    g.radio_item('b', 'High')
+                })
+            })
+            catalog_row(body, 'ui.segmented / toggle_group / multi_toggle_group', 'grouped selection', fn(ptr<ui.ui_t> cu) {
+                var seg = cu.segmented(&self.seg).aria_label('Mode')
+                seg.children(fn(ptr<ui.ui_t> sg) {
+                    sg.segment_item('off', 'Off')
+                    sg.segment_item('light', 'Light')
+                    sg.segment_item('dark', 'Dark')
+                })
+                var tg = cu.toggle_group(&self.tg).outline().aria_label('Layout')
+                var tg_changed = tg.children(fn(ptr<ui.toggle_group_ui_t> g) {
+                    g.item('row', 'Row')
+                    g.item('grid', 'Grid')
+                    g.item('stack', 'Stack')
+                })
+                if tg_changed { self.changes += 1 }
+                var mtg = cu.multi_toggle_group(&self.mtags).small()
+                var mtg_changed = mtg.children(fn(ptr<ui.toggle_group_ui_t> g2) {
+                    g2.item('bold', 'Bold')
+                    g2.item('italic', 'Italic')
+                    g2.item('mono', 'Mono')
+                })
+                if mtg_changed { self.changes += 1 }
+            })
+            catalog_row(body, 'ui.text_input / number_input / number_input_f32', 'text and numeric entry', fn(ptr<ui.ui_t> cu) {
+                var row = cu.row().gap(10.0).items_center()
+                row.children(fn(ptr<ui.ui_t> r) {
+                    var ti = r.text_input(&self.name).placeholder('Name').w(140.0)
+                    var ni = r.number_input(&self.copies, 1, 99).steppers_end()
+                    if ni.changed() { self.changes += 1 }
+                    var nf = r.number_input_f32(&self.amount, 0.0, 100.0, 1).steppers_end()
+                    if nf.changed() { self.changes += 1 }
+                })
+            })
+            catalog_row(body, 'ui.slider / progress / spinner', 'continuous values and busy states', fn(ptr<ui.ui_t> cu) {
+                var sl = cu.slider(&self.quality, 0.0, 100.0).label('Quality').w(180.0)
+                if sl.changed() { self.changes += 1 }
+                var row = cu.row().gap(12.0).items_center()
+                row.children(fn(ptr<ui.ui_t> r) {
+                    var pg = r.progress(self.level).max(1.0).label('Progress').w(150.0)
+                    var sp = r.spinner().size(22.0).label('Loading')
+                })
+            })
+            catalog_row(body, 'ui.range_slider', 'two thumbs with step snapping', fn(ptr<ui.ui_t> cu) {
+                var rs = cu.range_slider(&self.range_low, &self.range_high, 0.0, 100.0).step(5.0).w(220.0)
+                if rs.changed() { self.changes += 1 }
+            })
+            catalog_row(body, 'ui.textarea', 'multiline text entry and newlines', fn(ptr<ui.ui_t> cu) {
+                var ta = cu.textarea(&self.notes).placeholder('Notes').w(220.0)
+                if ta.changed() { self.changes += 1 }
+            })
+            catalog_row(body, 'ui.select_menu / combobox / multi_combobox', 'option pickers', fn(ptr<ui.ui_t> cu) {
+                var opts = [ui.option_t.new('a', 'Alpha'), ui.option_t.new('b', 'Beta'), ui.option_t.new('c', 'Gamma')]
+                var combo_opts = [ui.option_t.new('nax', 'Nax'), ui.option_t.new('cpu', 'CPU'), ui.option_t.new('ui', 'UI')]
+                var row = cu.row().gap(10.0).items_center()
+                row.children(fn(ptr<ui.ui_t> r) {
+                    var sm = r.select_menu(&self.sel, opts)
+                    if sm.changed() { self.changes += 1 }
+                    var cb = r.combobox(&self.combo, combo_opts).placeholder('Pick one')
+                    if cb.changed() { self.changes += 1 }
+                    var mc = r.multi_combobox(&self.tags, combo_opts).placeholder('Tags')
+                    if mc.changed() { self.changes += 1 }
+                })
+            })
+
+            catalog_section(body, 'Data and navigation')
+            catalog_row(body, 'ui.tabs', 'tab bar and selected content', fn(ptr<ui.ui_t> cu) {
+                var tabs = cu.tabs(&self.tab, ['General', 'Advanced', 'Privacy'])
+                if tabs.changed() { self.changes += 1 }
+                if self.tab == 'General' {
+                    var t = cu.text('General settings tab content').muted()
+                } else if self.tab == 'Advanced' {
+                    var t2 = cu.text('Advanced settings tab content').muted()
+                } else {
+                    var t3 = cu.text('Privacy settings tab content').muted()
+                }
+            })
+            catalog_row(body, 'ui.calendar / calendar_range', 'inline month grids', fn(ptr<ui.ui_t> cu) {
+                var cal = cu.calendar(&self.cal_date)
+                if cal.changed() { self.changes += 1 }
+                var calr = cu.calendar_range(&self.range)
+                if calr.changed() { self.changes += 1 }
+            })
+            catalog_row(body, 'ui.date_picker / date_range_picker / time_input', 'popup date and time fields', fn(ptr<ui.ui_t> cu) {
+                var row = cu.row().gap(10.0).items_center()
+                row.children(fn(ptr<ui.ui_t> r) {
+                    var dp = r.date_picker(&self.pick_date)
+                    if dp.changed() { self.changes += 1 }
+                    var drp = r.date_range_picker(&self.range)
+                    if drp.changed() { self.changes += 1 }
+                    var tm = r.time_input(&self.alarm)
+                    if tm.changed() { self.changes += 1 }
+                })
+            })
+            catalog_row(body, 'ui.color_picker', 'channels, alpha and presets', fn(ptr<ui.ui_t> cu) {
+                var presets = [core.color_t.rgb(64, 128, 200), core.color_t.rgb(220, 70, 80), core.color_t.rgb(60, 180, 120)]
+                var cp = cu.color_picker(&self.color).alpha().presets(presets)
+                if cp.changed() { self.changes += 1 }
+            })
+            catalog_row(body, 'ui.tree', 'hierarchical items with expansion', fn(ptr<ui.ui_t> cu) {
+                var tr = cu.tree(&self.tree_sel).expanded(&self.tree_expanded).w_fill().bordered().rounded_md()
+                tr.children(fn(ptr<ui.tree_ui_t> tree) {
+                    var src = tree.item('src', 'src').icon('folder').default_open(true)
+                    src.children(fn(ptr<ui.tree_ui_t> sub) {
+                        sub.item('src/main.n', 'main.n')
+                        sub.item('src/ui.n', 'ui.n')
+                    })
+                    var docs = tree.item('docs', 'docs').icon('folder')
+                    docs.children(fn(ptr<ui.tree_ui_t> sub2) {
+                        sub2.item('docs/readme.md', 'README.md')
+                    })
+                    tree.item('license', 'LICENSE')
+                })
+            })
+            catalog_row(body, 'ui.table', 'columns, sorting and virtual rows', fn(ptr<ui.ui_t> cu) {
+                var cols = [ui.table_column_t.new('Name').w_fill().sortable(), ui.table_column_t.new('Type').w_fill(), ui.table_column_t.new('Size').w(70.0).align(core.text_align_t.END)]
+                var tbl = cu.table(cols, 8).selected(&self.sel_row).sort(&self.sort).column_widths(&self.col_widths).h(130.0)
+                var tr = tbl.show(fn(ptr<ui.table_row_t> row, int i) {
+                    row.text(fmt.sprintf('Row %d', i + 1))
+                    row.text(fmt.sprintf('Item %d', i + 1))
+                    row.text(fmt.sprintf('%d KB', (i + 1) * 14))
+                })
+                if tr.changed() { self.changes += 1 }
+            })
+            catalog_row(body, 'ui.list', 'virtual rows in a fixed-height viewport', fn(ptr<ui.ui_t> cu) {
+                var lst = cu.list(40).w_fill().h(120.0).row_height(24.0).bordered().rounded_md()
+                lst.show(fn(ptr<ui.ui_t> rowui, int i) {
+                    var rr = rowui.text(fmt.sprintf('List row %d of 40', i + 1))
+                })
+            })
+            catalog_row(body, 'ui.sidebar_item / sidebar_label', 'sidebar navigation rows', fn(ptr<ui.ui_t> cu) {
+                var side = cu.column().w(200.0).gap(2.0)
+                side.children(fn(ptr<ui.ui_t> sc) {
+                    sc.sidebar_label('Mail')
+                    var s1 = sc.sidebar_item(&self.sidebar_page, 'inbox', 'Inbox').icon('mail').badge('3')
+                    var s2 = sc.sidebar_item(&self.sidebar_page, 'archive', 'Archive').icon('check')
+                    sc.sidebar_label('Settings')
+                    var s3 = sc.sidebar_item(&self.sidebar_page, 'settings', 'Settings').icon('menu')
+                })
+            })
+
+            catalog_section(body, 'Containers and disclosure')
+            catalog_row(body, 'ui.card', 'surface container with padding and border', fn(ptr<ui.ui_t> cu) {
+                var card = cu.card()
+                card.children(fn(ptr<ui.ui_t> c) {
+                    var t = c.text('Card content with padding, radius and border.').muted()
+                    var b = c.button('Card action').small().primary()
+                    if b.clicked() { self.actions += 1 }
+                })
+            })
+            catalog_row(body, 'ui.overlay / ui.overlay_for', 'floating layers via Place equivalents (at/center/fill/edge/below/anchored)', fn(ptr<ui.ui_t> cu) {
+                var t = cu.theme()
+                var ov = cu.overlay(ui.placement_t.at(640.0, 704.0)).w(210.0).h(28.0).p(6.0).rounded(t.radius).bg(t.surface).border(1.0, t.border).aria_label('catalog overlay')
+                ov.children(fn(ptr<ui.ui_t> oc) {
+                    var tx = oc.text('Overlay layer painted above catalog rows').text_sm()
+                })
+            })
+            catalog_row(body, 'ui.accordion', 'expandable sections', fn(ptr<ui.ui_t> cu) {
+                var acc = cu.accordion(&self.accordion_open)
+                acc.children(fn(ptr<ui.accordion_ui_t> a) {
+                    var it1 = a.item('Details')
+                    it1.children(fn(ptr<ui.ui_t> d) {
+                        var txt = d.text('Accordion body for Details.').muted()
+                        var b = d.button('Action').small()
+                        if b.clicked() { self.actions += 1 }
+                    })
+                    var it2 = a.item('Usage')
+                    it2.children(fn(ptr<ui.ui_t> d2) {
+                        var txt2 = d2.text('Second accordion section.').muted()
+                    })
+                })
+            })
+            catalog_row(body, 'ui.collapsible', 'simple expandable header', fn(ptr<ui.ui_t> cu) {
+                var col = cu.collapsible('More options')
+                col.open(&self.collapsed).children(fn(ptr<ui.ui_t> more) {
+                    var txt = more.text('Extra content shown when expanded.').muted()
+                })
+            })
+            catalog_row(body, 'ui.resizable', 'horizontal split with draggable divider', fn(ptr<ui.ui_t> cu) {
+                var host = cu.row().w_fill().h(100.0)
+                host.children(fn(ptr<ui.ui_t> h) {
+                    var rs = h.resizable(&self.resize_size).min(60.0).max(360.0).min_rest(80.0)
+                    var rs1 = rs.first(fn(ptr<ui.ui_t> first) {
+                        first.column().w_fill().h_fill().p(8.0).gap(4.0).children(fn(ptr<ui.ui_t> fc) {
+                            var t = fc.text('Left pane').muted()
+                            var b = fc.button('Left action').small()
+                        })
+                    })
+                    var rs2 = rs1.second(fn(ptr<ui.ui_t> second) {
+                        second.column().w_fill().h_fill().p(8.0).gap(4.0).children(fn(ptr<ui.ui_t> sc2) {
+                            var t2 = sc2.text(fmt.sprintf('Right pane, width %.0f', self.resize_size)).text_sm()
+                        })
+                    })
+                    if rs2.changed() { self.resize_changes += 1 }
+                })
+            })
+            catalog_row(body, 'ui.reorderable', 'click rows to reorder', fn(ptr<ui.ui_t> cu) {
+                var rr = cu.reorderable(3).row(30.0).gap(5.0).w_fill().show(fn(ptr<ui.ui_t> rowui, int idx, ui.response_t wr) {
+                    var t = rowui.text(fmt.sprintf('Reorder row %d (click one, then another)', idx + 1)).text_sm()
+                })
+                if rr.moved() { self.reorder_moves += 1 }
+            })
+            catalog_row(body, 'ui.drag_source / drop_target', 'drag payload adapters', fn(ptr<ui.ui_t> cu) {
+                var t = cu.theme()
+                var row = cu.row().gap(12.0).items_center()
+                row.children(fn(ptr<ui.ui_t> r) {
+                    var src = r.button('Drag me').primary()
+                    var sr = src.response()
+                    var can_drag = r.drag_source(sr, 'item-payload')
+                    var tgt = r.container(core.style_t.row().w(140.0).h(56.0).p(8.0).items_center().rounded(t.radius).bg(t.muted).border(1.0, t.border))
+                    var tr = tgt.children_with_response(fn(ptr<ui.ui_t> tc) {
+                        var tt = tc.text('Drop target').muted()
+                    })
+                    var dt = r.drop_target(tr)
+                    self.drop_hover = dt.hovered()
+                    var payload = dt.drop()
+                    if payload != '' { self.dropped = payload }
+                })
+            })
+
+            catalog_section(body, 'Feedback and overlays')
+            catalog_row(body, 'ui.alert', 'tone, title and close button', fn(ptr<ui.ui_t> cu) {
+                if self.alert_alive {
+                    var a = cu.alert('Check your connection and try again.').title('Upload failed').danger().closable()
+                    if a.closed() { self.alert_alive = false }
+                    var b = cu.alert('Saved successfully.').success()
+                }
+            })
+            catalog_row(body, 'ui.empty', 'placeholder with icon and action', fn(ptr<ui.ui_t> cu) {
+                var em = cu.empty('No files yet').icon('search').description('Drop files on the window, or open a folder.')
+                em.children(fn(ptr<ui.ui_t> e) {
+                    var b = e.button('Open folder').primary()
+                    if b.clicked() { self.actions += 1 }
+                })
+            })
+            catalog_row(body, 'ui.tooltip / popover / dropdown_menu / hover_card', 'anchored overlays', fn(ptr<ui.ui_t> cu) {
+                var row = cu.row().gap(8.0).items_center()
+                row.children(fn(ptr<ui.ui_t> r) {
+                    var tip_btn = r.button('Tooltip')
+                    var tip_r = tip_btn.response()
+                    var tip_shown = r.tooltip(tip_r, 'Tooltip anchored to the button')
+                    var pop_btn = r.button('Popover')
+                    var pop_r = pop_btn.response()
+                    var pop = r.popover(pop_r).side(ui.popup_side_t.BOTTOM).w(220.0)
+                    pop.children(fn(ptr<ui.ui_t> pu) {
+                        var pt = pu.text('Popover content panel').muted()
+                        var pa = pu.button('Confirm action').small().primary()
+                        if pa.clicked() {
+                            self.actions += 1
+                            r.close_popover()
+                        }
+                    })
+                    var dd_btn = r.button('Dropdown menu')
+                    var dd_r = dd_btn.response()
+                    var dd = r.dropdown_menu(dd_r).w(200.0)
+                    dd.children(fn(ptr<ui.ui_t> du) {
+                        du.menu_item('First item').shortcut('Ctrl+1').action(fn() {
+                            self.actions += 1
+                        })
+                        du.menu_item('Second item').description('with hint')
+                        du.menu_separator()
+                        du.menu_item('Danger item').danger()
+                    })
+                    var hov_btn = r.button('Hover card')
+                    var hov_r = hov_btn.response()
+                    var hc = r.hover_card(hov_r).w(220.0)
+                    hc.children(fn(ptr<ui.ui_t> hu) {
+                        var ht = hu.text('Hover card details').muted()
+                    })
+                })
+            })
+            catalog_row(body, 'ui.menu_bar / menu / submenu', 'application menu bar', fn(ptr<ui.ui_t> cu) {
+                var mb = cu.menu_bar()
+                mb.children(fn(ptr<ui.ui_t> m) {
+                    var file = m.menu('File')
+                    file.children(fn(ptr<ui.ui_t> fm) {
+                        fm.menu_item('New').shortcut('Ctrl+N').action(fn() {
+                            self.actions += 1
+                        })
+                        fm.menu_item('Open').shortcut('Ctrl+O')
+                        var sub = fm.submenu('Export').w(150.0)
+                        sub.children(fn(ptr<ui.ui_t> sm) {
+                            sm.menu_item('PNG')
+                            sm.menu_item('JSON')
+                        })
+                    })
+                    var edit = m.menu('Edit')
+                    edit.children(fn(ptr<ui.ui_t> em) {
+                        em.menu_item('Undo')
+                        em.menu_item('Redo')
+                    })
+                    var view = m.menu('View')
+                    view.children(fn(ptr<ui.ui_t> vm) {
+                        vm.menu_item('Zoom in')
+                        vm.menu_item('Zoom out')
+                    })
+                })
+            })
+            catalog_row(body, 'ui.context_menu', 'secondary-click menu', fn(ptr<ui.ui_t> cu) {
+                var btn = cu.button('Right-click target')
+                var br = btn.response()
+                var cm = cu.context_menu(br).w(180.0)
+                cm.children(fn(ptr<ui.ui_t> cmu) {
+                    cmu.menu_item('Copy').shortcut('Ctrl+C')
+                    cmu.menu_item('Paste').action(fn() {
+                        self.actions += 1
+                    })
+                    cmu.menu_separator()
+                    cmu.menu_item('Delete').danger()
+                })
+            })
+            catalog_row(body, 'ui.dialog / sheet / drawer / alert_dialog', 'modal and panel overlays', fn(ptr<ui.ui_t> cu) {
+                var row = cu.row().gap(8.0).items_center()
+                row.children(fn(ptr<ui.ui_t> r) {
+                    var od = r.button('Open dialog').primary()
+                    if od.clicked() { ui_p.open_dialog('cat-dialog') }
+                    var os = r.button('Open sheet')
+                    if os.clicked() { ui_p.open_dialog('cat-sheet') }
+                    var odr = r.button('Open drawer')
+                    if odr.clicked() { ui_p.open_dialog('cat-drawer') }
+                    var oa = r.button('Open alert').danger()
+                    if oa.clicked() { ui_p.open_dialog('cat-alert') }
+                })
+                ui_p.dialog('cat-dialog').title('Catalog dialog').description('Modal dialog inside the catalog.').size(420.0, 220.0).children(fn(ptr<ui.ui_t> d) {
+                    var dt = d.text('Dialog body content.').muted()
+                    var rb = d.row().gap(8.0).justify_end()
+                    rb.children(fn(ptr<ui.ui_t> dr) {
+                        var done = dr.button('Done')
+                        if done.clicked() { ui_p.close_dialog('cat-dialog') }
+                    })
+                })
+                ui_p.sheet('cat-sheet').title('Catalog sheet').description('Bottom sheet panel.').size(900.0, 200.0).children(fn(ptr<ui.ui_t> sh) {
+                    var st = sh.text('Sheet body content.').muted()
+                })
+                ui_p.drawer('cat-drawer').title('Catalog drawer').description('Right drawer panel.').size(320.0, 760.0).children(fn(ptr<ui.ui_t> drw) {
+                    var dtx = drw.text('Drawer body content.').muted()
+                })
+                var alert_ok = ui_p.alert_dialog('cat-alert', 'Delete this item?').description('This action cannot be undone.').confirm('Delete').cancel('Keep').danger().confirmed()
+                if alert_ok { self.actions += 1 }
+            })
+            catalog_row(body, 'ui.floating_panel', 'draggable floating panel with close/resize', fn(ptr<ui.ui_t> cu) {
+                if !self.panel_hidden {
+                    var fp = ui_p.floating_panel(&self.panel_pos).title('Floating panel').closable().resizable(&self.panel_size).min_size(120.0, 80.0).w(220.0)
+                    var fr = fp.children(fn(ptr<ui.ui_t> fu) {
+                        var ft = fu.text('Floating panel content.').muted()
+                        var fb = fu.button('Close panel')
+                        if fb.clicked() { self.panel_hidden = true }
+                    })
+                    if fr.closed() { self.panel_hidden = true }
+                }
+            })
+            catalog_row(body, 'ui.toast', 'stacked notifications', fn(ptr<ui.ui_t> cu) {
+                var t1 = ui_p.toast('Catalog rendered').key('catalog-toast').success().description('CPU pipeline active').duration(30.0).show()
+                var t2 = ui_p.toast('Connection lost').key('catalog-conn').danger().icon('info').action('Undo', fn() {
+                    self.actions += 1
+                }).show()
+                var t3 = ui_p.toast('Heads up').key('catalog-note').primary().persistent().show()
+            })
+
+            var status = body.text(fmt.sprintf('actions=%d changes=%d reorders=%d resize_changes=%d rt_key=%s dropped=%s', self.actions, self.changes, self.reorder_moves, self.resize_changes, self.rt_key, self.dropped)).text_sm().muted()
+        })
+    })
+    ui_p.set_toast_position(ui.toast_position_t.BOTTOM_RIGHT)
+}
+
+fn catalog_app_t.close_requested(&self, ui.window_t window):bool {
+    return true
+}
+
+fn catalog_app_t.update(&self, ptr<ui.app_control_t> app) {
+    if app.window_count() == 0 {
+        app.quit()
+    }
+}
+
+fn find_node_rect(ptr<ui.context_t> ctx, ui.node_kind_t kind, string label):core.rect_t {
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var n = ctx.last_nodes[i]
+        if n.kind == kind && n.text == label { return n.rect }
+    }
+    return core.rect_t{}
+}
+
+fn click_label(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.app_t app, string label):bool {
+    var r = find_node_rect(ctx, ui.node_kind_t.BUTTON, label)
+    if r.w <= 0.0 || r.h <= 0.0 { return false }
+    var cx = r.x + r.w * 0.5
+    var cy = r.y + r.h * 0.5
+    ctx.input.has_pointer = true
+    ctx.input.pointer = core.point_t.new(cx, cy)
+    ctx.input.pressed = true
+    ctx.input.down = true
+    ctx.input.released = false
+    ctx.frame(target, app)
+    ctx.input.pressed = false
+    ctx.input.down = false
+    ctx.input.released = true
+    ctx.frame(target, app)
+    ctx.input.released = false
+    ctx.input.has_pointer = false
+    ctx.frame(target, app)
+    return true
+}
+
+fn kind_name(ui.node_kind_t kind):string {
+    if kind == ui.node_kind_t.ROOT { return 'ROOT' }
+    if kind == ui.node_kind_t.BOX { return 'BOX' }
+    if kind == ui.node_kind_t.TEXT { return 'TEXT' }
+    if kind == ui.node_kind_t.BUTTON { return 'BUTTON' }
+    if kind == ui.node_kind_t.TEXT_INPUT { return 'TEXT_INPUT' }
+    if kind == ui.node_kind_t.CHECKBOX { return 'CHECKBOX' }
+    if kind == ui.node_kind_t.SWITCH { return 'SWITCH' }
+    if kind == ui.node_kind_t.SELECT { return 'SELECT' }
+    if kind == ui.node_kind_t.COMBOBOX { return 'COMBOBOX' }
+    if kind == ui.node_kind_t.CALENDAR_DAY { return 'CALENDAR_DAY' }
+    if kind == ui.node_kind_t.COLOR_PICKER { return 'COLOR_PICKER' }
+    if kind == ui.node_kind_t.COLOR_CHANNEL { return 'COLOR_CHANNEL' }
+    if kind == ui.node_kind_t.COLOR_PRESET { return 'COLOR_PRESET' }
+    if kind == ui.node_kind_t.TREE_ITEM { return 'TREE_ITEM' }
+    if kind == ui.node_kind_t.TOGGLE_GROUP_ITEM { return 'TOGGLE_GROUP_ITEM' }
+    if kind == ui.node_kind_t.SLIDER { return 'SLIDER' }
+    if kind == ui.node_kind_t.PROGRESS { return 'PROGRESS' }
+    if kind == ui.node_kind_t.SPINNER { return 'SPINNER' }
+    if kind == ui.node_kind_t.CANVAS { return 'CANVAS' }
+    if kind == ui.node_kind_t.CUSTOM { return 'CUSTOM' }
+    if kind == ui.node_kind_t.IMAGE { return 'IMAGE' }
+    if kind == ui.node_kind_t.SEPARATOR { return 'SEPARATOR' }
+    if kind == ui.node_kind_t.SPACER { return 'SPACER' }
+    return 'OTHER'
+}
+
+fn arr_has([string] arr, string s):bool {
+    for int i = 0; i < arr.len(); i += 1 {
+        if arr[i] == s { return true }
+    }
+    return false
+}
+
+fn json_out(ptr<ui.context_t> ctx, ptr<ui.offscreen_t> target, ui.frame_output_t out, ref<catalog_app_t> app):string {
+    var j = '{'
+    j = j + fmt.sprintf('"app":"catalog","width":%d,"height":%d,"nodes":%d,"damaged":%.1f,"locale":"%s",',
+        target.canvas.width_v, target.canvas.height_v, ctx.last_nodes.len(), out.damaged(), ctx.locale().code())
+    j = j + fmt.sprintf('"title":"%s","state":{"actions":%d,"changes":%d,"tab":"%s","seg":"%s","radio":"%s","sidebar":"%s","sel":"%s","combo":"%s","tags":%d,"tg":"%s","tree":"%s","page":%d,"checked":%d,"switch":%d,"toggle":%d,"collapsed":%d,"accordion":%d,"reorder_moves":%d,"resize_changes":%d,"resize_size":%.1f,"panel_hidden":%d,"alert_alive":%d,"badge_alive":%d,"rt_key":"%s","dropped":"%s"},',
+        app.title_v, app.actions, app.changes, app.tab, app.seg, app.radio, app.sidebar_page, app.sel, app.combo, app.tags.len(), app.tg, app.tree_sel, app.page, bi(app.checked), bi(app.switch_on), bi(app.toggle_on), bi(app.collapsed), app.accordion_open, app.reorder_moves, app.resize_changes, app.resize_size, bi(app.panel_hidden), bi(app.alert_alive), bi(app.badge_alive), app.rt_key, app.dropped)
+    j = j + '"kinds":['
+    [string] seen = []
+    for int i = 0; i < ctx.last_nodes.len(); i += 1 {
+        var kn = kind_name(ctx.last_nodes[i].kind)
+        if !arr_has(seen, kn) {
+            seen.push(kn)
+            if seen.len() > 1 { j = j + ',' }
+            j = j + '"' + kn + '"'
+        }
+    }
+    j = j + '],"kind_count":' + fmt.sprintf('%d', seen.len())
+    j = j + '}'
+    return j
+}
+
+fn main() {
+    var png_path = 'catalog.png'
+    var json_path = ''
+    var simulate = false
+    var width = 900
+    var height = 760
+
+    var app = new catalog_app_t()
+    app.pic = catalog_make_image(64, 40)
+
+    var args = os.args()
+    var i = 1
+    for i < args.len() {
+        var a = args[i]
+        if a == '--png' && i + 1 < args.len() {
+            png_path = args[i + 1]
+            i += 2
+        } else if a == '--json' && i + 1 < args.len() {
+            json_path = args[i + 1]
+            i += 2
+        } else if a == '--width' && i + 1 < args.len() {
+            width = args[i + 1].to_int() catch e { 900 }
+            i += 2
+        } else if a == '--height' && i + 1 < args.len() {
+            height = args[i + 1].to_int() catch e { 760 }
+            i += 2
+        } else if a == '--simulate' {
+            simulate = true
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+
+    var target = ui.offscreen_t.new(width as f32, height as f32, 1.0)
+    var ctx = ui.context_t.new(core.theme_t.light())
+    ctx.set_locale(core.locale_t.zh_cn())
+    ui.app_t app_handle = app
+    var out = ctx.frame(&target, app_handle)
+
+    if simulate {
+        // Click a few visible top-of-page buttons and verify immediate-mode state.
+        var clicks = 0
+        if click_label(&ctx, &target, app_handle, 'Primary') { clicks += 1 }
+        if click_label(&ctx, &target, app_handle, 'Card action') { clicks += 1 }
+        if click_label(&ctx, &target, app_handle, 'Open folder') { clicks += 1 }
+        out = ctx.frame(&target, app_handle)
+        fmt.printf('catalog: simulate clicks=%d actions=%d\n', clicks, app.actions)
+    }
+
+    ctx.request_repaint()
+    var out2 = ctx.frame(&target, app_handle)
+    var png_ok = core.write_png(png_path, target.canvas)
+    var png_state = 'failed'
+    if png_ok { png_state = 'ok' }
+    fmt.printf('catalog: frame %dx%d nodes=%d damaged=%.1f locale=%s title=%s actions=%d changes=%d\n',
+        target.canvas.width_v, target.canvas.height_v, ctx.last_nodes.len(), out2.damaged(), ctx.locale().code(), app.title_v, app.actions, app.changes)
+    fmt.printf('catalog: png %s -> %s\n', png_path, png_state)
+    if json_path != '' {
+        var j = json_out(&ctx, &target, out2, app)
+        var json_ok = core.write_text(json_path, j)
+        var json_state = 'failed'
+        if json_ok { json_state = 'ok' }
+        fmt.printf('catalog: json %s -> %s\n', json_path, json_state)
+    }
+}

@@ -1,0 +1,474 @@
+mod core
+
+import fmt
+
+// ---------------------------------------------------------------------------
+// Text metrics and the built-in bitmap font (core/font_data.n)
+// ---------------------------------------------------------------------------
+
+pub type size_t = struct {
+    f32 w = 0.0
+    f32 h = 0.0
+}
+
+pub fn size_t.new(f32 w, f32 h):size_t {
+    return size_t{w: w, h: h}
+}
+
+pub type font_kind_t = enum {
+    UI,
+    MONO,
+    HEADING,
+    TITLE,
+}
+
+pub type font_t = struct {
+    font_kind_t kind = font_kind_t.UI
+    f32 size_v = 14.0
+    font_weight_t weight_v = font_weight_t.NORMAL
+    bool italic_v = false
+}
+
+pub fn font_t.new(f32 size):font_t {
+    return font_t{kind: font_kind_t.UI, size_v: size, weight_v: font_weight_t.NORMAL, italic_v: false}
+}
+
+pub fn font_t.ui(f32 size):font_t {
+    return font_t{kind: font_kind_t.UI, size_v: size, weight_v: font_weight_t.NORMAL, italic_v: false}
+}
+
+pub fn font_t.mono(f32 size):font_t {
+    return font_t{kind: font_kind_t.MONO, size_v: size, weight_v: font_weight_t.NORMAL, italic_v: false}
+}
+
+pub fn font_t.heading(f32 size):font_t {
+    return font_t{kind: font_kind_t.HEADING, size_v: size, weight_v: font_weight_t.SEMIBOLD, italic_v: false}
+}
+
+pub fn font_t.title(f32 size):font_t {
+    return font_t{kind: font_kind_t.TITLE, size_v: size, weight_v: font_weight_t.SEMIBOLD, italic_v: false}
+}
+
+pub fn font_t.with_size(self, f32 size):font_t {
+    var f = self
+    f.size_v = size
+    return f
+}
+
+pub fn font_t.with_weight(self, font_weight_t weight):font_t {
+    var f = self
+    f.weight_v = weight
+    return f
+}
+
+pub fn font_t.bold(self):font_t {
+    return self.with_weight(font_weight_t.BOLD)
+}
+
+pub fn font_t.semibold(self):font_t {
+    return self.with_weight(font_weight_t.SEMIBOLD)
+}
+
+pub fn font_t.normal(self):font_t {
+    return self.with_weight(font_weight_t.NORMAL)
+}
+
+pub fn font_t.italic_style(self, bool on):font_t {
+    var f = self
+    f.italic_v = on
+    return f
+}
+
+// Metrics are exported for compatibility with cpui-render::Metrics.
+pub type metrics_t = struct {
+    f32 ascent = 0.0
+    f32 descent = 0.0
+    f32 line_gap = 0.0
+    f32 line_height = 0.0
+    f32 em = 0.0
+}
+
+pub fn font_metrics(font_t font):metrics_t {
+    var h = font.size_v * 1.36
+    return metrics_t{
+        ascent: font.size_v * 0.88,
+        descent: font.size_v * 0.24,
+        line_gap: font.size_v * 0.24,
+        line_height: h,
+        em: font.size_v,
+    }
+}
+
+pub fn font_line_height(font_t font):f32 {
+    return font.size_v * 1.36
+}
+
+// Counts UTF-8 code points, treating bytes >= 0x80 as one fallback glyph each.
+pub fn text_codepoint_count(string s):int {
+    int n = 0
+    for int i = 0; i < s.len(); i += 1 {
+        var b = s[i] as int
+        if b >= 0x80 && b < 0xC0 {
+            continue
+        }
+        n += 1
+    }
+    return n
+}
+
+pub fn glyph_advance(font_t font, int code):f32 {
+    if code < 32 || code > 126 {
+        return font.size_v * 1.0
+    }
+    if font.kind == font_kind_t.MONO {
+        return font.size_v * 6.0 / 9.0
+    }
+    if code == 32 {
+        return font.size_v * 0.42
+    }
+    return font.size_v * 6.0 / 9.0
+}
+
+// Measured width of a single line, in logical pixels.
+pub fn text_measure(font_t font, string text):size_t {
+    f32 w = 0.0
+    for int i = 0; i < text.len(); i += 1 {
+        var b = text[i] as int
+        if b >= 0x80 && b < 0xC0 {
+            continue
+        }
+        if b >= 0x80 {
+            w += font.size_v * 1.0
+        } else {
+            w += glyph_advance(font, b)
+        }
+    }
+    return size_t{w: w, h: font_line_height(font)}
+}
+
+pub fn text_measure_width(font_t font, string text):f32 {
+    return text_measure(font, text).w
+}
+
+// Truncates text with an ellipsis so that it fits max_width (by simple byte count).
+pub fn text_fit(font_t font, string text, f32 max_width):string {
+    if text_measure_width(font, text) <= max_width {
+        return text
+    }
+    var s = text
+    // Remove whole UTF-8 sequences from the end until it fits.
+    for true {
+        var n = s.len()
+        if n == 0 { break }
+        var b = s[n - 1] as int
+        if b >= 0x80 && b < 0xC0 {
+            s = s_sub(s, 0, n - 1)
+        } else {
+            s = s_sub(s, 0, n - 1)
+        }
+        if text_measure_width(font, s) + glyph_advance(font, 46) <= max_width {
+            break
+        }
+    }
+    return s + '...'
+}
+
+pub fn s_sub(string s, int start, int end):string {
+    var out = ''
+    for int i = start; i < end && i < s.len(); i += 1 {
+        var b = s[i]
+        out = out + chr_byte(b)
+    }
+    return out
+}
+
+fn chr_byte(u8 b):string {
+    // Build a one-byte string from a known table of byte values used by text.
+    if b == 32 { return ' ' }
+    if b == 33 { return '!' }
+    if b == 34 { return '"' }
+    if b == 35 { return '#' }
+    if b == 36 { return '$' }
+    if b == 37 { return '%' }
+    if b == 38 { return '&' }
+    if b == 39 { return "'" }
+    if b == 40 { return '(' }
+    if b == 41 { return ')' }
+    if b == 42 { return '*' }
+    if b == 43 { return '+' }
+    if b == 44 { return ',' }
+    if b == 45 { return '-' }
+    if b == 46 { return '.' }
+    if b == 47 { return '/' }
+    if b == 48 { return '0' }
+    if b == 49 { return '1' }
+    if b == 50 { return '2' }
+    if b == 51 { return '3' }
+    if b == 52 { return '4' }
+    if b == 53 { return '5' }
+    if b == 54 { return '6' }
+    if b == 55 { return '7' }
+    if b == 56 { return '8' }
+    if b == 57 { return '9' }
+    if b == 58 { return ':' }
+    if b == 59 { return ';' }
+    if b == 60 { return '<' }
+    if b == 61 { return '=' }
+    if b == 62 { return '>' }
+    if b == 63 { return '?' }
+    if b == 64 { return '@' }
+    if b == 65 { return 'A' }
+    if b == 66 { return 'B' }
+    if b == 67 { return 'C' }
+    if b == 68 { return 'D' }
+    if b == 69 { return 'E' }
+    if b == 70 { return 'F' }
+    if b == 71 { return 'G' }
+    if b == 72 { return 'H' }
+    if b == 73 { return 'I' }
+    if b == 74 { return 'J' }
+    if b == 75 { return 'K' }
+    if b == 76 { return 'L' }
+    if b == 77 { return 'M' }
+    if b == 78 { return 'N' }
+    if b == 79 { return 'O' }
+    if b == 80 { return 'P' }
+    if b == 81 { return 'Q' }
+    if b == 82 { return 'R' }
+    if b == 83 { return 'S' }
+    if b == 84 { return 'T' }
+    if b == 85 { return 'U' }
+    if b == 86 { return 'V' }
+    if b == 87 { return 'W' }
+    if b == 88 { return 'X' }
+    if b == 89 { return 'Y' }
+    if b == 90 { return 'Z' }
+    if b == 91 { return '[' }
+    if b == 92 { return '\\' }
+    if b == 93 { return ']' }
+    if b == 94 { return '^' }
+    if b == 95 { return '_' }
+    if b == 96 { return '`' }
+    if b == 97 { return 'a' }
+    if b == 98 { return 'b' }
+    if b == 99 { return 'c' }
+    if b == 100 { return 'd' }
+    if b == 101 { return 'e' }
+    if b == 102 { return 'f' }
+    if b == 103 { return 'g' }
+    if b == 104 { return 'h' }
+    if b == 105 { return 'i' }
+    if b == 106 { return 'j' }
+    if b == 107 { return 'k' }
+    if b == 108 { return 'l' }
+    if b == 109 { return 'm' }
+    if b == 110 { return 'n' }
+    if b == 111 { return 'o' }
+    if b == 112 { return 'p' }
+    if b == 113 { return 'q' }
+    if b == 114 { return 'r' }
+    if b == 115 { return 's' }
+    if b == 116 { return 't' }
+    if b == 117 { return 'u' }
+    if b == 118 { return 'v' }
+    if b == 119 { return 'w' }
+    if b == 120 { return 'x' }
+    if b == 121 { return 'y' }
+    if b == 122 { return 'z' }
+    if b == 123 { return '{' }
+    if b == 124 { return '|' }
+    if b == 125 { return '}' }
+    if b == 126 { return '~' }
+    if b == 10 { return '\n' }
+    return ''
+}
+
+
+// Decodes one row bitmask of the built-in 5x7 glyph table.
+pub fn font_glyph_row(int code, int row):int {
+    if code < 32 || code > 126 { return 0 }
+    var idx = (code - 32) * FONT_CELL_H + row
+    if idx < 0 || idx >= FONT_ROWS_TEXT.len() { return 0 }
+    var b = FONT_ROWS_TEXT[idx] as int
+    if b >= 48 && b <= 57 { return b - 48 }
+    if b >= 97 && b <= 118 { return b - 87 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// Wrapping and block metrics (Phase 4: CPUI text wrapping rules subset).
+// ASCII words break at spaces/hyphens; UTF-8 fallback glyphs break between
+// units; `\n` forces a line break.
+// ---------------------------------------------------------------------------
+
+fn text_rstrip(string s):string {
+    var end = s.len()
+    for int guard = 0; guard < s.len() + 1; guard += 1 {
+        if end <= 0 { break }
+        var b = s[end - 1] as int
+        if b == 32 || b == 13 {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    return s.slice(0, end)
+}
+
+fn text_unit_end(string s, int pos):int {
+    var n = s.len()
+    if pos >= n { return pos }
+    var b = s[pos] as int
+    var end = pos + 1
+    if b >= 0x80 {
+        for int guard = 0; guard < 4; guard += 1 {
+            if end >= n { break }
+            var nb = s[end] as int
+            if nb >= 0x80 && nb < 0xC0 {
+                end += 1
+            } else {
+                break
+            }
+        }
+    }
+    return end
+}
+
+fn text_is_breakable_unit(string s, int pos, int end):bool {
+    if pos >= s.len() { return false }
+    var b = s[pos] as int
+    if b == 32 || b == 45 { return true }
+    if b >= 0x80 { return true }
+    return false
+}
+
+fn text_wrap_para(font_t font, string para, f32 max_width):[string] {
+    [string] out = []
+    var n = para.len()
+    if n == 0 {
+        out.push('')
+        return out
+    }
+    if max_width <= 0.0 {
+        out.push(para)
+        return out
+    }
+    if text_measure_width(font, para) <= max_width {
+        out.push(para)
+        return out
+    }
+    var line_start = 0
+    var scan = 0
+    var last_break = -1
+    for int guard = 0; guard < n * 3 + 8; guard += 1 {
+        if scan >= n {
+            if line_start < n {
+                var tail = text_rstrip(para.slice(line_start, n))
+                out.push(tail)
+            } else if out.len() == 0 {
+                out.push('')
+            }
+            break
+        }
+        var unit_end = text_unit_end(para, scan)
+        var seg = para.slice(line_start, unit_end)
+        var w = text_measure_width(font, seg)
+        if w > max_width && scan > line_start {
+            var break_at = last_break
+            if break_at <= line_start || break_at > scan {
+                break_at = scan
+            }
+            var line = text_rstrip(para.slice(line_start, break_at))
+            out.push(line)
+            line_start = break_at
+            last_break = -1
+            scan = line_start
+        } else {
+            if text_is_breakable_unit(para, scan, unit_end) {
+                last_break = unit_end
+            }
+            scan = unit_end
+        }
+    }
+    if out.len() == 0 {
+        out.push(para)
+    }
+    return out
+}
+
+pub fn text_wrap(font_t font, string text, f32 max_width):[string] {
+    [string] out = []
+    var n = text.len()
+    if n == 0 {
+        out.push('')
+        return out
+    }
+    var p_start = 0
+    for int guard = 0; guard < n + 2; guard += 1 {
+        if p_start > n { break }
+        var para_end = n
+        var has_nl = false
+        for int j = p_start; j < n; j += 1 {
+            if text[j] as int == 10 {
+                para_end = j
+                has_nl = true
+                break
+            }
+        }
+        var para = text.slice(p_start, para_end)
+        var plines = text_wrap_para(font, para, max_width)
+        for int k = 0; k < plines.len(); k += 1 {
+            out.push(plines[k])
+        }
+        if has_nl {
+            p_start = para_end + 1
+            if p_start >= n {
+                out.push('')
+                break
+            }
+        } else {
+            break
+        }
+    }
+    if out.len() == 0 {
+        out.push('')
+    }
+    return out
+}
+
+pub fn text_single_line(string text):string {
+    return text.replace('\n', ' ')
+}
+
+// Trims `s` and appends an ellipsis while fitting max_width.
+pub fn text_ellipsis(font_t font, string s, f32 max_width):string {
+    var ell = 3.0 as f32 * glyph_advance(font, 46)
+    if max_width <= 0.0 {
+        return '...'
+    }
+    var end = s.len()
+    for int guard = 0; guard < s.len() + 2; guard += 1 {
+        if end <= 0 { break }
+        var t = s.slice(0, end)
+        if text_measure_width(font, t) + ell <= max_width {
+            break
+        }
+        end -= 1
+    }
+    return s.slice(0, end) + '...'
+}
+
+pub fn text_measure_block(font_t font, string text, f32 max_width):size_t {
+    var lines = text_wrap(font, text, max_width)
+    var max_line = 0.0 as f32
+    for int i = 0; i < lines.len(); i += 1 {
+        var w = text_measure_width(font, lines[i])
+        if w > max_line { max_line = w }
+    }
+    var h = lines.len() as f32 * font_line_height(font)
+    return size_t{w: max_line, h: h}
+}
+
+pub fn text_line_count(font_t font, string text, f32 max_width):int {
+    return text_wrap(font, text, max_width).len()
+}

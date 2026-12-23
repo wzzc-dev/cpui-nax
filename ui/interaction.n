@@ -1,0 +1,489 @@
+mod ui
+
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// Interaction helpers: Resizable panes, Reorderable rows and drag/drop adapters.
+// ---------------------------------------------------------------------------
+
+// --- Resizable --------------------------------------------------------------
+
+pub type resizable_t = struct {
+    ptr<ui_t>? ui_p = null
+    ptr<f32>? size = null
+    f32 min_v = 40.0
+    f32 max_v = 4000.0
+    f32 min_rest_v = 40.0
+    bool vertical_v = false
+    bool second_v = false
+}
+
+pub type resizable_second_t = struct {
+    ptr<ui_t>? ui_p = null
+    int outer_idx = -1
+    int handle_idx = -1
+    ptr<f32>? size = null
+    int second_idx = -1
+    bool vertical_v = false
+    bool second_v = false
+}
+
+fn rs_ui(resizable_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+fn rs2_ui(resizable_second_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+pub fn ui_t.resizable(*self, ptr<f32> size):resizable_t {
+    return resizable_t{ui_p: self, size: size}
+}
+
+pub fn resizable_t.vertical(self):resizable_t {
+    var out = self
+    out.vertical_v = true
+    return out
+}
+
+pub fn resizable_t.size_second(self):resizable_t {
+    var out = self
+    out.second_v = true
+    return out
+}
+
+pub fn resizable_t.min(self, f32 size):resizable_t {
+    var out = self
+    out.min_v = size
+    return out
+}
+
+pub fn resizable_t.max(self, f32 size):resizable_t {
+    var out = self
+    out.max_v = size
+    return out
+}
+
+pub fn resizable_t.min_rest(self, f32 size):resizable_t {
+    var out = self
+    out.min_rest_v = size
+    return out
+}
+
+fn rs_clamp(ptr<f32> sp, f32 min_v, f32 max_v):f32 {
+    var s = *sp
+    if s < min_v { s = min_v }
+    if s > max_v { s = max_v }
+    *sp = s
+    return s
+}
+
+pub fn resizable_t.first(self, fn(ptr<ui_t>):void cb):resizable_second_t {
+    var ui = rs_ui(self)
+    var theme = ui.theme_val
+    var sp = self.size as ptr<f32>
+    var s = rs_clamp(sp, self.min_v, self.max_v)
+    var outer_style = core.style_t.row().w_fill().h_fill().gap_x(0.0)
+    if self.vertical_v {
+        outer_style = core.style_t.column().w_fill().h_fill().gap_y(0.0)
+    }
+    var outer_idx = ui_add_common_node(ui, node_kind_t.BOX)
+    ui.nodes[outer_idx].style = outer_style
+    var pst = core.style_t.column().overflow_hidden()
+    if self.vertical_v {
+        if self.second_v {
+            pst = pst.w_fill().h_fill()
+        } else {
+            pst = pst.w_fill().h(s)
+        }
+    } else {
+        if self.second_v {
+            pst = pst.w_fill().h_fill()
+        } else {
+            pst = pst.w(s).h_fill()
+        }
+    }
+    pst.overflow_hidden_v = true
+    var first = node_t{}
+    first.kind = node_kind_t.BOX
+    first.style = pst
+    first.interactive_v = false
+    var first_idx = ui_add_child_at(ui, outer_idx, first)
+    var prev = ui.parent
+    ui.parent = first_idx
+    cb(ui)
+    ui.parent = prev
+
+    var hnd = node_t{}
+    hnd.kind = node_kind_t.RESIZE_HANDLE
+    hnd.interactive_v = true
+    hnd.focusable_v = true
+    hnd.float_bound = sp
+    hnd.resize_min_v = self.min_v
+    hnd.resize_max_v = self.max_v
+    hnd.resize_second_v = self.second_v
+    if self.vertical_v {
+        hnd.resize_vertical_v = false
+        hnd.style = core.style_t.row().w_fill().h(6.0)
+    } else {
+        hnd.resize_vertical_v = true
+        hnd.style = core.style_t.row().w(6.0).h_fill()
+    }
+    var handle_idx = ui_add_child_at(ui, outer_idx, hnd)
+    return resizable_second_t{
+        ui_p: ui,
+        outer_idx: outer_idx,
+        handle_idx: handle_idx,
+        size: sp,
+        second_idx: -1,
+        vertical_v: self.vertical_v,
+        second_v: self.second_v,
+    }
+}
+
+pub fn resizable_second_t.second(self, fn(ptr<ui_t>):void cb):response_t {
+    var ui = rs2_ui(self)
+    var sp = self.size as ptr<f32>
+    var s = *sp
+    var pst = core.style_t.column().overflow_hidden()
+    if self.vertical_v {
+        if self.second_v {
+            pst = pst.w_fill().h(s)
+        } else {
+            pst = pst.w_fill().h_fill()
+        }
+    } else {
+        if self.second_v {
+            pst = pst.w(s).h_fill()
+        } else {
+            pst = pst.w_fill().h_fill()
+        }
+    }
+    pst.overflow_hidden_v = true
+    var sec = node_t{}
+    sec.kind = node_kind_t.BOX
+    sec.style = pst
+    sec.interactive_v = false
+    var sec_idx = ui_add_child_at(ui, self.outer_idx, sec)
+    var prev = ui.parent
+    ui.parent = sec_idx
+    cb(ui)
+    ui.parent = prev
+
+    // Finalize the handle so a drag update is reflected in the pane sizes this frame.
+    var hr = ui_node_response(ui, self.handle_idx)
+    var new_s = *sp
+    if new_s < 0.0 { new_s = 0.0 }
+    // Update pane sizes from the possibly changed bound.
+    var kids = ui.nodes[self.outer_idx].children
+    for int i = 0; i < kids.len(); i += 1 {
+        var ci = kids[i]
+        var cn = ui.nodes[ci]
+        if cn.kind == node_kind_t.BOX && i < 2 {
+            if i == 0 && !self.second_v {
+                if self.vertical_v {
+                    cn.style = cn.style.h(new_s)
+                } else {
+                    cn.style = cn.style.w(new_s)
+                }
+                ui.nodes[ci] = cn
+            } else if i == 2 && self.second_v {
+                if self.vertical_v {
+                    cn.style = cn.style.h(new_s)
+                } else {
+                    cn.style = cn.style.w(new_s)
+                }
+                ui.nodes[ci] = cn
+            }
+        }
+    }
+    var r = ui_node_response(ui, self.outer_idx)
+    if hr.changed() {
+        r.changed_v = true
+        ui.nodes[self.outer_idx].resp_v = r
+    }
+    return r
+}
+
+// --- Reorderable -------------------------------------------------------------
+
+pub type reorderable_t = struct {
+    ptr<ui_t>? ui_p = null
+    int count = 0
+    f32 row_h = 36.0
+    f32 gap_v = 8.0
+    bool fill_v = true
+}
+
+pub type reorder_result_t = struct {
+    bool moved_v = false
+    int from_v = -1
+    int to_v = -1
+    bool active_v = false
+    int picked_v = -1
+}
+
+fn ro_ui(reorderable_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+pub fn reorder_result_t.moved(self):bool { return self.moved_v }
+pub fn reorder_result_t.from(self):int { return self.from_v }
+pub fn reorder_result_t.to(self):int { return self.to_v }
+pub fn reorder_result_t.active(self):bool { return self.active_v }
+pub fn reorder_result_t.picked(self):int { return self.picked_v }
+
+pub fn ui_t.reorderable(*self, int count):reorderable_t {
+    return reorderable_t{ui_p: self, count: count}
+}
+
+pub fn reorderable_t.row(self, f32 height):reorderable_t {
+    var out = self
+    out.row_h = height
+    return out
+}
+
+pub fn reorderable_t.gap(self, f32 gap):reorderable_t {
+    var out = self
+    out.gap_v = gap
+    return out
+}
+
+pub fn reorderable_t.w_fill(self):reorderable_t {
+    var out = self
+    out.fill_v = true
+    return out
+}
+
+pub fn reorderable_t.show(self, fn(ptr<ui_t>, int, response_t):void cb):reorder_result_t {
+    var ui = ro_ui(self)
+    var st = ui.state_p as ptr<context_state_t>
+    var inp = ui.inp_ptr()
+    var theme = ui.theme_val
+    var rh = self.row_h
+    if rh < 12.0 { rh = 12.0 }
+    var outer = node_t{}
+    outer.kind = node_kind_t.BOX
+    var ost = core.style_t.column().w_fill().gap_y(self.gap_v)
+    outer.style = ost
+    var outer_idx = ui_add_child_at(ui, ui.parent, outer)
+
+    var moved = false
+    var from_i = -1
+    var to_i = -1
+    for int i = 0; i < self.count; i += 1 {
+        var rnd = node_t{}
+        rnd.kind = node_kind_t.REORDER_ROW
+        rnd.item_idx_v = i
+        rnd.interactive_v = true
+        rnd.focusable_v = true
+        rnd.style = core.style_t.row().w_fill().h(rh).items_center().gap_x(8.0).px(8.0).rounded(theme.radius_sm)
+        var ridx = ui_add_child_at(ui, outer_idx, rnd)
+        var rr = ui_node_response(ui, ridx)
+        var clicked = rr.clicked()
+        if st.focused_id == ridx && !ui.nodes[ridx].disabled_v {
+            if inp.key_pressed(core.key_t.ENTER) || inp.key_pressed(core.key_t.SPACE) {
+                clicked = true
+            }
+        }
+        if clicked {
+            if st.reorder_pick < 0 || st.reorder_list_id != outer_idx {
+                st.reorder_pick = i
+                st.reorder_list_id = outer_idx
+                st.reorder_to = -1
+                st.reorder_moved = false
+            } else if st.reorder_pick == i {
+                st.reorder_pick = -1
+                st.reorder_to = -1
+            } else {
+                moved = true
+                from_i = st.reorder_pick
+                to_i = i
+                st.reorder_pick = -1
+                st.reorder_to = -1
+                st.reorder_moved = true
+                st.reorder_list_id = outer_idx
+            }
+        }
+        // Visual feedback while a row is picked and while hovering a target.
+        var row_style = ui.nodes[ridx].style
+        var picked = st.reorder_pick == i && st.reorder_list_id == outer_idx
+        var targeting = st.reorder_pick >= 0 && st.reorder_list_id == outer_idx && rr.hovered() && st.reorder_pick != i
+        if picked {
+            row_style = row_style.bg(theme.muted)
+        } else if targeting {
+            row_style = row_style.bg(theme.selection)
+        } else if rr.hovered() {
+            row_style = row_style.bg(theme.muted)
+        }
+        ui.nodes[ridx].style = row_style
+        ui.nodes[ridx].selected_v = picked || targeting
+
+        var prev = ui.parent
+        ui.parent = ridx
+        cb(ui, i, rr)
+        ui.parent = prev
+    }
+    var res = reorder_result_t{
+        moved_v: moved,
+        from_v: from_i,
+        to_v: to_i,
+        active_v: st.reorder_pick >= 0 && st.reorder_list_id == outer_idx,
+        picked_v: st.reorder_pick,
+    }
+    return res
+}
+
+// --- Drag & drop adapters ----------------------------------------------------
+
+pub type drag_end_t = enum {
+    CANCELED,
+    DROPPED,
+    OUTSIDE,
+}
+
+fn drag_pointer_outside(ptr<ui_t> ui, ptr<context_state_t> st):bool {
+    var inp = ui.inp_ptr()
+    if !inp.has_pointer { return false }
+    if inp.pointer.x < 0.0 || inp.pointer.y < 0.0 { return true }
+    if inp.pointer.x > ui.width_logical || inp.pointer.y > ui.height_logical { return true }
+    return false
+}
+
+pub fn ui_t.drag_source(*self, response_t source, string payload):bool {
+    var st = self.state_p as ptr<context_state_t>
+    var inp = self.inp_ptr()
+    // Expire the drag one frame after release if nothing consumed it.
+    if st.drag_active && !inp.pressed && !inp.down && !inp.released {
+        st.drag_active = false
+        st.drag_dropped = false
+        st.drag_outside = false
+        st.drag_source_id = -1
+        st.drag_payload = ''
+    }
+    if source.pressed() && inp.has_pointer {
+        st.drag_active = true
+        st.drag_dropped = false
+        st.drag_outside = false
+        st.drag_source_id = source.id()
+        st.drag_payload = payload
+        st.drag_rel_x = inp.pointer.x - source.rect().x
+        st.drag_rel_y = inp.pointer.y - source.rect().y
+        st.drag_origin_x = source.rect().x
+        st.drag_origin_y = source.rect().y
+    }
+    if st.drag_active && inp.released {
+        st.drag_dropped = true
+        st.drag_outside = drag_pointer_outside(self, st)
+    }
+    return st.drag_active && st.drag_source_id == source.id()
+}
+
+pub fn ui_t.is_dragging(*self):bool {
+    var st = self.state_p as ptr<context_state_t>
+    return st.drag_active
+}
+
+pub fn ui_t.drag_payload(*self):string {
+    var st = self.state_p as ptr<context_state_t>
+    if st.drag_active { return st.drag_payload }
+    return ''
+}
+
+pub fn ui_t.drag_out(*self):bool {
+    var st = self.state_p as ptr<context_state_t>
+    if !st.drag_active { return false }
+    var outside = drag_pointer_outside(self, st)
+    if outside { st.drag_outside = true }
+    return outside
+}
+
+pub fn ui_t.drag_outside_window(*self):bool {
+    var st = self.state_p as ptr<context_state_t>
+    if !st.drag_active { return false }
+    var outside = drag_pointer_outside(self, st)
+    if outside { st.drag_outside = true }
+    return outside
+}
+
+pub fn ui_t.take_dropped_outside(*self):string {
+    var st = self.state_p as ptr<context_state_t>
+    if !st.drag_active || !st.drag_dropped { return '' }
+    var outside = st.drag_outside || drag_pointer_outside(self, st)
+    if !outside { return '' }
+    var payload = st.drag_payload
+    st.drag_active = false
+    st.drag_dropped = false
+    st.drag_outside = false
+    st.drag_source_id = -1
+    st.drag_payload = ''
+    return payload
+}
+
+pub fn ui_t.drag_preview(*self, fn(ptr<ui_t>):void cb):response_t {
+    var st = self.state_p as ptr<context_state_t>
+    var inp = self.inp_ptr()
+    if !st.drag_active || !inp.has_pointer { return response_t{} }
+    var theme = self.theme_val
+    var px = inp.pointer.x + 8.0
+    var py = inp.pointer.y + 8.0
+    if px > self.width_logical - 120.0 { px = self.width_logical - 120.0 }
+    if py > self.height_logical - 60.0 { py = self.height_logical - 60.0 }
+    if px < 0.0 { px = 0.0 }
+    if py < 0.0 { py = 0.0 }
+    var nd = node_t{}
+    nd.kind = node_kind_t.BOX
+    var stl = core.style_t.column().p(8.0).gap_y(4.0).rounded(theme.radius).bg(theme.surface).border(1.0, theme.border)
+    stl = stl.absolute().left(px).top(py).w_sizing(core.sizing_t.fit())
+    nd.style = stl
+    nd.label = 'drag-preview'
+    var idx = ui_add_child_at(self, 0, nd)
+    var prev = self.parent
+    self.parent = idx
+    cb(self)
+    self.parent = prev
+    return ui_node_response(self, idx)
+}
+
+pub type drop_target_t = struct {
+    ptr<ui_t>? ui_p = null
+    response_t target_v = response_t{}
+}
+
+fn drop_ui(drop_target_t b):ptr<ui_t> { return b.ui_p as ptr<ui_t> }
+
+pub fn ui_t.drop_target(*self, response_t target):drop_target_t {
+    return drop_target_t{ui_p: self, target_v: target}
+}
+
+pub fn drop_target_t.hovered(self):bool {
+    var ui = drop_ui(self)
+    var st = ui.state_p as ptr<context_state_t>
+    return st.drag_active && self.target_v.hovered()
+}
+
+pub fn drop_target_t.payload(self):string {
+    if !self.hovered() { return '' }
+    var ui = drop_ui(self)
+    var st = ui.state_p as ptr<context_state_t>
+    return st.drag_payload
+}
+
+pub fn drop_target_t.pointer_relative(self):core.point_t {
+    var ui = drop_ui(self)
+    var st = ui.state_p as ptr<context_state_t>
+    var inp = ui.inp_ptr()
+    if !st.drag_active || !self.target_v.hovered() || !inp.has_pointer {
+        return core.point_t.new(-1.0, -1.0)
+    }
+    var r = self.target_v.rect()
+    return core.point_t.new(inp.pointer.x - r.x, inp.pointer.y - r.y)
+}
+
+pub fn drop_target_t.drop(self):string {
+    var ui = drop_ui(self)
+    var st = ui.state_p as ptr<context_state_t>
+    if !st.drag_active || !st.drag_dropped { return '' }
+    if !self.target_v.hovered() { return '' }
+    if st.drag_outside { return '' }
+    var payload = st.drag_payload
+    st.drag_active = false
+    st.drag_dropped = false
+    st.drag_outside = false
+    st.drag_source_id = -1
+    st.drag_payload = ''
+    return payload
+}

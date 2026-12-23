@@ -1,0 +1,464 @@
+mod ui
+
+import fmt
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// App / Options / Window / Waker / AppControl / Error / run  (ports app.rs)
+// ---------------------------------------------------------------------------
+
+pub type error_t = struct {
+    string message_v = ''
+}
+
+pub fn error_t.new(string message):error_t {
+    return error_t{message_v: message}
+}
+
+pub fn error_t.message(self):string {
+    return self.message_v
+}
+
+pub fn error_t.is_empty(self):bool {
+    return self.message_v == ''
+}
+
+// Window identifier matching CPUI's `Window::Main` / `Window::Named(id)`.
+pub type window_t = struct {
+    bool main_v = true
+    string name_v = ''
+}
+
+pub fn window_t.main():window_t {
+    return window_t{main_v: true, name_v: ''}
+}
+
+pub fn window_t.named(string name):window_t {
+    return window_t{main_v: false, name_v: name}
+}
+
+pub fn window_t.name(self):string {
+    if self.main_v {
+        return ''
+    }
+    return self.name_v
+}
+
+pub fn window_t.is_main(self):bool {
+    return self.main_v
+}
+
+pub fn window_t.eq(self, window_t other):bool {
+    if self.main_v && other.main_v { return true }
+    if self.main_v != other.main_v { return false }
+    return self.name_v == other.name_v
+}
+
+// Waker: wakes the app from another thread. In the single-threaded headless
+// build the callback is invoked directly when wake() is called.
+pub type waker_fn_t = fn():void
+
+pub type waker_t = struct {
+    waker_fn_t? callback = null
+    bool pending_v = false
+    ptr<bool>? wake_flag = null
+}
+
+pub fn waker_t.new(fn():void wake):waker_t {
+    return waker_t{callback: wake as waker_fn_t, pending_v: false}
+}
+
+pub fn waker_t.headless():waker_t {
+    return waker_t{callback: null, pending_v: false}
+}
+
+pub fn waker_t.wake(*self) {
+    self.pending_v = true
+    if !(self.wake_flag is null) {
+        var fp = self.wake_flag as ptr<bool>
+        *fp = true
+    }
+    if self.callback is null {
+        return
+    }
+    var cb = self.callback as waker_fn_t
+    cb()
+}
+
+pub fn waker_t.pending(self):bool {
+    return self.pending_v
+}
+
+pub fn waker_t.take_pending(*self):bool {
+    var p = self.pending_v
+    self.pending_v = false
+    return p
+}
+
+// Options (all CPUI builder methods; internal fields carry `_v` because Nax
+// fields and methods share one namespace).
+pub type options_t = struct {
+    string title_v = 'CPUI'
+    f32 size_w_v = 800.0
+    f32 size_h_v = 600.0
+    bool has_position = false
+    f32 pos_x_v = 0.0
+    f32 pos_y_v = 0.0
+    bool centered_v = false
+    bool has_min_size = false
+    f32 min_w_v = 0.0
+    f32 min_h_v = 0.0
+    bool has_max_size = false
+    f32 max_w_v = 0.0
+    f32 max_h_v = 0.0
+    bool resizable_v = true
+    bool fullscreen_v = false
+    bool maximized_v = false
+    bool always_on_top_v = false
+    bool decorations_v = true
+    bool transparent_v = false
+    bool click_through_v = false
+    bool focused_v = true
+    bool visible_v = true
+    bool skip_taskbar_v = false
+    bool has_parent = false
+    window_t parent_v = window_t{}
+    bool integrated_title_bar_v = false
+    bool has_icon = false
+    bool has_app_id = false
+    string app_id_v = ''
+    core.appearance_t appearance_v = core.appearance_t.SYSTEM
+    core.text_scale_t text_scale_v = core.text_scale_t{}
+    core.theme_t theme_light_v = core.theme_t.light()
+    core.theme_t theme_dark_v = core.theme_t.dark()
+    core.locale_t locale_v = core.locale_t.en()
+    f32 zoom_v = 1.0
+    bool has_canvas = false
+    string canvas_id_v = ''
+}
+
+pub fn options_t.new(string title):options_t {
+    var o = options_t{}
+    o.title_v = title
+    o.appearance_v = core.appearance_t.SYSTEM
+    o.text_scale_v = core.text_scale_t.system()
+    o.theme_light_v = core.theme_t.light()
+    o.theme_dark_v = core.theme_t.dark()
+    o.locale_v = core.locale_t.en()
+    o.zoom_v = 1.0
+    return o
+}
+
+pub fn options_t.canvas(self, string id):options_t {
+    var o = self
+    o.has_canvas = true
+    o.canvas_id_v = id
+    return o
+}
+
+pub fn options_t.size(self, f32 width, f32 height):options_t {
+    var o = self
+    o.size_w_v = width
+    o.size_h_v = height
+    return o
+}
+
+pub fn options_t.position(self, f32 x, f32 y):options_t {
+    var o = self
+    o.has_position = true
+    o.pos_x_v = x
+    o.pos_y_v = y
+    return o
+}
+
+pub fn options_t.centered(self):options_t {
+    var o = self
+    o.centered_v = true
+    return o
+}
+
+pub fn options_t.min_size(self, f32 width, f32 height):options_t {
+    var o = self
+    o.has_min_size = true
+    o.min_w_v = width
+    o.min_h_v = height
+    return o
+}
+
+pub fn options_t.max_size(self, f32 width, f32 height):options_t {
+    var o = self
+    o.has_max_size = true
+    o.max_w_v = width
+    o.max_h_v = height
+    return o
+}
+
+pub fn options_t.resizable(self, bool resizable):options_t {
+    var o = self
+    o.resizable_v = resizable
+    return o
+}
+
+pub fn options_t.fullscreen(self, bool fullscreen):options_t {
+    var o = self
+    o.fullscreen_v = fullscreen
+    return o
+}
+
+pub fn options_t.maximized(self, bool maximized):options_t {
+    var o = self
+    o.maximized_v = maximized
+    return o
+}
+
+pub fn options_t.always_on_top(self, bool always_on_top):options_t {
+    var o = self
+    o.always_on_top_v = always_on_top
+    return o
+}
+
+pub fn options_t.decorations(self, bool decorations):options_t {
+    var o = self
+    o.decorations_v = decorations
+    return o
+}
+
+pub fn options_t.transparent(self, bool transparent):options_t {
+    var o = self
+    o.transparent_v = transparent
+    return o
+}
+
+pub fn options_t.click_through(self, bool click_through):options_t {
+    var o = self
+    o.click_through_v = click_through
+    return o
+}
+
+pub fn options_t.focused(self, bool focused):options_t {
+    var o = self
+    o.focused_v = focused
+    return o
+}
+
+pub fn options_t.visible(self, bool visible):options_t {
+    var o = self
+    o.visible_v = visible
+    return o
+}
+
+pub fn options_t.skip_taskbar(self, bool skip_taskbar):options_t {
+    var o = self
+    o.skip_taskbar_v = skip_taskbar
+    return o
+}
+
+pub fn options_t.parent(self, window_t parent):options_t {
+    var o = self
+    o.has_parent = true
+    o.parent_v = parent
+    return o
+}
+
+pub fn options_t.integrated_title_bar(self, bool integrated):options_t {
+    var o = self
+    o.integrated_title_bar_v = integrated
+    return o
+}
+
+pub fn options_t.app_id(self, string id):options_t {
+    var o = self
+    o.has_app_id = true
+    o.app_id_v = id
+    return o
+}
+
+pub fn options_t.appearance(self, core.appearance_t appearance):options_t {
+    var o = self
+    o.appearance_v = appearance
+    return o
+}
+
+pub fn options_t.text_scale(self, core.text_scale_t scale):options_t {
+    var o = self
+    o.text_scale_v = scale
+    return o
+}
+
+pub fn options_t.theme(self, core.theme_t theme):options_t {
+    var o = self
+    o.theme_light_v = theme
+    o.theme_dark_v = theme
+    return o
+}
+
+pub fn options_t.themes(self, core.theme_t light, core.theme_t dark):options_t {
+    var o = self
+    o.theme_light_v = light
+    o.theme_dark_v = dark
+    return o
+}
+
+pub fn options_t.locale(self, core.locale_t locale):options_t {
+    var o = self
+    o.locale_v = locale
+    return o
+}
+
+pub fn options_t.zoom(self, f32 zoom):options_t {
+    var o = self
+    o.zoom_v = zoom
+    return o
+}
+
+// ---------------------------------------------------------------------------
+// AppControl: opens/closes windows and quits from App::update.
+// ---------------------------------------------------------------------------
+
+pub type open_req_t = struct {
+    window_t window = window_t{}
+    options_t options = options_t{}
+}
+
+pub type app_control_t = struct {
+    [window_t] windows_v = []
+    [window_t] hidden_v = []
+    [open_req_t] open_v = []
+    bool quit_requested_v = false
+    bool reopened_v = false
+    waker_t my_waker = waker_t{}
+}
+
+pub fn app_control_t.new([window_t] windows, waker_t waker):app_control_t {
+    return app_control_t{windows_v: windows, hidden_v: [], open_v: [], quit_requested_v: false, reopened_v: false, my_waker: waker}
+}
+
+pub fn app_control_t.windows(self):[window_t] {
+    return self.windows_v
+}
+
+pub fn app_control_t.window_count(self):int {
+    return self.windows_v.len()
+}
+
+pub fn app_control_t.is_window_visible(self, window_t window):bool {
+    for int i = 0; i < self.windows_v.len(); i += 1 {
+        if self.windows_v[i].eq(window) { return true }
+    }
+    return false
+}
+
+pub fn app_control_t.is_window_minimized(self, window_t window):bool {
+    return false
+}
+
+pub fn app_control_t.reopened(self):bool {
+    return self.reopened_v
+}
+
+pub fn app_control_t.open_window(*self, window_t window, options_t options):options_t {
+    self.open_v.push(open_req_t{window: window, options: options})
+    var found = false
+    for int i = 0; i < self.windows_v.len(); i += 1 {
+        if self.windows_v[i].eq(window) { found = true }
+    }
+    if !found {
+        self.windows_v.push(window)
+        self.reopened_v = true
+    }
+    return options
+}
+
+pub fn app_control_t.close_window(*self, window_t window) {
+    [window_t] kept = []
+    for int i = 0; i < self.windows_v.len(); i += 1 {
+        if !self.windows_v[i].eq(window) {
+            kept.push(self.windows_v[i])
+        }
+    }
+    self.windows_v = kept
+}
+
+pub fn app_control_t.request_close(*self, window_t window) {
+    // Headless: close requests are honored immediately.
+    self.close_window(window)
+}
+
+pub fn app_control_t.hide_window(*self, window_t window) {
+    self.hidden_v.push(window)
+}
+
+pub fn app_control_t.show_window(*self, window_t window) {
+    self.is_window_visible(window)
+}
+
+pub fn app_control_t.focus_window(*self, window_t window) {
+    self.is_window_visible(window)
+}
+
+pub fn app_control_t.focus_window_with_token(*self, window_t window, string token) {
+    self.is_window_visible(window)
+}
+
+pub fn app_control_t.minimize_window(*self, window_t window) {
+    self.is_window_visible(window)
+}
+
+pub fn app_control_t.quit(*self) {
+    self.quit_requested_v = true
+}
+
+pub fn app_control_t.waker(self):waker_t {
+    return self.my_waker
+}
+
+// ---------------------------------------------------------------------------
+// App interface (the Nax form of CPUI's `trait App`).
+// ---------------------------------------------------------------------------
+
+pub type app_t = interface {
+    fn ui(ptr<ui_t> ui)
+    fn paint(u32 tag, ptr<core.frame_t> frame, core.rect_t rect)
+    fn close_requested(window_t window):bool
+    fn update(ptr<app_control_t> app)
+}
+
+// Headless software present backend: renders one frame to an offscreen target
+// and reports its stats. Native window backends are honest stubs (README).
+pub fn run(options_t options, app_t app):error_t? {
+    if options.size_w_v <= 0.0 || options.size_h_v <= 0.0 {
+        return error_t.new('window size must be positive')
+    }
+    var target = offscreen_t.new(options.size_w_v, options.size_h_v, 1.0)
+    target.transparent = options.transparent_v
+    var ctx = context_t.new(options.theme_light_v)
+    ctx.set_locale(options.locale_v)
+    ctx.set_zoom(options.zoom_v)
+    ctx.state_v.title = options.title_v
+    ctx.state_v.text_scale = options.text_scale_v
+    var output = ctx.frame(&target, app)
+    fmt.printf('cpui-nax headless frame: %dx%d drawn=%d damaged=%.1f\n', target.canvas.width_v, target.canvas.height_v, 1, output.damaged())
+    return null
+}
+
+pub fn run_in_background(options_t options, app_t app):error_t? {
+    return run(options, app)
+}
+
+// Platform backends not available in this headless port; kept as explicit
+// stubs so code referencing them fails clearly instead of silently.
+pub fn run_windows(options_t options, app_t app):error_t? {
+    return error_t.new('native Windows window backend is not implemented in cpui-nax')
+}
+
+pub fn run_macos(options_t options, app_t app):error_t? {
+    return error_t.new('native macOS window backend is not implemented in cpui-nax')
+}
+
+pub fn run_web(options_t options, app_t app):error_t? {
+    return error_t.new('web canvas backend is not implemented in cpui-nax')
+}
+
+pub fn run_android(options_t options, app_t app):error_t? {
+    return error_t.new('Android window backend is not implemented in cpui-nax')
+}

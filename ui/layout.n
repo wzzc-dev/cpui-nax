@@ -1,0 +1,1073 @@
+mod ui
+
+import cpui.core as core
+
+// ---------------------------------------------------------------------------
+// Layout engine: sizing, padding/margin/gap, row/column/flow/grid/stack/scroll.
+// Layout runs after app.ui creation and before painting.
+// ---------------------------------------------------------------------------
+
+fn lmax(f32 a, f32 b):f32 {
+    if a > b { return a }
+    return b
+}
+
+fn lmin(f32 a, f32 b):f32 {
+    if a < b { return a }
+    return b
+}
+
+fn lh(node_t n, core.theme_t theme):f32 {
+    var font = ui_font_for_node(n, theme)
+    var h = core.font_line_height(font)
+    if n.line_height_v > 0.0 { h = n.line_height_v }
+    return h
+}
+
+fn button_height(node_t n, core.theme_t theme):f32 {
+    if n.small_v { return theme.control_height_sm }
+    if n.large_v { return theme.control_height_lg }
+    return theme.control_height
+}
+
+fn text_w_for(node_t n, string s, core.theme_t theme):f32 {
+    var font = ui_font_for_node(n, theme)
+    return core.text_measure_width(font, s)
+}
+
+fn text_wrap_width(node_t n, f32 avail_w):f32 {
+    var sz = n.style.sizing_w
+    if sz.kind == core.SIZING_FIXED { return sz.value }
+    if sz.kind == core.SIZING_PERCENT { return avail_w * sz.value }
+    if sz.kind == core.SIZING_FILL || sz.kind == core.SIZING_GROW { return avail_w }
+    return avail_w
+}
+
+fn text_lines_max_w(ptr<ui_t> ui, node_t n, f32 avail_w, core.theme_t theme):f32 {
+    var maxw = text_wrap_width(n, avail_w)
+    var lines = ui_text_lines(n, theme, maxw)
+    var best = 0.0 as f32
+    for int i = 0; i < lines.len(); i += 1 {
+        var font = ui_font_for_node(n, theme)
+        var w = core.text_measure_width(font, lines[i])
+        if w > best { best = w }
+    }
+    return best
+}
+
+fn pad_h(core.style_t style):f32 {
+    return style.padding_v.left + style.padding_v.right
+}
+
+fn pad_v(core.style_t style):f32 {
+    return style.padding_v.top + style.padding_v.bottom
+}
+
+pub fn layout_intrinsic_w(ptr<ui_t> ui, int idx, f32 avail_w, core.theme_t theme):f32 {
+    var n = ui.nodes[idx]
+    var own = 0.0 as f32
+    if n.kind == node_kind_t.TEXT {
+        own = text_lines_max_w(ui, n, avail_w, theme)
+    } else if n.kind == node_kind_t.BUTTON {
+        var font = ui_font_for_node(n, theme)
+        if n.icon_only_v {
+            own = button_height(n, theme) - 8.0
+        } else {
+            var tw = core.text_measure_width(font, n.text)
+            own = tw + 24.0
+            if n.icon_name != '' { own += button_height(n, theme) * 0.75 + 4.0 }
+            if n.loading_v { own += 16.0 }
+        }
+    } else if n.kind == node_kind_t.TEXT_INPUT {
+        var font = core.font_t.ui(theme.font_size)
+        var shown = n.input_value_v
+        if shown == '' { shown = n.placeholder }
+        own = core.text_measure_width(font, shown) + 20.0
+        if own < 200.0 { own = 200.0 }
+    } else if n.kind == node_kind_t.CHECKBOX {
+        var font = core.font_t.ui(theme.font_size)
+        own = 22.0 + 8.0 + core.text_measure_width(font, n.label)
+    } else if n.kind == node_kind_t.SWITCH {
+        var font = core.font_t.ui(theme.font_size)
+        own = 42.0 + 8.0 + core.text_measure_width(font, n.label)
+    } else if n.kind == node_kind_t.SLIDER {
+        own = 180.0
+        if n.label != '' {
+            var font = core.font_t.ui(theme.font_size_sm)
+            own = lmax(own, core.text_measure_width(font, n.label))
+        }
+    } else if n.kind == node_kind_t.PROGRESS {
+        own = 200.0
+        if n.progress_label_v != '' {
+            var font = core.font_t.ui(theme.font_size_sm)
+            own = lmax(own, core.text_measure_width(font, n.progress_label_v) + 80.0)
+        }
+    } else if n.kind == node_kind_t.SPINNER {
+        own = n.spinner_size_v
+        if n.label != '' {
+            var font = core.font_t.ui(theme.font_size)
+            own += 8.0 + core.text_measure_width(font, n.label)
+        }
+    } else if n.kind == node_kind_t.TOGGLE {
+        var tf = ui_font_for_node(n, theme)
+        own = core.text_measure_width(tf, n.text) + 24.0
+        if n.icon_name != '' { own += 18.0 }
+        if n.icon_only_v { own = button_height(n, theme) }
+    } else if n.kind == node_kind_t.RADIO {
+        var rf = core.font_t.ui(theme.font_size)
+        own = 18.0 + 8.0 + core.text_measure_width(rf, n.label)
+    } else if n.kind == node_kind_t.TAB {
+        var tf2 = ui_font_for_node(n, theme)
+        own = core.text_measure_width(tf2, n.text) + 24.0
+        if n.icon_name != '' { own += 18.0 }
+    } else if n.kind == node_kind_t.SEGMENT {
+        var sf = ui_font_for_node(n, theme)
+        own = core.text_measure_width(sf, n.text) + 24.0
+        if n.icon_name != '' { own += 18.0 }
+    } else if n.kind == node_kind_t.ACCORDION_HEADER || n.kind == node_kind_t.COLLAPSIBLE_HEADER {
+        var hf = ui_font_for_node(n, theme)
+        own = core.text_measure_width(hf, n.text) + 34.0
+    } else if n.kind == node_kind_t.STEP {
+        var stepf = core.font_t.ui(theme.font_size)
+        var stepf2 = core.font_t.ui(theme.font_size_sm)
+        var tw = core.text_measure_width(stepf, n.text)
+        if n.description_v != '' {
+            var dw = core.text_measure_width(stepf2, n.description_v)
+            if dw > tw { tw = dw }
+        }
+        own = 28.0 + 10.0 + tw
+    } else if n.kind == node_kind_t.NUMBER_INPUT {
+        var nf = core.font_t.ui(theme.font_size)
+        var shown = n.input_value_v
+        if shown == '' { shown = '0' }
+        var tw = core.text_measure_width(nf, shown)
+        own = tw + 24.0 + number_button_width(n, core.rect_t.new(0.0, 0.0, 1000.0, button_height(n, theme))) * 2.0
+        if own < 80.0 { own = 80.0 }
+    } else if n.kind == node_kind_t.TIME_INPUT {
+        own = 96.0
+    } else if n.kind == node_kind_t.SIDEBAR_ITEM {
+        var sb = core.font_t.ui(theme.font_size)
+        own = 24.0 + core.text_measure_width(sb, n.label)
+        if n.icon_name != '' { own += 20.0 }
+        if n.badge_text_v != '' {
+            var sb2 = core.font_t.ui(theme.font_size_sm)
+            own += 8.0 + core.text_measure_width(sb2, n.badge_text_v) + 12.0
+        }
+    } else if n.kind == node_kind_t.ICON {
+        if n.icon_size_v > 0.0 { own = n.icon_size_v } else { own = theme.font_size + 2.0 }
+    } else if n.kind == node_kind_t.SEPARATOR {
+        if n.separator_vertical_v { own = 1.0 } else { own = 0.0 }
+    } else if n.kind == node_kind_t.BOX || n.kind == node_kind_t.ROOT || n.kind == node_kind_t.REORDER_ROW {
+        var st = n.style
+        var content_avail = avail_w - pad_h(st)
+        if content_avail < 0.0 { content_avail = 0.0 }
+        if st.dir == core.direction_t.ROW || st.dir == core.direction_t.FLOW || st.dir == core.direction_t.SCROLL_ROW {
+            var total = 0.0 as f32
+            int cnt = 0
+            for int i = 0; i < n.children.len(); i += 1 {
+                var cidx = n.children[i]
+                var cs = ui.nodes[cidx].style
+                if cs.absolute_v { continue }
+                var cw = layout_child_intrinsic_w(ui, cidx, content_avail, theme)
+                total += cw + cs.margin_v.left + cs.margin_v.right
+                cnt += 1
+            }
+            if cnt > 1 { total += st.gap_x_v * (cnt - 1) as f32 }
+            own = total
+        } else if st.dir == core.direction_t.GRID_COLS || st.dir == core.direction_t.GRID {
+            int cols = st.grid_cols_v
+            if cols < 1 {
+                if st.grid_min > 0.0 {
+                    cols = ((content_avail + st.gap_x_v) / (st.grid_min + st.gap_x_v)) as int
+                }
+                if cols < 1 { cols = 1 }
+                if st.grid_cols_v > 0 { cols = st.grid_cols_v }
+            }
+            var max_cw = 0.0 as f32
+            for int i = 0; i < n.children.len(); i += 1 {
+                var cidx = n.children[i]
+                var cs = ui.nodes[cidx].style
+                if cs.absolute_v { continue }
+                var cw = layout_child_intrinsic_w(ui, cidx, content_avail / cols as f32, theme)
+                if cw > max_cw { max_cw = cw }
+            }
+            own = max_cw * cols as f32 + st.gap_x_v * (cols - 1) as f32
+        } else {
+            var max_cw = 0.0 as f32
+            for int i = 0; i < n.children.len(); i += 1 {
+                var cidx = n.children[i]
+                var cs = ui.nodes[cidx].style
+                if cs.absolute_v { continue }
+                var cw = layout_child_intrinsic_w(ui, cidx, content_avail, theme)
+                cw += cs.margin_v.left + cs.margin_v.right
+                if cw > max_cw { max_cw = cw }
+            }
+            own = max_cw
+        }
+    } else if n.kind == node_kind_t.SELECT {
+        var sf = core.font_t.ui(theme.font_size)
+        if n.small_v { sf = core.font_t.ui(theme.font_size_sm) }
+        var shown = n.text
+        if shown == '' { shown = n.placeholder }
+        own = core.text_measure_width(sf, shown) + 12.0
+        if n.icon_name != '' { own += 18.0 }
+        if own < 56.0 { own = 56.0 }
+    } else if n.kind == node_kind_t.COMBOBOX {
+        var cf = core.font_t.ui(theme.font_size)
+        if n.small_v { cf = core.font_t.ui(theme.font_size_sm) }
+        if n.multi_v {
+            own = 120.0
+            if n.label != '' {
+                var wj = core.text_measure_width(cf, n.label) + 44.0
+                if wj > own { own = wj }
+            }
+        } else {
+            var shown = n.text
+            if shown == '' { shown = n.placeholder }
+            own = core.text_measure_width(cf, shown) + 12.0
+            if own < 120.0 { own = 120.0 }
+        }
+    } else if n.kind == node_kind_t.OPTION {
+        var of = core.font_t.ui(theme.font_size)
+        if n.small_v { of = core.font_t.ui(theme.font_size_sm) }
+        own = core.text_measure_width(of, n.text) + 20.0
+    } else if n.kind == node_kind_t.CALENDAR_DAY {
+        own = 32.0
+    } else if n.kind == node_kind_t.TREE_ITEM {
+        var tf = core.font_t.ui(theme.font_size)
+        own = core.text_measure_width(tf, n.text) + 16.0
+        if n.has_children_v { own += 16.0 }
+        if n.icon_name != '' { own += 18.0 }
+    } else if n.kind == node_kind_t.TOGGLE_GROUP_ITEM {
+        var tgf = ui_font_for_node(n, theme)
+        own = core.text_measure_width(tgf, n.text) + 20.0
+        if n.icon_name != '' { own += 18.0 }
+        if n.icon_only_v { own = button_height(n, theme) }
+    } else if n.kind == node_kind_t.MENU_BAR_ITEM {
+        var mbf = core.font_t.ui(theme.font_size)
+        own = core.text_measure_width(mbf, n.text) + 20.0
+        if n.icon_name != '' { own += 18.0 }
+    } else if n.kind == node_kind_t.MENU_ITEM {
+        var mitf = core.font_t.ui(theme.font_size)
+        own = core.text_measure_width(mitf, n.text) + 24.0
+        if n.icon_name != '' { own += 20.0 }
+        if n.shortcut_v != '' {
+            var msm = core.font_t.ui(theme.font_size_sm)
+            own += core.text_measure_width(msm, n.shortcut_v) + 16.0
+        }
+    } else if n.kind == node_kind_t.RESIZE_HANDLE {
+        if n.resize_vertical_v { own = 6.0 } else { own = 0.0 }
+    } else if n.kind == node_kind_t.COLOR_PICKER {
+        var cpf = core.font_t.ui(theme.font_size)
+        var shown = n.text
+        if shown == '' { shown = n.placeholder }
+        own = core.text_measure_width(cpf, shown) + 24.0 + 12.0 + 16.0
+        if own < 96.0 { own = 96.0 }
+    } else if n.kind == node_kind_t.COLOR_CHANNEL {
+        own = 80.0
+    } else if n.kind == node_kind_t.COLOR_PRESET {
+        own = 22.0
+    } else if n.kind == node_kind_t.FLOATING_TITLE {
+        var ftf = core.font_t.ui(theme.font_size)
+        own = core.text_measure_width(ftf, n.text) + 24.0
+    } else if n.kind == node_kind_t.IMAGE {
+        if n.has_image_v { own = n.image_v.width_v as f32 } else { own = 0.0 }
+    } else if n.kind == node_kind_t.CANVAS || n.kind == node_kind_t.CUSTOM {
+        own = 0.0
+    }
+    return own + pad_h(n.style)
+}
+
+pub fn layout_intrinsic_h(ptr<ui_t> ui, int idx, f32 avail_w, core.theme_t theme):f32 {
+    var n = ui.nodes[idx]
+    var own = 0.0 as f32
+    if n.kind == node_kind_t.TEXT {
+        var maxw = text_wrap_width(n, avail_w)
+        var lines = ui_text_lines(n, theme, maxw)
+        var count = lines.len()
+        if count < 1 { count = 1 }
+        own = count as f32 * lh(n, theme)
+    } else if n.kind == node_kind_t.BUTTON {
+        own = button_height(n, theme)
+    } else if n.kind == node_kind_t.TEXT_INPUT {
+        own = theme.control_height
+    } else if n.kind == node_kind_t.CHECKBOX {
+        var font = core.font_t.ui(theme.font_size)
+        var lheight = core.font_line_height(font)
+        own = lmax(theme.control_height_sm, lheight)
+    } else if n.kind == node_kind_t.SWITCH {
+        own = lmax(theme.control_height_sm, core.font_line_height(core.font_t.ui(theme.font_size)))
+    } else if n.kind == node_kind_t.SLIDER {
+        own = 24.0
+    } else if n.kind == node_kind_t.PROGRESS {
+        own = 12.0
+    } else if n.kind == node_kind_t.SPINNER {
+        own = n.spinner_size_v
+    } else if n.kind == node_kind_t.TOGGLE {
+        own = button_height(n, theme)
+        if n.outline_v { own += 0.0 }
+    } else if n.kind == node_kind_t.RADIO {
+        var rf_h = core.font_line_height(core.font_t.ui(theme.font_size))
+        own = lmax(theme.control_height_sm, rf_h)
+    } else if n.kind == node_kind_t.TAB {
+        own = theme.control_height
+    } else if n.kind == node_kind_t.SEGMENT {
+        if n.small_v {
+            own = theme.control_height_sm
+        } else if n.large_v {
+            own = theme.control_height_lg
+        } else {
+            own = theme.control_height
+        }
+    } else if n.kind == node_kind_t.ACCORDION_HEADER || n.kind == node_kind_t.COLLAPSIBLE_HEADER {
+        own = theme.control_height
+    } else if n.kind == node_kind_t.STEP {
+        var stepf_h = core.font_t.ui(theme.font_size)
+        var stepf2_h = core.font_t.ui(theme.font_size_sm)
+        var th = core.font_line_height(stepf_h)
+        if n.description_v != '' {
+            th += core.font_line_height(stepf2_h)
+        }
+        var circle_h = 28.0 as f32
+        if th > circle_h {
+            own = th
+        } else {
+            own = circle_h
+        }
+    } else if n.kind == node_kind_t.NUMBER_INPUT {
+        own = button_height(n, theme)
+    } else if n.kind == node_kind_t.TIME_INPUT {
+        own = button_height(n, theme)
+    } else if n.kind == node_kind_t.SIDEBAR_ITEM {
+        own = theme.row_height
+    } else if n.kind == node_kind_t.ICON {
+        if n.icon_size_v > 0.0 { own = n.icon_size_v } else { own = theme.font_size + 2.0 }
+    } else if n.kind == node_kind_t.SEPARATOR {
+        if n.separator_vertical_v { own = 0.0 } else { own = 1.0 }
+    } else if n.kind == node_kind_t.BOX || n.kind == node_kind_t.ROOT || n.kind == node_kind_t.REORDER_ROW {
+        var st = n.style
+        var content_w = avail_w - pad_h(st)
+        if content_w < 0.0 { content_w = 0.0 }
+        if st.dir == core.direction_t.COLUMN || st.dir == core.direction_t.SCROLL || st.dir == core.direction_t.SCROLL_BOTH {
+            var total = 0.0 as f32
+            int cnt = 0
+            for int i = 0; i < n.children.len(); i += 1 {
+                var cidx = n.children[i]
+                var cs = ui.nodes[cidx].style
+                if cs.absolute_v { continue }
+                var ch = layout_child_intrinsic_h(ui, cidx, content_w, theme)
+                total += ch + cs.margin_v.top + cs.margin_v.bottom
+                cnt += 1
+            }
+            if cnt > 1 { total += st.gap_y_v * (cnt - 1) as f32 }
+            own = total
+        } else if st.dir == core.direction_t.ROW || st.dir == core.direction_t.SCROLL_ROW {
+            var max_ch = 0.0 as f32
+            for int i = 0; i < n.children.len(); i += 1 {
+                var cidx = n.children[i]
+                var cs = ui.nodes[cidx].style
+                if cs.absolute_v { continue }
+                var ch = layout_child_intrinsic_h(ui, cidx, content_w, theme)
+                ch += cs.margin_v.top + cs.margin_v.bottom
+                if ch > max_ch { max_ch = ch }
+            }
+            own = max_ch
+        } else if st.dir == core.direction_t.FLOW {
+            // Estimate wrapped height assuming children laid one after another.
+            var total = 0.0 as f32
+            var line_h = 0.0 as f32
+            var x = 0.0 as f32
+            var line_count = 1
+            for int i = 0; i < n.children.len(); i += 1 {
+                var cidx = n.children[i]
+                var cs = ui.nodes[cidx].style
+                if cs.absolute_v { continue }
+                var cw = layout_child_intrinsic_w(ui, cidx, content_w, theme)
+                var ch = layout_child_intrinsic_h(ui, cidx, content_w, theme)
+                cw += cs.margin_v.left + cs.margin_v.right
+                ch += cs.margin_v.top + cs.margin_v.bottom
+                if x + cw > content_w && x > 0.0 {
+                    total += line_h + st.gap_y_v
+                    line_h = 0.0
+                    x = 0.0
+                    line_count += 1
+                }
+                x += cw + st.gap_x_v
+                if ch > line_h { line_h = ch }
+            }
+            own = total + line_h
+        } else if st.dir == core.direction_t.GRID_COLS || st.dir == core.direction_t.GRID || st.dir == core.direction_t.STACK {
+            var max_ch = 0.0 as f32
+            for int i = 0; i < n.children.len(); i += 1 {
+                var cidx = n.children[i]
+                var cs = ui.nodes[cidx].style
+                if cs.absolute_v { continue }
+                var ch = layout_child_intrinsic_h(ui, cidx, content_w, theme)
+                ch += cs.margin_v.top + cs.margin_v.bottom
+                if ch > max_ch { max_ch = ch }
+            }
+            own = max_ch
+        }
+    } else if n.kind == node_kind_t.SELECT {
+        if n.small_v {
+            own = theme.control_height_sm
+        } else if n.large_v {
+            own = theme.control_height_lg
+        } else {
+            own = theme.control_height
+        }
+    } else if n.kind == node_kind_t.COMBOBOX {
+        var ch = theme.control_height
+        if n.small_v { ch = theme.control_height_sm } else if n.large_v { ch = theme.control_height_lg }
+        if n.multi_v {
+            var chip_h = 24.0 as f32
+            if n.small_v { chip_h = 20.0 }
+            var rows_c = combo_rows_for(ui, idx, avail_w)
+            var mh = rows_c as f32 * chip_h + (rows_c - 1) as f32 * 4.0 + 8.0
+            if mh > ch { own = mh } else { own = ch }
+        } else {
+            own = ch
+        }
+    } else if n.kind == node_kind_t.OPTION {
+        own = select_option_h(ui, n.small_v)
+    } else if n.kind == node_kind_t.CALENDAR_DAY {
+        own = 32.0
+    } else if n.kind == node_kind_t.TREE_ITEM {
+        own = theme.row_height
+    } else if n.kind == node_kind_t.TOGGLE_GROUP_ITEM {
+        if n.small_v {
+            own = theme.control_height_sm
+        } else if n.large_v {
+            own = theme.control_height_lg
+        } else {
+            own = theme.control_height
+        }
+    } else if n.kind == node_kind_t.MENU_BAR_ITEM {
+        own = theme.control_height_sm + 4.0
+    } else if n.kind == node_kind_t.MENU_ITEM {
+        own = theme.row_height
+        if n.description_v != '' { own += 14.0 }
+    } else if n.kind == node_kind_t.RESIZE_HANDLE {
+        if n.resize_vertical_v { own = 0.0 } else { own = 6.0 }
+    } else if n.kind == node_kind_t.COLOR_PICKER {
+        var ch2 = theme.control_height
+        if n.small_v { ch2 = theme.control_height_sm } else if n.large_v { ch2 = theme.control_height_lg }
+        own = ch2
+    } else if n.kind == node_kind_t.COLOR_CHANNEL {
+        own = 20.0
+    } else if n.kind == node_kind_t.COLOR_PRESET {
+        own = 22.0
+    } else if n.kind == node_kind_t.FLOATING_TITLE {
+        own = theme.control_height_sm + 4.0
+    } else if n.kind == node_kind_t.IMAGE {
+        if n.has_image_v { own = n.image_v.height_v as f32 } else { own = 0.0 }
+    } else if n.kind == node_kind_t.CANVAS || n.kind == node_kind_t.CUSTOM {
+        own = 0.0
+    }
+    return own + pad_v(n.style)
+}
+
+fn layout_child_intrinsic_w(ptr<ui_t> ui, int cidx, f32 avail_w, core.theme_t theme):f32 {
+    var st = ui.nodes[cidx].style
+    var intrinsic = layout_intrinsic_w(ui, cidx, avail_w, theme)
+    if ui.nodes[cidx].kind == node_kind_t.SEPARATOR && !ui.nodes[cidx].separator_vertical_v && st.sizing_w.kind == core.SIZING_FIT {
+        return 0.0
+    }
+    return layout_resolve_dim(st.sizing_w, intrinsic, avail_w)
+}
+
+fn layout_child_intrinsic_h(ptr<ui_t> ui, int cidx, f32 avail_w, core.theme_t theme):f32 {
+    var st = ui.nodes[cidx].style
+    var intrinsic = layout_intrinsic_h(ui, cidx, avail_w, theme)
+    return layout_resolve_dim(st.sizing_h, intrinsic, 0.0)
+}
+
+fn layout_resolve_dim(core.sizing_t sz, f32 intrinsic, f32 avail):f32 {
+    if sz.kind == core.SIZING_FIXED { return sz.value }
+    if sz.kind == core.SIZING_FILL || sz.kind == core.SIZING_GROW {
+        if avail > 0.0 { return avail }
+        return intrinsic
+    }
+    if sz.kind == core.SIZING_PERCENT { return avail * sz.value }
+    return intrinsic
+}
+
+fn layout_clamp(node_t n, f32 w, f32 h):core.size_t {
+    if n.style.min_w_v >= 0.0 && w < n.style.min_w_v { w = n.style.min_w_v }
+    if n.style.max_w_v >= 0.0 && w > n.style.max_w_v { w = n.style.max_w_v }
+    if n.style.min_h_v >= 0.0 && h < n.style.min_h_v { h = n.style.min_h_v }
+    if n.style.max_h_v >= 0.0 && h > n.style.max_h_v { h = n.style.max_h_v }
+    return core.size_t.new(w, h)
+}
+
+fn layout_make_content(node_t n, core.rect_t box):core.rect_t {
+    var p = n.style.padding_v
+    var x = box.x + p.left
+    var y = box.y + p.top
+    var w = box.w - p.left - p.right
+    var h = box.h - p.top - p.bottom
+    if w < 0.0 { w = 0.0 }
+    if h < 0.0 { h = 0.0 }
+    return core.rect_t.new(x, y, w, h)
+}
+
+pub fn layout_tree(ptr<ui_t> ui) {
+    var root = ui.nodes[0]
+    root.rect = core.rect_t.new(0.0, 0.0, ui.width_logical, ui.height_logical)
+    root.content = root.rect
+    root.style = core.style_t.column()
+    ui.nodes[0] = root
+    layout_children(ui, 0, root.content, root.style)
+}
+
+pub fn layout_node(ptr<ui_t> ui, int idx, core.rect_t box) {
+    var n = ui.nodes[idx]
+    n.rect = box
+    n.content = layout_make_content(n, box)
+    ui.nodes[idx] = n
+    if n.children.len() > 0 {
+        layout_children(ui, idx, n.content, n.style)
+    }
+}
+
+fn layout_children(ptr<ui_t> ui, int idx, core.rect_t content, core.style_t st) {
+    var parent_rect = ui.nodes[idx].rect
+    var theme = ui.theme_val
+    if st.dir == core.direction_t.ROW || st.dir == core.direction_t.SCROLL_ROW {
+        layout_row(ui, idx, content, st, theme, false)
+    } else if st.dir == core.direction_t.FLOW {
+        layout_flow(ui, idx, content, st, theme)
+    } else if st.dir == core.direction_t.GRID_COLS || st.dir == core.direction_t.GRID {
+        layout_grid(ui, idx, content, st, theme)
+    } else if st.dir == core.direction_t.STACK {
+        layout_stack(ui, idx, content, st, theme)
+    } else {
+        layout_column(ui, idx, content, st, theme)
+    }
+}
+
+fn layout_absolute(ptr<ui_t> ui, int cidx, core.rect_t parent, f32 avail_w, f32 avail_h, core.theme_t theme, core.style_t cs) {
+    var intr_w = layout_intrinsic_w(ui, cidx, avail_w, theme)
+    var intr_h = layout_intrinsic_h(ui, cidx, avail_w, theme)
+    var w = layout_resolve_dim(cs.sizing_w, intr_w, avail_w)
+    var h = layout_resolve_dim(cs.sizing_h, intr_h, avail_h)
+    var ins = cs.inset_v
+    if ins.has_left && ins.has_right && cs.sizing_w.kind == core.SIZING_FIT {
+        w = parent.w - ins.left - ins.right
+    }
+    if ins.has_top && ins.has_bottom && cs.sizing_h.kind == core.SIZING_FIT {
+        h = parent.h - ins.top - ins.bottom
+    }
+    var x = parent.x
+    var y = parent.y
+    if ins.has_left {
+        x = parent.x + ins.left
+    } else if ins.has_right {
+        x = parent.right() - ins.right - w
+    } else if cs.justify_self == core.justify_self_t.CENTER {
+        x = parent.x + (parent.w - w) * 0.5
+    } else if cs.justify_self == core.justify_self_t.END {
+        x = parent.right() - w
+    } else if cs.self_align == core.self_align_t.CENTER {
+        x = parent.x + (parent.w - w) * 0.5
+    }
+    if ins.has_top {
+        y = parent.y + ins.top
+    } else if ins.has_bottom {
+        y = parent.bottom() - ins.bottom - h
+    }
+    x += cs.offset_x
+    y += cs.offset_y
+    var sz = layout_clamp(ui.nodes[cidx], w, h)
+    layout_node(ui, cidx, core.rect_t.new(x, y, sz.w, sz.h))
+}
+
+// --- floating layers (ui.overlay / ui.overlay_for) --------------------------
+// Placements mirror CPUI's float_origin/beside: keep inside the window by a
+// 4px gap, with anchored placements flipping to the opposite side when only
+// that side fits. FILL and EDGE sit flush against the window.
+
+fn float_clamp_inside(f32 value, f32 len, f32 start, f32 size):f32 {
+    var hi = start + size - 4.0 - len
+    var lo = start + 4.0
+    var v = value
+    if v > hi { v = hi }
+    if v < lo { v = lo }
+    return v
+}
+
+fn float_along(f32 from, f32 len, f32 size, int align):f32 {
+    if align == 1 { return from + (len - size) * 0.5 }
+    if align == 2 { return from + len - size }
+    return from
+}
+
+fn float_across(f32 start, f32 end, f32 size, f32 low, f32 high, bool before):f32 {
+    var ahead = start - 4.0 - size
+    var behind = end + 4.0
+    var fits_ahead = ahead >= low + 4.0
+    var fits_behind = behind + size <= high - 4.0
+    if before {
+        if fits_ahead || !fits_behind { return ahead }
+        return behind
+    }
+    if !fits_behind && fits_ahead { return ahead }
+    return behind
+}
+
+fn float_beside(core.rect_t anchor, int side, int align, f32 w, f32 h, core.rect_t window):core.point_t {
+    if side == 0 || side == 2 {
+        var x = float_along(anchor.x, anchor.w, w, align)
+        var before = side == 0
+        var y = float_across(anchor.y, anchor.bottom(), h, window.y, window.bottom(), before)
+        return core.point_t.new(x, y)
+    }
+    var before_x = side == 3
+    var x = float_across(anchor.x, anchor.right(), w, window.x, window.right(), before_x)
+    var y = float_along(anchor.y, anchor.h, h, align)
+    return core.point_t.new(x, y)
+}
+
+fn float_base_pos(int kind, f32 px, f32 py, core.rect_t anchor, int side, int align, f32 w, f32 h, core.rect_t window):core.point_t {
+    if kind == 4 {
+        return core.point_t.new(window.x, window.y)
+    }
+    if kind == 5 {
+        if side == 1 { return core.point_t.new(window.x + window.w - w, window.y) }
+        if side == 2 { return core.point_t.new(window.x, window.y + window.h - h) }
+        return core.point_t.new(window.x, window.y)
+    }
+    if kind == 2 {
+        return core.point_t.new(px, py)
+    }
+    if kind == 3 {
+        return core.point_t.new(window.x + (window.w - w) * 0.5, window.y + (window.h - h) * 0.5)
+    }
+    if kind == 0 {
+        return float_beside(anchor, 2, 0, w, h, window)
+    }
+    return float_beside(anchor, side, align, w, h, window)
+}
+
+fn layout_overlay(ptr<ui_t> ui, int cidx, core.theme_t theme) {
+    var n = ui.nodes[cidx]
+    var cs = n.style
+    var window = ui.nodes[0].rect
+    var intr_w = layout_intrinsic_w(ui, cidx, window.w, theme)
+    var intr_h = layout_intrinsic_h(ui, cidx, window.w, theme)
+    var w = layout_resolve_dim(cs.sizing_w, intr_w, window.w)
+    var h = layout_resolve_dim(cs.sizing_h, intr_h, window.w)
+    if n.float_place_kind_v == 4 {
+        w = window.w
+        h = window.h
+    }
+    var sz = layout_clamp(ui.nodes[cidx], w, h)
+    var anchor = n.float_anchor_v
+    if n.float_anchor_id_v >= 0 && n.float_anchor_id_v < ui.nodes.len() {
+        var ar = ui.nodes[n.float_anchor_id_v].rect
+        anchor = core.rect_t.new(ar.x + n.float_anchor_dx_v, ar.y + n.float_anchor_dy_v, ar.w + n.float_anchor_dw_v, ar.h + n.float_anchor_dh_v)
+    }
+    var base = float_base_pos(n.float_place_kind_v, n.float_x_v, n.float_y_v, anchor, n.float_side_v, n.float_align_v, sz.w, sz.h, window)
+    var x = base.x
+    var y = base.y
+    if !(n.float_place_kind_v == 4 || n.float_place_kind_v == 5) {
+        x = float_clamp_inside(x, sz.w, window.x, window.w)
+        y = float_clamp_inside(y, sz.h, window.y, window.h)
+    }
+    x += cs.offset_x
+    y += cs.offset_y
+    layout_node(ui, cidx, core.rect_t.new(x, y, sz.w, sz.h))
+}
+
+fn layout_row(ptr<ui_t> ui, int idx, core.rect_t content, core.style_t st, core.theme_t theme, bool stretch) {
+    var parent_rect = ui.nodes[idx].rect
+    var children = ui.nodes[idx].children
+    int n = children.len()
+    // First pass: measure non-flexible children.
+    var total_fixed = 0.0 as f32
+    var total_margin = 0.0 as f32
+    var flex_weight = 0.0 as f32
+    int flex_count = 0
+    int visible_count = 0
+    for int i = 0; i < n; i += 1 {
+        var cidx = children[i]
+        var cs = ui.nodes[cidx].style
+        if cs.absolute_v {
+            layout_absolute(ui, cidx, parent_rect, content.w, content.h, theme, cs)
+            continue
+        }
+        visible_count += 1
+        var intr_w = layout_intrinsic_w(ui, cidx, content.w, theme)
+        var szw = cs.sizing_w
+        var mw = cs.margin_v.left + cs.margin_v.right
+        total_margin += mw
+        if szw.kind == core.SIZING_FILL {
+            flex_weight += 1.0
+            flex_count += 1
+        } else if szw.kind == core.SIZING_GROW {
+            flex_weight += szw.value
+            flex_count += 1
+        } else if szw.kind == core.SIZING_FIXED {
+            total_fixed += szw.value
+        } else if szw.kind == core.SIZING_PERCENT {
+            total_fixed += content.w * szw.value
+        } else {
+            total_fixed += intr_w
+        }
+    }
+    var gaps = 0.0 as f32
+    if visible_count > 1 { gaps = st.gap_x_v * (visible_count - 1) as f32 }
+    var remaining = content.w - total_fixed - total_margin - gaps
+    if remaining < 0.0 { remaining = 0.0 }
+    // Positions.
+    var cursor_x = content.x
+    var extra = remaining
+    var justify = st.justify
+    var start_shift = 0.0 as f32
+    var between_extra = 0.0 as f32
+    if flex_count == 0 {
+        if justify == core.justify_t.CENTER {
+            start_shift = extra * 0.5
+        } else if justify == core.justify_t.END {
+            start_shift = extra
+        } else if justify == core.justify_t.BETWEEN && visible_count > 1 {
+            between_extra = extra / (visible_count - 1) as f32
+        } else if justify == core.justify_t.AROUND && visible_count > 0 {
+            start_shift = extra / (visible_count * 2) as f32
+            between_extra = extra / visible_count as f32
+        } else if justify == core.justify_t.EVENLY && visible_count > 0 {
+            start_shift = extra / (visible_count + 1) as f32
+            between_extra = extra / (visible_count + 1) as f32
+        }
+    }
+    cursor_x += start_shift
+    int seen = 0
+    for int i = 0; i < n; i += 1 {
+        var cidx = children[i]
+        var cs = ui.nodes[cidx].style
+        if cs.absolute_v { continue }
+        var intr_w = layout_intrinsic_w(ui, cidx, content.w, theme)
+        var intr_h = layout_intrinsic_h(ui, cidx, content.w, theme)
+        var w = 0.0 as f32
+        var szw = cs.sizing_w
+        if szw.kind == core.SIZING_FILL {
+            w = remaining / flex_weight
+            if flex_weight > 0.0 {
+                var before = cursor_x
+            }
+            w = remaining * 1.0 / flex_weight
+        } else if szw.kind == core.SIZING_GROW {
+            w = remaining * szw.value / flex_weight
+        } else if szw.kind == core.SIZING_FIXED {
+            w = szw.value
+        } else if szw.kind == core.SIZING_PERCENT {
+            w = content.w * szw.value
+        } else {
+            w = intr_w
+        }
+        var szh = cs.sizing_h
+        var h = 0.0 as f32
+        if szh.kind == core.SIZING_FILL || szh.kind == core.SIZING_GROW {
+            h = content.h
+        } else if szh.kind == core.SIZING_FIXED {
+            h = szh.value
+        } else if szh.kind == core.SIZING_PERCENT {
+            h = content.h * szh.value
+        } else {
+            h = intr_h
+        }
+        if st.items == core.items_t.STRETCH && szh.kind == core.SIZING_FIT {
+            h = content.h
+        }
+        var sz = layout_clamp(ui.nodes[cidx], w, h)
+        w = sz.w
+        h = sz.h
+        var x = cursor_x + cs.margin_v.left
+        var y = content.y + cs.margin_v.top
+        if st.items == core.items_t.CENTER || st.items == core.items_t.BASELINE {
+            y = content.y + (content.h - h) * 0.5 + cs.margin_v.top
+            if y < content.y { y = content.y }
+        } else if st.items == core.items_t.END {
+            y = content.bottom() - h - cs.margin_v.bottom
+        } else if st.items == core.items_t.STRETCH {
+            y = content.y
+        }
+        if cs.self_align == core.self_align_t.CENTER {
+            y = content.y + (content.h - h) * 0.5
+        } else if cs.self_align == core.self_align_t.END {
+            y = content.bottom() - h
+        } else if cs.self_align == core.self_align_t.STRETCH {
+            h = content.h
+        }
+        layout_node(ui, cidx, core.rect_t.new(x, y, w, h))
+        cursor_x += w + cs.margin_v.left + cs.margin_v.right
+        if seen < visible_count - 1 {
+            cursor_x += st.gap_x_v + between_extra
+        }
+        seen += 1
+    }
+}
+
+fn layout_column(ptr<ui_t> ui, int idx, core.rect_t content, core.style_t st, core.theme_t theme) {
+    var parent_rect = ui.nodes[idx].rect
+    var children = ui.nodes[idx].children
+    int n = children.len()
+    var total_fixed = 0.0 as f32
+    var total_margin = 0.0 as f32
+    var flex_weight = 0.0 as f32
+    int flex_count = 0
+    int visible_count = 0
+    for int i = 0; i < n; i += 1 {
+        var cidx = children[i]
+        var cn = ui.nodes[cidx]
+        var cs = cn.style
+        if cn.overlay_float_v { continue }
+        if cs.absolute_v {
+            layout_absolute(ui, cidx, parent_rect, content.w, content.h, theme, cs)
+            continue
+        }
+        visible_count += 1
+        var intr_h = layout_intrinsic_h(ui, cidx, content.w, theme)
+        total_margin += cs.margin_v.top + cs.margin_v.bottom
+        if cs.sizing_h.kind == core.SIZING_FILL {
+            flex_weight += 1.0
+            flex_count += 1
+        } else if cs.sizing_h.kind == core.SIZING_GROW {
+            flex_weight += cs.sizing_h.value
+            flex_count += 1
+        } else if cs.sizing_h.kind == core.SIZING_FIXED {
+            total_fixed += cs.sizing_h.value
+        } else if cs.sizing_h.kind == core.SIZING_PERCENT {
+            total_fixed += content.h * cs.sizing_h.value
+        } else {
+            total_fixed += intr_h
+        }
+    }
+    var gaps = 0.0 as f32
+    if visible_count > 1 { gaps = st.gap_y_v * (visible_count - 1) as f32 }
+    var remaining = content.h - total_fixed - total_margin - gaps
+    if remaining < 0.0 { remaining = 0.0 }
+    var extra = remaining
+    var cursor_y = content.y
+    var start_shift = 0.0 as f32
+    var between_extra = 0.0 as f32
+    if flex_count == 0 {
+        if st.justify == core.justify_t.CENTER {
+            start_shift = extra * 0.5
+        } else if st.justify == core.justify_t.END {
+            start_shift = extra
+        } else if st.justify == core.justify_t.BETWEEN && visible_count > 1 {
+            between_extra = extra / (visible_count - 1) as f32
+        } else if st.justify == core.justify_t.AROUND && visible_count > 0 {
+            start_shift = extra / (visible_count * 2) as f32
+            between_extra = extra / visible_count as f32
+        } else if st.justify == core.justify_t.EVENLY && visible_count > 0 {
+            start_shift = extra / (visible_count + 1) as f32
+            between_extra = extra / (visible_count + 1) as f32
+        }
+    }
+    cursor_y += start_shift
+    int seen = 0
+    for int i = 0; i < n; i += 1 {
+        var cidx = children[i]
+        var cn = ui.nodes[cidx]
+        var cs = cn.style
+        if cn.overlay_float_v { continue }
+        if cs.absolute_v { continue }
+        var intr_w = layout_intrinsic_w(ui, cidx, content.w, theme)
+        var intr_h = layout_intrinsic_h(ui, cidx, content.w, theme)
+        var szw = cs.sizing_w
+        var w = 0.0 as f32
+        if szw.kind == core.SIZING_FIXED {
+            w = szw.value
+        } else if szw.kind == core.SIZING_PERCENT {
+            w = content.w * szw.value
+        } else if szw.kind == core.SIZING_FILL || szw.kind == core.SIZING_GROW {
+            w = content.w
+        } else {
+            w = intr_w
+        }
+        if st.items == core.items_t.STRETCH && szw.kind == core.SIZING_FIT {
+            w = content.w
+        }
+        var szh = cs.sizing_h
+        var h = 0.0 as f32
+        if szh.kind == core.SIZING_FILL {
+            h = remaining / flex_weight
+        } else if szh.kind == core.SIZING_GROW {
+            h = remaining * szh.value / flex_weight
+        } else if szh.kind == core.SIZING_FIXED {
+            h = szh.value
+        } else if szh.kind == core.SIZING_PERCENT {
+            h = content.h * szh.value
+        } else {
+            h = intr_h
+        }
+        var sz = layout_clamp(ui.nodes[cidx], w, h)
+        w = sz.w
+        h = sz.h
+        var x = content.x
+        if st.items == core.items_t.CENTER {
+            x = content.x + (content.w - w) * 0.5
+        } else if st.items == core.items_t.END {
+            x = content.right() - w
+        } else if st.items == core.items_t.STRETCH {
+            x = content.x
+        }
+        if cs.self_align == core.self_align_t.CENTER || cs.justify_self == core.justify_self_t.CENTER {
+            x = content.x + (content.w - w) * 0.5
+        } else if cs.self_align == core.self_align_t.END || cs.justify_self == core.justify_self_t.END {
+            x = content.right() - w
+        } else if cs.self_align == core.self_align_t.STRETCH {
+            w = content.w
+            x = content.x
+        }
+        var y = cursor_y + cs.margin_v.top
+        x += cs.margin_v.left
+        x += cs.offset_x
+        y += cs.offset_y
+        layout_node(ui, cidx, core.rect_t.new(x, y, w, h))
+        cursor_y += h + cs.margin_v.top + cs.margin_v.bottom
+        if seen < visible_count - 1 {
+            cursor_y += st.gap_y_v + between_extra
+        }
+        seen += 1
+    }
+    // Floating layers are placed after normal flow so anchors can use this
+    // frame's fresh layout rectangles.
+    for int i = 0; i < n; i += 1 {
+        var cidx = children[i]
+        var cn = ui.nodes[cidx]
+        if cn.overlay_float_v {
+            layout_overlay(ui, cidx, theme)
+        }
+    }
+}
+
+fn layout_flow(ptr<ui_t> ui, int idx, core.rect_t content, core.style_t st, core.theme_t theme) {
+    var parent_rect = ui.nodes[idx].rect
+    var children = ui.nodes[idx].children
+    var cursor_x = content.x
+    var cursor_y = content.y
+    var line_h = 0.0 as f32
+    for int i = 0; i < children.len(); i += 1 {
+        var cidx = children[i]
+        var cs = ui.nodes[cidx].style
+        if cs.absolute_v {
+            layout_absolute(ui, cidx, parent_rect, content.w, content.h, theme, cs)
+            continue
+        }
+        var intr_w = layout_intrinsic_w(ui, cidx, content.w, theme)
+        var intr_h = layout_intrinsic_h(ui, cidx, content.w, theme)
+        var w = layout_resolve_dim(cs.sizing_w, intr_w, content.w)
+        var h = layout_resolve_dim(cs.sizing_h, intr_h, content.h)
+        var outer_w = w + cs.margin_v.left + cs.margin_v.right
+        var outer_h = h + cs.margin_v.top + cs.margin_v.bottom
+        if cursor_x > content.x && cursor_x + outer_w > content.right() {
+            cursor_y += line_h + st.gap_y_v
+            cursor_x = content.x
+            line_h = 0.0
+        }
+        var sz = layout_clamp(ui.nodes[cidx], w, h)
+        layout_node(ui, cidx, core.rect_t.new(cursor_x + cs.margin_v.left, cursor_y + cs.margin_v.top, sz.w, sz.h))
+        cursor_x += outer_w + st.gap_x_v
+        if outer_h > line_h { line_h = outer_h }
+    }
+}
+
+fn layout_grid(ptr<ui_t> ui, int idx, core.rect_t content, core.style_t st, core.theme_t theme) {
+    var parent_rect = ui.nodes[idx].rect
+    var children = ui.nodes[idx].children
+    int cols = st.grid_cols_v
+    if cols < 1 {
+        if st.grid_min > 0.0 {
+            cols = ((content.w + st.gap_x_v) / (st.grid_min + st.gap_x_v)) as int
+        }
+        if cols < 1 { cols = 1 }
+    }
+    var gap_x = st.gap_x_v
+    var gap_y = st.gap_y_v
+    var cell_w = (content.w - gap_x * (cols - 1) as f32) / cols as f32
+    if cell_w < 0.0 { cell_w = 0.0 }
+    int slot = 0
+    var row_y = content.y
+    int pos = 0
+    for int i = 0; i < children.len(); i += 1 {
+        var cidx = children[i]
+        var cs = ui.nodes[cidx].style
+        if cs.absolute_v {
+            layout_absolute(ui, cidx, parent_rect, content.w, content.h, theme, cs)
+            continue
+        }
+        if pos >= cols {
+            row_y += grid_row_h(ui, children, pos - cols, pos, cols, cell_w, theme) + gap_y
+            pos = 0
+        }
+        var col = pos
+        var x = content.x + col as f32 * (cell_w + gap_x) + cs.margin_v.left
+        var y = row_y + cs.margin_v.top
+        var intr_h = layout_intrinsic_h(ui, cidx, cell_w, theme)
+        var h = intr_h
+        if cs.sizing_h.kind == core.SIZING_FIXED {
+            h = cs.sizing_h.value
+        } else if cs.sizing_h.kind == core.SIZING_PERCENT {
+            h = content.h * cs.sizing_h.value
+        } else if cs.sizing_h.kind == core.SIZING_FILL || cs.sizing_h.kind == core.SIZING_GROW {
+            h = theme.control_height
+        }
+        var w = cell_w - cs.margin_v.left - cs.margin_v.right
+        if cs.sizing_w.kind == core.SIZING_FIXED {
+            w = cs.sizing_w.value
+        } else if cs.sizing_w.kind == core.SIZING_PERCENT {
+            w = cell_w * cs.sizing_w.value
+        }
+        var sz = layout_clamp(ui.nodes[cidx], w, h)
+        layout_node(ui, cidx, core.rect_t.new(x, y, sz.w, sz.h))
+        pos += 1
+    }
+}
+
+fn grid_row_h(ptr<ui_t> ui, [int] children, int start, int stop, int cols, f32 cell_w, core.theme_t theme):f32 {
+    var h = 0.0 as f32
+    for int i = start; i < stop && i < children.len(); i += 1 {
+        var cidx = children[i]
+        var cs = ui.nodes[cidx].style
+        if cs.absolute_v { continue }
+        var intr_h = layout_intrinsic_h(ui, cidx, cell_w, theme)
+        if cs.sizing_h.kind == core.SIZING_FIXED { intr_h = cs.sizing_h.value }
+        intr_h += cs.margin_v.top + cs.margin_v.bottom
+        if intr_h > h { h = intr_h }
+    }
+    return h
+}
+
+fn layout_stack(ptr<ui_t> ui, int idx, core.rect_t content, core.style_t st, core.theme_t theme) {
+    var parent_rect = ui.nodes[idx].rect
+    var children = ui.nodes[idx].children
+    for int i = 0; i < children.len(); i += 1 {
+        var cidx = children[i]
+        var cs = ui.nodes[cidx].style
+        if cs.absolute_v {
+            layout_absolute(ui, cidx, parent_rect, content.w, content.h, theme, cs)
+            continue
+        }
+        var intr_w = layout_intrinsic_w(ui, cidx, content.w, theme)
+        var intr_h = layout_intrinsic_h(ui, cidx, content.w, theme)
+        var w = layout_resolve_dim(cs.sizing_w, intr_w, content.w)
+        var h = layout_resolve_dim(cs.sizing_h, intr_h, content.h)
+        var x = content.x
+        var y = content.y
+        if cs.self_align == core.self_align_t.CENTER || cs.justify_self == core.justify_self_t.CENTER {
+            x = content.x + (content.w - w) * 0.5
+        } else if cs.self_align == core.self_align_t.END || cs.justify_self == core.justify_self_t.END {
+            x = content.right() - w
+        }
+        if cs.justify_self == core.justify_self_t.CENTER {
+            y = content.y + (content.h - h) * 0.5
+        } else if cs.justify_self == core.justify_self_t.END {
+            y = content.bottom() - h
+        }
+        var sz = layout_clamp(ui.nodes[cidx], w, h)
+        layout_node(ui, cidx, core.rect_t.new(x, y, sz.w, sz.h))
+    }
+}
