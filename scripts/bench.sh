@@ -6,7 +6,7 @@
 #   output  JSON path (default: benchmarks/results.json)
 #   phase   free-form label stored in the JSON (default: run)
 #
-# What it measures (headless, serial rasterizer, 5x7 bitmap font):
+# What it measures (headless, FreeType text with 5x7 bitmap fallback):
 #   - hello executable size (bytes) and peak RSS (/usr/bin/time -v)
 #   - hello process wall time for `hello --png` (includes PNG encoding)
 #   - first-frame render time inside the process (bench.n startup mode)
@@ -75,6 +75,14 @@ run_bench raster raster --frames 200 --warmup 20
 run_bench idle idle --width 800 --height 600
 run_bench startup startup
 
+# --- parallel comparison: same scenes with the row-band worker pool -------
+# threads=1 is the serial path; threads=4 spawns 3 pooled workers plus the
+# calling thread. Recorded under metrics.parallel_comparison.
+run_bench hello_t1 hello --frames 200 --warmup 20 --threads 1
+run_bench hello_t4 hello --frames 200 --warmup 20 --threads 4
+run_bench raster_t1 raster --frames 200 --warmup 20 --threads 1
+run_bench raster_t4 raster --frames 200 --warmup 20 --threads 4
+
 # --- assemble JSON ----------------------------------------------------------
 mkdir -p "$(dirname "$OUTPUT")"
 python3 - "$OUTPUT" "$PHASE" "$ROOT" "$HELLO_BIN" "$TMP" "$HELLO_PEAK_KIB" "$HELLO_ELAPSED" "$STARTUP_TMP" <<'PY'
@@ -137,6 +145,12 @@ ras = parse_kv(os.path.join(tmp, 'raster.log'), 'raster ')
 idle = parse_kv(os.path.join(tmp, 'idle.log'), 'idle ')
 startup = parse_kv(os.path.join(tmp, 'startup.log'), 'startup ')
 hello_idle = parse_kv(os.path.join(tmp, 'hello.log'), 'hello_idle ')
+hello_t1 = parse_kv(os.path.join(tmp, 'hello_t1.log'), 'hello_full ')
+hello_t4 = parse_kv(os.path.join(tmp, 'hello_t4.log'), 'hello_full ')
+hello_t4_workers = parse_kv(os.path.join(tmp, 'hello_t4.log'), 'hello_parallel_workers ')
+raster_t1 = parse_kv(os.path.join(tmp, 'raster_t1.log'), 'raster ')
+raster_t4 = parse_kv(os.path.join(tmp, 'raster_t4.log'), 'raster ')
+raster_t4_started = parse_kv(os.path.join(tmp, 'raster_t4.log'), 'raster_parallel_started ')
 
 def verdict(measured, claim, unit, lower_is_better=True):
     if measured is None:
@@ -161,7 +175,7 @@ results = {
     },
     "nax_version": "v0.7.4 (pinned via scripts/nax.sh)",
     "methodology": {
-        "environment": "headless offscreen software rasterizer, serial (parallel_workers=1), 5x7 bitmap font, no GPU",
+        "environment": "headless offscreen software rasterizer, FreeType text backend (5x7 bitmap fallback when static FreeType is unavailable), no GPU; parallel comparison uses the libuv row-band worker pool",
         "frame_timing": "libc CLOCK_MONOTONIC around context_t.frame() only; excludes PNG encoding",
         "hello_startup": "python time.perf_counter around the hello process with --png; includes process startup, first frame and PNG encoding",
         "first_frame_render": "bench.n startup mode: monotonic time around the first context_t.frame() call only",
@@ -170,6 +184,7 @@ results = {
         "hello_frames": "200 measured frames after 20 warmup frames, 800x600; target.invalidate() before each frame forces a full repaint (background + all widgets), matching the upstream full-frame claim. The static variant (no invalidate) measures build/layout/damage only, since a static scene has no damage and painting is skipped",
         "list_frames": "120 measured frames after 20 warmup frames, pointer over the list viewport, +24px scroll per frame (100k rows, 10 visible rows)",
         "raster": "200 measured iterations after 20 warmup: canvas clear + full-screen fill_rect + one text line, 800x600",
+        "parallel_comparison": "hello and raster rerun with --threads 1 (serial) and --threads 4 (3 pooled libuv worker threads plus the calling thread, row-band fill_rect only). hello is layout/text bound, so whole-frame time is expected to barely move; raster isolates the fill cost.",
     },
     "upstream_claims": {
         "idle_rss_800x600_mb": 28,
@@ -215,6 +230,32 @@ results = {
             "median_ms": (ras.get('median_ns', 0) / 1e6) if ras else None,
             "mean_ms": (ras.get('mean_ns', 0) / 1e6) if ras else None,
             "min_ms": (ras.get('min_ns', 0) / 1e6) if ras else None,
+        },
+        "parallel_comparison": {
+            "hello_threads_1": {
+                "parallel_workers": 1,
+                "median_ms": (hello_t1.get('median_ns', 0) / 1e6) if hello_t1 else None,
+                "mean_ms": (hello_t1.get('mean_ns', 0) / 1e6) if hello_t1 else None,
+                "min_ms": (hello_t1.get('min_ns', 0) / 1e6) if hello_t1 else None,
+            },
+            "hello_threads_4": {
+                "parallel_workers": hello_t4_workers.get('parallel_workers'),
+                "median_ms": (hello_t4.get('median_ns', 0) / 1e6) if hello_t4 else None,
+                "mean_ms": (hello_t4.get('mean_ns', 0) / 1e6) if hello_t4 else None,
+                "min_ms": (hello_t4.get('min_ns', 0) / 1e6) if hello_t4 else None,
+            },
+            "raster_threads_1": {
+                "parallel_started": 0,
+                "median_ms": (raster_t1.get('median_ns', 0) / 1e6) if raster_t1 else None,
+                "mean_ms": (raster_t1.get('mean_ns', 0) / 1e6) if raster_t1 else None,
+                "min_ms": (raster_t1.get('min_ns', 0) / 1e6) if raster_t1 else None,
+            },
+            "raster_threads_4": {
+                "parallel_started": raster_t4_started.get('started'),
+                "median_ms": (raster_t4.get('median_ns', 0) / 1e6) if raster_t4 else None,
+                "mean_ms": (raster_t4.get('mean_ns', 0) / 1e6) if raster_t4 else None,
+                "min_ms": (raster_t4.get('min_ns', 0) / 1e6) if raster_t4 else None,
+            },
         },
     },
 }

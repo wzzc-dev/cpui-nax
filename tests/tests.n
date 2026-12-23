@@ -1,5 +1,6 @@
 mod tests
 
+import fmt
 import testing
 import cpui.core as core
 import cpui.ui as ui
@@ -650,6 +651,36 @@ test 'text metrics wrapping ellipsis and glyph rendering work' {
         if c.r < 64 && c.g < 64 && c.b < 64 { dark += 1 }
     }
     testing.assert(dark > 5)
+}
+
+// FreeType backend: when static FreeType is linked and a system face loads,
+// the backend must report FreeType with a non-empty face path, and FreeType
+// advances must drive measurement (proportional widths). When FreeType is
+// unavailable the bitmap fallback must still measure and render; that case
+// is reported as an explicit SKIP line, not a silent pass.
+test 'freetype backend reports a loaded face or falls back explicitly' {
+    var font = core.font_t.ui(14.0)
+    if core.text_backend_freetype() {
+        var path = core.text_backend_face_path()
+        testing.assert(path.len() > 0)
+        // FreeType advances are proportional: 'i' is narrower than 'W'.
+        testing.assert(core.text_measure_width(font, 'iii') < core.text_measure_width(font, 'WWW'))
+        // A real face renders glyph ink (gray AA coverage) on a white canvas.
+        var tcv = core.canvas_t.new(60, 24)
+        tcv.fill_rect(core.rect_t.new(0.0, 0.0, 60.0, 24.0), core.color_t.rgb(255, 255, 255))
+        var fr = core.frame_t.new(&tcv, 1.0, 60.0, 24.0, core.theme_t.light())
+        fr.text(font, core.point_t.new(4.0, 4.0), 'Hi', core.color_t.rgb(0, 0, 0))
+        var ink = 0
+        for int i = 0; i < tcv.pixels.len(); i += 1 {
+            var c = core.color_t.unpack(tcv.pixels[i])
+            if c.r < 200 { ink += 1 }
+        }
+        testing.assert(ink > 3)
+    } else {
+        // Bitmap fallback: measurement must still work.
+        testing.assert(core.text_measure_width(font, 'Hello') > 0.0)
+        fmt.printf('SKIP: FreeType backend unavailable, bitmap fallback in use\n')
+    }
 }
 
 // ---------------------------------------------------------------------------
