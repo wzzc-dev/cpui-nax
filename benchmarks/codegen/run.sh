@@ -6,7 +6,10 @@
 # command lines and environment.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-OUT="${1:-${ROOT}/benchmarks/codegen/runs}"
+# Default to a temp dir so rerunning without an argument does not leave
+# built binaries inside the repo tree.
+OUT="${1:-$(mktemp -d /tmp/codegen-runs.XXXXXX)}"
+echo "output dir: $OUT"
 mkdir -p "$OUT/nax" "$OUT/c_o2" "$OUT/c_o3" "$OUT/nax_v3"
 
 echo "== nax (default cpu) =="
