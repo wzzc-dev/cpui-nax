@@ -353,18 +353,25 @@ fn main() {
         bench_raster(frames, warmup, threads)
     } else if mode == 'idle' {
         bench_idle(width, height)
+    } else if mode == 'noop' {
+        // No-op entry point for process_start measurement: main() parses
+        // args and exits without touching any UI/font/backend code, so
+        // its externally timed wall clock (median of 3 runs in bench.sh)
+        // is the runtime-init + module-load cost before main() can run.
+        // process_start_ms in the JSON is this noop median directly,
+        // not a cross-binary residue.
+        fmt.printf('noop\n')
     } else if mode == 'startup' {
         // Startup split, all CLOCK_MONOTONIC inside this process:
         //   setup_ns: from main() entry (first instruction reachable by
         //     Nax code) through theme/target/context/app construction,
-        //     ending just before the first ctx.frame(). Runtime init,
-        //     module load and FreeType/backend init that happen before
-        //     main() cannot be timed from inside the process; bench.sh
-        //     measures that residue externally as process_start_ms =
-        //     combined_wall_median - setup - first_frame - png_encode.
+        //     ending just before the first ctx.frame().
         //   first_frame_ns: ctx.frame() only.
         //   png_encode_ns: core.png_encode() only, then written to
         //     png_path (write time excluded from the encode timer).
+        // Runtime init and module load before main() cannot be timed
+        // from inside the process; bench.sh measures them externally
+        // with the `noop` mode (see above).
         // No warmup: this is a cold first frame by design.
         var t_setup0 = now_ns()
         var theme = core.theme_t.light()

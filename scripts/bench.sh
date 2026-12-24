@@ -9,6 +9,9 @@
 # What it measures (headless, FreeType text with 5x7 bitmap fallback):
 #   - hello executable size (bytes) and peak RSS (/usr/bin/time -v)
 #   - hello process wall time for `hello --png` (includes PNG encoding)
+#   - hello startup split: process_start (bench.n `noop` wall clock),
+#     setup + first frame + png_encode (bench.n `startup` mode, in-process
+#     CLOCK_MONOTONIC), plus the bench-binary `startup` external wall clock
 #   - first-frame render time inside the process (bench.n startup mode)
 #   - idle RSS after one 800x600 frame (/proc/self/status VmRSS)
 #   - hello full-frame time: median/mean/min of ctx.frame (200 frames, 20 warmup)
@@ -35,10 +38,7 @@ BENCH_BIN="$TMP/bench"
 PNG="$TMP/hello.png"
 
 # --- hello process startup (wall clock, includes PNG encoding) -------------
-# Combined number, kept for backward compatibility. The honest split
-# (process_start / first_frame_render / png_encode) is derived below from
-# the bench.n `startup` mode (in-process CLOCK_MONOTONIC) plus this wall
-# median; see the methodology fields in the JSON assembly.
+# Combined number, kept for backward compatibility.
 STARTUP_RUNS=3
 STARTUP_TMP="$TMP/startup_times"
 : > "$STARTUP_TMP"
@@ -49,6 +49,31 @@ t0 = time.perf_counter()
 subprocess.run(sys.argv[1:], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 print(time.perf_counter() - t0)
 ' "$HELLO_BIN" --png "$PNG" >> "$STARTUP_TMP"
+done
+
+# --- bench binary startup split, all in the SAME binary --------------------
+# process_start (runtime init + module load before main()) is measured
+# externally with the bench.n `noop` entry point: it parses args and exits
+# without touching UI/font/backend code, so its wall clock is the
+# pre-main() cost. The `startup` run is timed externally the same way
+# (startup_wall); process_start is reported directly from the noop
+# median, not as a residue of hello's wall clock minus bench components
+# (the two binaries differ, which produced a negative residue on the
+# first attempt). In-process components (setup / first frame / png
+# encode) are reported from the startup log below.
+time_wall() {
+    local out="$1"; shift
+    python3 -c '
+import subprocess, sys, time
+t0 = time.perf_counter()
+subprocess.run(sys.argv[1:], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+print(time.perf_counter() - t0)
+' "$@" >> "$out"
+}
+: > "$TMP/noop_times"; : > "$TMP/startup_wall_times"
+for _ in $(seq 1 "$STARTUP_RUNS"); do
+    time_wall "$TMP/noop_times" "$BENCH_BIN" noop
+    time_wall "$TMP/startup_wall_times" "$BENCH_BIN" startup --png "$TMP/startup_wall.png"
 done
 
 # --- hello peak RSS via /usr/bin/time -v -----------------------------------
@@ -89,10 +114,10 @@ run_bench raster_t4 raster --frames 200 --warmup 20 --threads 4
 
 # --- assemble JSON ----------------------------------------------------------
 mkdir -p "$(dirname "$OUTPUT")"
-python3 - "$OUTPUT" "$PHASE" "$ROOT" "$HELLO_BIN" "$TMP" "$HELLO_PEAK_KIB" "$HELLO_ELAPSED" "$STARTUP_TMP" <<'PY'
+python3 - "$OUTPUT" "$PHASE" "$ROOT" "$HELLO_BIN" "$TMP" "$HELLO_PEAK_KIB" "$HELLO_ELAPSED" "$STARTUP_TMP" "$TMP/noop_times" "$TMP/startup_wall_times" <<'PY'
 import json, os, platform, re, subprocess, sys, datetime
 
-output, phase, root, hello_bin, tmp, hello_peak_kib, hello_elapsed, startup_tmp = sys.argv[1:9]
+output, phase, root, hello_bin, tmp, hello_peak_kib, hello_elapsed, startup_tmp, noop_tmp, startup_wall_tmp = sys.argv[1:10]
 
 def parse_kv(path, prefix):
     # Accumulate across ALL lines starting with prefix (later lines may add
@@ -144,13 +169,19 @@ try:
 except OSError:
     pass
 
-startup_ms = []
-with open(startup_tmp) as f:
-    for line in f:
-        line = line.strip()
-        if line:
-            startup_ms.append(float(line) * 1000.0)
-startup_ms.sort()
+def read_ms(path):
+    vals = []
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                vals.append(float(line) * 1000.0)
+    vals.sort()
+    return vals
+
+startup_ms = read_ms(startup_tmp)
+noop_ms = read_ms(noop_tmp)
+startup_wall_ms = read_ms(startup_wall_tmp)
 
 hello = parse_kv(os.path.join(tmp, 'hello.log'), 'hello_full ')
 hello_static = parse_kv(os.path.join(tmp, 'hello.log'), 'hello_static ')
@@ -192,7 +223,7 @@ results = {
         "environment": "headless offscreen software rasterizer, FreeType text backend (5x7 bitmap fallback when static FreeType is unavailable), no GPU; parallel comparison uses the libuv row-band worker pool",
         "frame_timing": "libc CLOCK_MONOTONIC around context_t.frame() only; excludes PNG encoding",
         "hello_startup_combined": "python time.perf_counter around the hello process with --png; includes process startup, first frame and PNG encoding. Combined number only; not directly comparable to upstream's run-to-window-appearing (no PNG encode)",
-        "process_start": "derived by subtraction: hello_startup_wall median minus bench.n startup setup_ns (main() entry through setup, just before first ctx.frame), first_frame_ns (ctx.frame only) and png_encode_ns (core.png_encode only). The residue is runtime init, module load and FreeType/backend init before main() can run; it is measured, not estimated. Negative values (clock noise) clamp to 0",
+        "process_start": "measured externally in the same bench binary: median wall clock of `bench noop` (main() parses args and exits, no UI/font/backend init) = runtime init + module load before main() can run. The in-process components below come from one `startup` run of the same binary; startup_wall_ms (median external wall of `bench startup --png`) minus setup_ns, first_frame_ns and png_encode_ns is reported as the cross-check residue (process_exit_and_write_ms), expected small and positive; the first attempt subtracted bench components from hello's wall clock, which produced a negative residue and was discarded",
         "first_frame_render": "bench.n startup mode: CLOCK_MONOTONIC around the first context_t.frame() call only",
         "png_encode": "bench.n startup mode: CLOCK_MONOTONIC around core.png_encode() only; file write excluded",
         "idle_rss": "bench.n reads /proc/self/status VmRSS after the frame is built and the framebuffer retained",
@@ -217,10 +248,16 @@ results = {
             "note": "combined: process start + first frame + PNG encode (see hello_startup_split)",
         },
         "hello_startup_split": {
-            "process_start_ms": max(0.0, startup_ms[len(startup_ms)//2] - (startup.get('setup_ns', 0) / 1e6) - (startup.get('first_frame_ns', 0) / 1e6) - (startup.get('png_encode_ns', 0) / 1e6)) if startup and startup_ms else None,
-            "setup_ns": startup.get('setup_ns'),
+            "process_start_ms": noop_ms[len(noop_ms)//2] if noop_ms else None,
+            "noop_runs_ms": noop_ms,
+            "setup_ms": (startup.get('setup_ns', 0) / 1e6) if startup else None,
             "first_frame_render_ms": (startup.get('first_frame_ns', 0) / 1e6) if startup else None,
             "png_encode_ms": (startup.get('png_encode_ns', 0) / 1e6) if startup else None,
+            "startup_wall_ms": {
+                "runs": startup_wall_ms,
+                "median_ms": startup_wall_ms[len(startup_wall_ms)//2] if startup_wall_ms else None,
+            },
+            "process_exit_and_write_ms": (startup_wall_ms[len(startup_wall_ms)//2] - (startup.get('setup_ns', 0) / 1e6) - (startup.get('first_frame_ns', 0) / 1e6) - (startup.get('png_encode_ns', 0) / 1e6)) if startup and startup_wall_ms else None,
         },
         "hello_first_frame_render_ms": (startup.get('first_frame_ns', 0) / 1e6) if startup else None,
         "hello_peak_rss_kib": int(hello_peak_kib) if str(hello_peak_kib).isdigit() else None,
