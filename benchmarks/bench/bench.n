@@ -76,6 +76,49 @@ fn report_glyph_probe(int frames) {
         p[3] as f64 / p[2] as f64)
 }
 
+// Prints the accumulated fill probe counters (only when
+// CPUI_FILL_PROBE=1). Fields are documented in core/prof.x:
+// prof_fill_probe_snapshot returns 26 i64 counters: fill_rounded
+// calls/rows/px, straight-span px (opaque direct-write vs blend),
+// corner-band px, full-row px, SDF px split by coverage outcome,
+// row/sdf/blend timers; then fill_rect calls/rows/px, interior
+// direct-write px, edge px, generic px, fully-interior rows/px, and
+// row/blend timers. Timers include the probe's own clock calls, so
+// read them as shares, not absolutes.
+fn report_fill_probe(int frames) {
+    if !prof.prof_fill_probe() { return }
+    var p = prof.prof_fill_probe_snapshot()
+    var f = frames
+    if f <= 0 { f = 1 }
+    fmt.printf('fill_probe frames=%d calls=%d rows=%d px=%d straight=%d straight_opaque=%d straight_blend=%d corner=%d fullrow=%d\n',
+        f, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7])
+    fmt.printf('fill_probe sdf_px=%d sdf_cov0=%d sdf_covlt1=%d sdf_cov1=%d sdf_blend=%d\n', p[8], p[9], p[10], p[11], p[12])
+    fmt.printf('fill_probe row_ns=%d sdf_ns=%d blend_ns=%d\n', p[13], p[14], p[15])
+    fmt.printf('fill_probe per_frame_ms row=%.3f sdf=%.3f blend=%.3f resid=%.3f\n',
+        p[13] as f64 / f as f64 / 1000000.0, p[14] as f64 / f as f64 / 1000000.0,
+        p[15] as f64 / f as f64 / 1000000.0,
+        (p[13] - p[14] - p[15]) as f64 / f as f64 / 1000000.0)
+    fmt.printf('fill_probe per_frame_counts calls=%.2f rows=%.1f px=%.1f straight=%.1f straight_opaque=%.1f straight_blend=%.1f corner=%.1f fullrow=%.1f sdf=%.1f sdf_cov0=%.1f sdf_covlt1=%.1f sdf_cov1=%.1f sdf_blend=%.1f\n',
+        p[0] as f64 / f as f64, p[1] as f64 / f as f64, p[2] as f64 / f as f64,
+        p[3] as f64 / f as f64, p[4] as f64 / f as f64, p[5] as f64 / f as f64,
+        p[6] as f64 / f as f64, p[7] as f64 / f as f64, p[8] as f64 / f as f64,
+        p[9] as f64 / f as f64, p[10] as f64 / f as f64, p[11] as f64 / f as f64,
+        p[12] as f64 / f as f64)
+    fmt.printf('fill_probe quadrants per_frame run=%.1f run_cov1=%.1f run_covlt1=%.1f interior=%.1f interior_cov1=%.1f diag=%.1f lr=%.1f\n',
+        p[26] as f64 / f as f64, p[27] as f64 / f as f64, p[28] as f64 / f as f64,
+        p[29] as f64 / f as f64, p[30] as f64 / f as f64, p[31] as f64 / f as f64,
+        p[32] as f64 / f as f64)
+    fmt.printf('fill_rect_probe frames=%d calls=%d rows=%d px=%d interior=%d edge=%d generic=%d full_interior_rows=%d full_interior_px=%d row_ns=%d blend_ns=%d\n',
+        f, p[16], p[17], p[18], p[19], p[20], p[21], p[22], p[23], p[24], p[25])
+    fmt.printf('fill_rect_probe per_frame_ms row=%.3f blend=%.3f resid=%.3f\n',
+        p[24] as f64 / f as f64 / 1000000.0, p[25] as f64 / f as f64 / 1000000.0,
+        (p[24] - p[25]) as f64 / f as f64 / 1000000.0)
+    fmt.printf('fill_rect_probe per_frame_counts calls=%.2f rows=%.1f px=%.1f interior=%.1f edge=%.1f generic=%.1f full_interior_rows=%.1f full_interior_px=%.1f\n',
+        p[16] as f64 / f as f64, p[17] as f64 / f as f64, p[18] as f64 / f as f64,
+        p[19] as f64 / f as f64, p[20] as f64 / f as f64, p[21] as f64 / f as f64,
+        p[22] as f64 / f as f64, p[23] as f64 / f as f64)
+}
+
 // Prints the accumulated paint-profiler counters (only when
 // CPUI_PAINT_PROFILE=1; a no-op otherwise). Fields are documented in
 // core/prof.x: prof_snapshot returns 32 i64 counters in a fixed order.
@@ -273,6 +316,7 @@ fn bench_hello(int frames, int warmup, int threads) {
     report_glyph_probe(frames)
     report_stroke_probe(frames)
     report_ink_probe(frames)
+    report_fill_probe(frames)
     print_stats('hello_full', samples, frames, warmup)
     fmt.printf('hello_parallel_workers=%d\n', target.parallel_workers())
     // Static frame: no invalidate, so ctx.frame() does build/layout/damage
@@ -371,6 +415,7 @@ fn bench_list(int frames, int warmup) {
     report_glyph_probe(frames)
     report_stroke_probe(frames)
     report_ink_probe(frames)
+    report_fill_probe(frames)
     print_stats('list_scroll', samples, frames, warmup)
     fmt.printf('list_scroll final_offset=%.0f avg_visible_rows=%.1f nodes=%d\n', app.last_offset, total as f64 / frames as f64, ctx.last_nodes.len())
     // list_static: same scroll deltas, but painting disabled. Clear

@@ -1,0 +1,4 @@
+hello_full frames=200 warmup=20 median_ns=2857990 mean_ns=2942064 min_ns=2438695 median_us=2857.990 mean_us=2942.064 min_us=2438.695
+hello_parallel_workers=1
+hello_static frames=200 warmup=20 median_ns=370276 mean_ns=379604 min_ns=259338 median_us=370.276 mean_us=379.604 min_us=259.338
+hello_idle vmrss_kib=31956

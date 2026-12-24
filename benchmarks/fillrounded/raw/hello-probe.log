@@ -1,0 +1,13 @@
+fill_probe frames=200 calls=800 rows=23600 px=5583200 straight=4786800 straight_opaque=4786800 straight_blend=0 corner=284000 fullrow=512400
+fill_probe sdf_px=796400 sdf_cov0=19400 sdf_covlt1=358000 sdf_cov1=419000 sdf_blend=777000
+fill_probe row_ns=249522576 sdf_ns=94179470 blend_ns=55301364
+fill_probe per_frame_ms row=1.248 sdf=0.471 blend=0.277 resid=0.500
+fill_probe per_frame_counts calls=4.00 rows=118.0 px=27916.0 straight=23934.0 straight_opaque=23934.0 straight_blend=0.0 corner=1420.0 fullrow=2562.0 sdf=3982.0 sdf_cov0=97.0 sdf_covlt1=1790.0 sdf_cov1=2095.0 sdf_blend=3885.0
+fill_probe quadrants per_frame run=2742.3 run_cov1=962.5 run_covlt1=1779.8 interior=143.0 interior_cov1=143.0 diag=603.9 lr=891.0
+fill_rect_probe frames=200 calls=200 rows=120000 px=96000000 interior=96000000 edge=0 generic=0 full_interior_rows=120000 full_interior_px=96000000 row_ns=157024167 blend_ns=0
+fill_rect_probe per_frame_ms row=0.785 blend=0.000 resid=0.785
+fill_rect_probe per_frame_counts calls=1.00 rows=600.0 px=480000.0 interior=480000.0 edge=0.0 generic=0.0 full_interior_rows=600.0 full_interior_px=480000.0
+hello_full frames=200 warmup=20 median_ns=3614942 mean_ns=3705097 min_ns=3315634 median_us=3614.941 mean_us=3705.097 min_us=3315.634
+hello_parallel_workers=1
+hello_static frames=200 warmup=20 median_ns=308550 mean_ns=317669 min_ns=261411 median_us=308.550 mean_us=317.669 min_us=261.411
+hello_idle vmrss_kib=30076

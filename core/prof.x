@@ -269,6 +269,208 @@ pub fn prof_probe_row(int interior, int band, int sat, int nosat, int sqrt_px,
     probe_blend_covlt1_px += blend_covlt1
 }
 
+// ---------------------------------------------------------------------------
+// fill_rect / fill_rounded probe (measurement only, off by default).
+//
+// Activated only when CPUI_FILL_PROBE=1. Answers two questions the
+// aggregate paint counters cannot:
+//   1. In fill_rounded, how much of the per-pixel work is SDF evaluation
+//      vs blend/write, and how many SDF pixels still take the per-pixel
+//      path even though their coverage is 1.0 (the constant-coverage
+//      run candidates)?
+//   2. In fill_rect, does the full-screen background already take the
+//      direct-store interior path for every pixel?
+// Timers are row-level (whole x-loop, SDF branch, blend_at call) so no
+// clock call is made per pixel; read them as shares of the row time, not
+// absolutes. Counts are exact; the probe path makes the same calls in
+// the same order as the production path, so pixels are unchanged.
+// var fill_probe_enabled_v = false
+var fill_probe_enabled_v = false
+var fill_probe_enabled_checked = false
+
+var fill_calls = 0 as i64
+var fill_rows = 0 as i64
+var fill_px = 0 as i64
+var fill_straight_px = 0 as i64
+var fill_straight_opaque_px = 0 as i64
+var fill_straight_blend_px = 0 as i64
+var fill_corner_px = 0 as i64
+var fill_fullrow_px = 0 as i64
+var fill_sdf_px = 0 as i64
+var fill_sdf_cov0_px = 0 as i64
+var fill_sdf_covlt1_px = 0 as i64
+var fill_sdf_cov1_px = 0 as i64
+var fill_sdf_blend_px = 0 as i64
+var fill_row_ns = 0 as i64
+var fill_sdf_ns = 0 as i64
+var fill_blend_ns = 0 as i64
+var fill_q_run_px = 0 as i64
+var fill_q_run_cov1_px = 0 as i64
+var fill_q_run_covlt1_px = 0 as i64
+var fill_q_interior_px = 0 as i64
+var fill_q_interior_cov1_px = 0 as i64
+var fill_q_diag_px = 0 as i64
+var fill_q_lr_px = 0 as i64
+
+var fr_calls = 0 as i64
+var fr_rows = 0 as i64
+var fr_px = 0 as i64
+var fr_interior_px = 0 as i64
+var fr_edge_px = 0 as i64
+var fr_generic_px = 0 as i64
+var fr_full_interior_rows = 0 as i64
+var fr_full_interior_px = 0 as i64
+var fr_row_ns = 0 as i64
+var fr_blend_ns = 0 as i64
+
+pub fn prof_fill_probe():bool {
+    if fill_probe_enabled_checked { return fill_probe_enabled_v }
+    fill_probe_enabled_checked = true
+    var v = libc.getenv('CPUI_FILL_PROBE'.to_cstr())
+    if v != null {
+        var s = v.to_string()
+        if s.len() > 0 && s[0] == 49 { fill_probe_enabled_v = true }
+    }
+    return fill_probe_enabled_v
+}
+
+pub fn prof_fill_probe_start():i64 {
+    if !prof_fill_probe() { return 0 }
+    return prof_now_ns()
+}
+
+pub fn prof_fill_probe_accum(int kind, i64 t0) {
+    if t0 == 0 { return }
+    var dt = prof_now_ns() - t0
+    if kind == 1 { fill_row_ns += dt }
+    if kind == 2 { fill_sdf_ns += dt }
+    if kind == 3 { fill_blend_ns += dt }
+    if kind == 11 { fr_row_ns += dt }
+    if kind == 13 { fr_blend_ns += dt }
+}
+
+pub fn prof_fill_probe_call() {
+    if !prof_fill_probe() { return }
+    fill_calls += 1
+}
+
+pub fn prof_fill_probe_row(int px, int straight, int straight_opaque,
+        int straight_blend, int corner, int fullrow, int sdf_px,
+        int sdf_cov0, int sdf_covlt1, int sdf_cov1, int sdf_blend,
+        int q_run, int q_run_cov1, int q_run_covlt1, int q_interior,
+        int q_interior_cov1, int q_diag, int q_lr) {
+    if !prof_fill_probe() { return }
+    fill_rows += 1
+    fill_px += px
+    fill_straight_px += straight
+    fill_straight_opaque_px += straight_opaque
+    fill_straight_blend_px += straight_blend
+    fill_corner_px += corner
+    fill_fullrow_px += fullrow
+    fill_sdf_px += sdf_px
+    fill_sdf_cov0_px += sdf_cov0
+    fill_sdf_covlt1_px += sdf_covlt1
+    fill_sdf_cov1_px += sdf_cov1
+    fill_sdf_blend_px += sdf_blend
+    fill_q_run_px += q_run
+    fill_q_run_cov1_px += q_run_cov1
+    fill_q_run_covlt1_px += q_run_covlt1
+    fill_q_interior_px += q_interior
+    fill_q_interior_cov1_px += q_interior_cov1
+    fill_q_diag_px += q_diag
+    fill_q_lr_px += q_lr
+}
+
+pub fn prof_fill_probe_reset() {
+    if !prof_fill_probe() { return }
+    fill_calls = 0
+    fill_rows = 0
+    fill_px = 0
+    fill_straight_px = 0
+    fill_straight_opaque_px = 0
+    fill_straight_blend_px = 0
+    fill_corner_px = 0
+    fill_fullrow_px = 0
+    fill_sdf_px = 0
+    fill_sdf_cov0_px = 0
+    fill_sdf_covlt1_px = 0
+    fill_sdf_cov1_px = 0
+    fill_sdf_blend_px = 0
+    fill_row_ns = 0
+    fill_sdf_ns = 0
+    fill_blend_ns = 0
+    fr_calls = 0
+    fr_rows = 0
+    fr_px = 0
+    fr_interior_px = 0
+    fr_edge_px = 0
+    fr_generic_px = 0
+    fr_full_interior_rows = 0
+    fr_full_interior_px = 0
+    fr_row_ns = 0
+    fr_blend_ns = 0
+}
+
+pub fn prof_fill_rect_probe_row(int px, int interior, int edge, int generic,
+        int full_interior_row) {
+    if !prof_fill_probe() { return }
+    fr_rows += 1
+    fr_px += px
+    fr_interior_px += interior
+    fr_edge_px += edge
+    fr_generic_px += generic
+    if full_interior_row != 0 {
+        fr_full_interior_rows += 1
+        fr_full_interior_px += px
+    }
+}
+
+pub fn prof_fill_rect_probe_call() {
+    if !prof_fill_probe() { return }
+    fr_calls += 1
+}
+
+// Reset is called by prof_reset below; kept as a separate entry so the
+// fill probe stays independent of CPUI_PAINT_PROFILE.
+
+pub fn prof_fill_probe_snapshot():[i64; 37] {
+    [i64; 37] out = []
+    out[0] = fill_calls
+    out[1] = fill_rows
+    out[2] = fill_px
+    out[3] = fill_straight_px
+    out[4] = fill_straight_opaque_px
+    out[5] = fill_straight_blend_px
+    out[6] = fill_corner_px
+    out[7] = fill_fullrow_px
+    out[8] = fill_sdf_px
+    out[9] = fill_sdf_cov0_px
+    out[10] = fill_sdf_covlt1_px
+    out[11] = fill_sdf_cov1_px
+    out[12] = fill_sdf_blend_px
+    out[13] = fill_row_ns
+    out[14] = fill_sdf_ns
+    out[15] = fill_blend_ns
+    out[16] = fr_calls
+    out[17] = fr_rows
+    out[18] = fr_px
+    out[19] = fr_interior_px
+    out[20] = fr_edge_px
+    out[21] = fr_generic_px
+    out[22] = fr_full_interior_rows
+    out[23] = fr_full_interior_px
+    out[24] = fr_row_ns
+    out[25] = fr_blend_ns
+    out[26] = fill_q_run_px
+    out[27] = fill_q_run_cov1_px
+    out[28] = fill_q_run_covlt1_px
+    out[29] = fill_q_interior_px
+    out[30] = fill_q_interior_cov1_px
+    out[31] = fill_q_diag_px
+    out[32] = fill_q_lr_px
+    return out
+}
+
 pub fn prof_probe_reset() {
     if !prof_stroke_probe() { return }
     probe_calls = 0
@@ -541,6 +743,7 @@ pub fn prof_reset() {
     prof_probe_reset()
     prof_ink_reset()
     prof_glyph_reset()
+    prof_fill_probe_reset()
     if !prof_enabled() { return }
     text_ns = 0
     text_lookup_ns = 0
