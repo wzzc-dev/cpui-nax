@@ -1,0 +1,12 @@
+hello-before-1 hello_full frames=200 warmup=20 median_ns=3315315 mean_ns=3380793 min_ns=3049286 median_us=3315.315 mean_us=3380.793 min_us=3049.286
+hello-after-1 hello_full frames=200 warmup=20 median_ns=3257742 mean_ns=3324775 min_ns=2859418 median_us=3257.742 mean_us=3324.775 min_us=2859.418
+hello-before-2 hello_full frames=200 warmup=20 median_ns=3093324 mean_ns=3321227 min_ns=2796149 median_us=3093.323 mean_us=3321.227 min_us=2796.149
+hello-after-2 hello_full frames=200 warmup=20 median_ns=3085863 mean_ns=3186109 min_ns=2773914 median_us=3085.863 mean_us=3186.109 min_us=2773.914
+hello-before-3 hello_full frames=200 warmup=20 median_ns=3174640 mean_ns=3239699 min_ns=3012957 median_us=3174.640 mean_us=3239.699 min_us=3012.957
+hello-after-3 hello_full frames=200 warmup=20 median_ns=3293870 mean_ns=3389342 min_ns=2893629 median_us=3293.869 mean_us=3389.342 min_us=2893.629
+hello-before-4 hello_full frames=200 warmup=20 median_ns=3396322 mean_ns=3451176 min_ns=3125037 median_us=3396.322 mean_us=3451.176 min_us=3125.037
+hello-after-4 hello_full frames=200 warmup=20 median_ns=3243548 mean_ns=3306020 min_ns=2911921 median_us=3243.548 mean_us=3306.020 min_us=2911.921
+hello-before-5 hello_full frames=200 warmup=20 median_ns=3183024 mean_ns=3389551 min_ns=3068872 median_us=3183.024 mean_us=3389.551 min_us=3068.872
+hello-after-5 hello_full frames=200 warmup=20 median_ns=3196850 mean_ns=3552531 min_ns=2981775 median_us=3196.851 mean_us=3552.531 min_us=2981.775
+hello-before-6 hello_full frames=200 warmup=20 median_ns=3136881 mean_ns=3246910 min_ns=2951880 median_us=3136.881 mean_us=3246.910 min_us=2951.880
+hello-after-6 hello_full frames=200 warmup=20 median_ns=3199404 mean_ns=3265823 min_ns=3099680 median_us=3199.404 mean_us=3265.823 min_us=3099.680

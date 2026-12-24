@@ -64,7 +64,7 @@ branch with `qy <= 0` and `qx > 0`.
    rows of a half with the same side radius), so the memo hit rate
    should be high for tall rects.
 
-## Design (iteration 2, to implement next)
+## Design (implemented, then reverted — see outcome below)
 
 A per-`stroke_rounded`-call memo of `sqrt_approx(qx * qx)` keyed by
 the exact f32 `qx`, populated only on the generic sqrt branch when
@@ -72,15 +72,91 @@ the exact f32 `qx`, populated only on the generic sqrt branch when
 `len` value, never a substitute: a hit returns the value the generic
 path computed for the identical f32 input, so output is byte-identical
 by construction. Top/bottom runs from iteration 1, corner pixels, and
-the saturated/no-sqrt branches are untouched. Invalidation: the table
-is a fresh local array at the top of each `stroke_rounded` call, so
-entries never survive into a different call (different `rect`,
-`corners`, or `width`); within a call the stored `len` does not
-depend on `rad`/`width`, only on `qx`. Capacity is capped: a small
-fixed table with linear search, and once full, new distinct `qx`
-values simply miss (fall through to the generic sqrt) — the memo can
-only help, never change a result.
+the saturated/no-sqrt branches were untouched. Invalidation: the table
+was a fresh local of one `stroke_rounded` call, so entries never
+survived into a different call (different `rect`, `corners`, or
+`width`); within a call the stored `len` does not depend on `rad` or
+`width`, only on `qx`. Capacity was capped (16 slots): pixels farther
+than 16 from the outer edge simply missed (fall through to the
+generic sqrt) — the memo could only help, never change a result.
 
-If the measured unprofiled win is not clean (interleaved A/B, ≥3
-runs), revert all code changes and keep this measurement as the
-documented no-go.
+Iteration 1 of the implementation indexed the memo by `x - ix0`
+(left edge only). Iteration 2 added a second table indexed by
+distance from the right edge (`ix1 - 1 - x`), with the side radius
+selected by `x * 2 >= ix0 + ix1 - 1` (the same `px >= cx` test the
+generic loop uses, in integer form) and the exact-key check guarding
+the half switch at `py >= cy` where `rad_l`/`rad_r` change.
+
+## Outcome: NO-GO (both iterations reverted)
+
+Unprofiled interleaved A/B, 6 pairs per side (before = `6d2ee25`,
+after = each iteration; same harness, `CPUI_PAINT_PROFILE` unset).
+Raw logs in `benchmarks/strokeband2/raw/`. Medians pool all 6 runs
+per side.
+
+### Iteration 1 — left-edge memo only
+
+| Scene | Before median | After median | Delta | Pairs won |
+|---|---|---:|---:|---:|
+| hello (`hello --frames 200 --warmup 20`) | 3.242 ms | 3.242 ms | 0.000 ms (0.0%) | 3/6 |
+| list (`list --frames 120 --warmup 20`) | 5.883 ms | 5.521 ms | −0.361 ms (−6.1%) | 5/6 |
+| list_static (control) | 5.807 ms | 5.546 ms | −0.261 ms (−4.5%) | 6/6 |
+
+The list numbers look like a win, but they do not reproduce under
+scrutiny: the probe's `sqrt_ns` only fell 0.304 → 0.246 ms for
+list (a −0.058 ms budget), far below the claimed −0.361 ms, and a
+3-pair re-check of the same build gave list −0.645 ms (−10.6%) while
+hello went the other way (+0.086 ms, +2.7%). The gain exceeds the
+entire sqrt budget the probe measures, so it cannot be sqrt removal;
+it is codegen/host luck, not a mechanism.
+
+### Iteration 2 — left + right edge memos
+
+| Scene | Before median | After median | Delta | Pairs won |
+|---|---|---:|---:|---:|
+| hello (`hello --frames 200 --warmup 20`) | 3.179 ms | 3.221 ms | +0.043 ms (+1.3%) | 3/6 |
+| list (`list --frames 120 --warmup 20`) | 5.838 ms | 5.811 ms | −0.027 ms (−0.5%) | 4/6 |
+| list_static (control) | 5.811 ms | 5.717 ms | −0.094 ms (−1.6%) | 3/6 |
+
+A strict superset of iteration 1's memo hits (both edges instead of
+one) shows no win at all — the extra table/branch codegen cost eats
+the sqrt saving. Probe `sqrt_ns` did fall (list 0.317 → 0.171 ms,
+hello 0.098 → 0.072 ms), but the unprofiled frame time did not move:
+the remaining left/right cost is mostly the per-pixel `blend_at`
+loop and coverage arithmetic (resid 0.80 ms hello / 4.06 ms list),
+not the Newton iteration. `sqrt_approx` of a square is only ~8
+multiply-adds; the memo lookup, branch, and table access cost about
+as much as the work they replace.
+
+## Conclusion
+
+Both iterations failed the clean-win bar, so all code changes were
+reverted (`core/frame.n` is byte-identical to `6d2ee25`; only this
+README and the raw A/B logs were added). The probe numbers above are
+the documented no-go: the left/right straight-edge sqrt is already
+small after iteration 1, and memoizing it does not move the frame.
+Revisit only if a future change makes the band loop itself cheaper
+(e.g. a constant-coverage run for the left/right edges, which would
+skip the per-pixel `blend_at` dispatch, not just the sqrt).
+
+## Edge cases checked during the (reverted) implementation
+
+- **Corner radii:** the memo only engages on the generic sqrt branch
+  with `qx > 0 && qy <= 0` (exactly one component positive), so
+  corner diagonals (`qx > 0 && qy > 0`) never touch it. The
+  left/right tables are separate because `rad_l` vs `rad_r` differ;
+  the exact-key check means a half switch at `py >= cy` can never
+  return a value stored under a different side radius.
+- **1px / 2px borders:** `width` enters only through the coverage
+  formula after `sdf = len - rad`; the memo stores `len` only, which
+  is independent of `width`.
+- **Sub-pixel rects:** the memo key is the freshly computed f32 `qx`
+  from the same `x as f32 + 0.5` / `abs_f(px - cx) - hx + rad`
+  sequence as the generic loop, compared with `==`. No algebraic
+  inversion, so fractional `rect.x/y/w/h` cannot shift a key.
+- **Clipped rects:** the slot index comes from the clipped `outer`
+  bounds (`ix0`/`ix1`), and the key is the unclipped `qx`; a pixel
+  outside the memo range simply misses.
+- **Negative / over-large radii:** radii are clamped to
+  `[0, min(hx, hy)]` before the loop, identically in both paths, and
+  the memo stores the clamped path's `qx`.
