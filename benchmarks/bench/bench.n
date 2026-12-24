@@ -16,7 +16,9 @@ import cpui.ui as ui
 //   bench.n list     --frames N --warmup W   100k-row virtual list scroll frame
 //   bench.n raster   --frames N --warmup W   raw canvas fill_rect / text raster
 //   bench.n idle     --width W --height H     build one frame, report VmRSS
-//   bench.n startup  (prints nothing; bench.sh times the process externally)
+//   bench.n startup  --png PATH  split hello startup: setup_ns (from main
+//                  entry to just before the first ctx.frame), first_frame_ns,
+//                  and png_encode_ns around core.png_encode only
 //
 // Timing uses CLOCK_MONOTONIC via libc.clock_gettime. Each subcommand prints
 // one line of key=value statistics for scripts/bench.sh to fold into JSON.
@@ -317,6 +319,7 @@ fn main() {
     var width = 800
     var height = 600
     var threads = 1
+    var png_path = ''
     var i = 2
     for i < args.len() {
         var a = args[i]
@@ -335,6 +338,9 @@ fn main() {
         } else if a == '--threads' {
             threads = arg_int(args, i, threads)
             i += 2
+        } else if a == '--png' && i + 1 < args.len() {
+            png_path = args[i + 1]
+            i += 2
         } else {
             i += 1
         }
@@ -348,17 +354,33 @@ fn main() {
     } else if mode == 'idle' {
         bench_idle(width, height)
     } else if mode == 'startup' {
-        // Process-level startup is timed by scripts/bench.sh; here we only
-        // render one frame and exit, without PNG encoding.
-        var t0 = now_ns()
+        // Startup split, all CLOCK_MONOTONIC inside this process:
+        //   setup_ns: from main() entry (first instruction reachable by
+        //     Nax code) through theme/target/context/app construction,
+        //     ending just before the first ctx.frame(). Runtime init,
+        //     module load and FreeType/backend init that happen before
+        //     main() cannot be timed from inside the process; bench.sh
+        //     measures that residue externally as process_start_ms =
+        //     combined_wall_median - setup - first_frame - png_encode.
+        //   first_frame_ns: ctx.frame() only.
+        //   png_encode_ns: core.png_encode() only, then written to
+        //     png_path (write time excluded from the encode timer).
+        // No warmup: this is a cold first frame by design.
+        var t_setup0 = now_ns()
         var theme = core.theme_t.light()
         var target = ui.offscreen_t.new(800.0, 600.0, 1.0)
         var ctx = ui.context_t.new(theme)
         var app = new bench_hello_app_t()
         ui.app_t handle = app
+        var t_setup1 = now_ns()
         ctx.frame(&target, handle)
-        var t1 = now_ns()
-        fmt.printf('startup first_frame_ns=%d\n', t1 - t0)
+        var t_frame1 = now_ns()
+        var bytes = core.png_encode(target.canvas)
+        var t_png1 = now_ns()
+        if png_path != '' {
+            core.write_bytes(png_path, bytes)
+        }
+        fmt.printf('startup setup_ns=%d first_frame_ns=%d png_encode_ns=%d\n', t_setup1 - t_setup0, t_frame1 - t_setup1, t_png1 - t_frame1)
     } else {
         fmt.printf('unknown mode: %s\n', mode)
     }

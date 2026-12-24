@@ -35,6 +35,10 @@ BENCH_BIN="$TMP/bench"
 PNG="$TMP/hello.png"
 
 # --- hello process startup (wall clock, includes PNG encoding) -------------
+# Combined number, kept for backward compatibility. The honest split
+# (process_start / first_frame_render / png_encode) is derived below from
+# the bench.n `startup` mode (in-process CLOCK_MONOTONIC) plus this wall
+# median; see the methodology fields in the JSON assembly.
 STARTUP_RUNS=3
 STARTUP_TMP="$TMP/startup_times"
 : > "$STARTUP_TMP"
@@ -73,7 +77,7 @@ run_bench hello hello --frames 200 --warmup 20
 run_bench list list --frames 120 --warmup 20
 run_bench raster raster --frames 200 --warmup 20
 run_bench idle idle --width 800 --height 600
-run_bench startup startup
+run_bench startup startup --png "$TMP/startup.png"
 
 # --- parallel comparison: same scenes with the row-band worker pool -------
 # threads=1 is the serial path; threads=4 spawns 3 pooled workers plus the
@@ -187,8 +191,10 @@ results = {
     "methodology": {
         "environment": "headless offscreen software rasterizer, FreeType text backend (5x7 bitmap fallback when static FreeType is unavailable), no GPU; parallel comparison uses the libuv row-band worker pool",
         "frame_timing": "libc CLOCK_MONOTONIC around context_t.frame() only; excludes PNG encoding",
-        "hello_startup": "python time.perf_counter around the hello process with --png; includes process startup, first frame and PNG encoding",
-        "first_frame_render": "bench.n startup mode: monotonic time around the first context_t.frame() call only",
+        "hello_startup_combined": "python time.perf_counter around the hello process with --png; includes process startup, first frame and PNG encoding. Combined number only; not directly comparable to upstream's run-to-window-appearing (no PNG encode)",
+        "process_start": "derived by subtraction: hello_startup_wall median minus bench.n startup setup_ns (main() entry through setup, just before first ctx.frame), first_frame_ns (ctx.frame only) and png_encode_ns (core.png_encode only). The residue is runtime init, module load and FreeType/backend init before main() can run; it is measured, not estimated. Negative values (clock noise) clamp to 0",
+        "first_frame_render": "bench.n startup mode: CLOCK_MONOTONIC around the first context_t.frame() call only",
+        "png_encode": "bench.n startup mode: CLOCK_MONOTONIC around core.png_encode() only; file write excluded",
         "idle_rss": "bench.n reads /proc/self/status VmRSS after the frame is built and the framebuffer retained",
         "hello_peak_rss": "/usr/bin/time -v maximum resident set size for the hello --png process",
         "hello_frames": "200 measured frames after 20 warmup frames, 800x600; target.invalidate() before each frame forces a full repaint (background + all widgets), matching the upstream full-frame claim. The static variant (no invalidate) measures build/layout/damage only, since a static scene has no damage and painting is skipped",
@@ -208,6 +214,13 @@ results = {
         "hello_startup_wall_ms": {
             "runs": startup_ms,
             "median_ms": startup_ms[len(startup_ms)//2] if startup_ms else None,
+            "note": "combined: process start + first frame + PNG encode (see hello_startup_split)",
+        },
+        "hello_startup_split": {
+            "process_start_ms": max(0.0, startup_ms[len(startup_ms)//2] - (startup.get('setup_ns', 0) / 1e6) - (startup.get('first_frame_ns', 0) / 1e6) - (startup.get('png_encode_ns', 0) / 1e6)) if startup and startup_ms else None,
+            "setup_ns": startup.get('setup_ns'),
+            "first_frame_render_ms": (startup.get('first_frame_ns', 0) / 1e6) if startup else None,
+            "png_encode_ms": (startup.get('png_encode_ns', 0) / 1e6) if startup else None,
         },
         "hello_first_frame_render_ms": (startup.get('first_frame_ns', 0) / 1e6) if startup else None,
         "hello_peak_rss_kib": int(hello_peak_kib) if str(hello_peak_kib).isdigit() else None,
