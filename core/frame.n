@@ -1225,6 +1225,48 @@ fn ink_flush_run(int run_len, ptr<int> runs, ptr<int> max_run, ptr<int> r1,
     if run_len == 1 { *r1 += 1 } else if run_len == 2 { *r2 += 1 } else if run_len == 3 { *r3 += 1 } else if run_len == 4 { *r4 += 1 } else if run_len == 5 { *r5 += 1 } else if run_len == 6 { *r6 += 1 } else if run_len == 7 { *r7 += 1 } else if run_len == 8 { *r8 += 1 } else { *r9 += 1 }
 }
 
+// Inlined glyph-ink blend for the unprofiled path. Produces exactly
+// the pixels canvas_t.blend_at(px, py, color, b as f32 / 255.0) would
+// produce for a cov byte b in [1, 255], with the destination already
+// clip-checked by the caller (cx0 <= px < cx1, cy0 <= py < cy1, both
+// inside the canvas), and without the per-pixel blend_at dispatch,
+// blend_div255_init guard, profiler hooks, or float coverage round
+// trip. Equivalence: the probe showed cov_i == b for every byte
+// (verified exhaustively over all 256 values), so the lookup math
+// below is blend_at's own with cov_i replaced by b. The cov_a == 255
+// shortcut (out = source color) and the opaque direct write are the
+// same identities blend_at uses. Only used when profiling is off
+// (prof_is_enabled() false); the profiled path keeps calling
+// blend_at so blend_calls / edge_calls / opaque_calls stay exact.
+// Text colors in this codebase are opaque (a == 255); the
+// colour.a != 255 case is still handled exactly as blend_at does,
+// so non-opaque colors cannot change a pixel either.
+fn ink_blend_inline(ptr<canvas_t> c, int px, int py, color_t color, int b) {
+    var cov_a = b
+    if color.a != 255 { cov_a = blend_div255(b, color.a as int) }
+    if cov_a <= 0 { return }
+    var idx = py * c.width_v + px
+    if cov_a == 255 {
+        c.pixels[idx] = color.pack()
+        return
+    }
+    var keep = 255 - cov_a
+    var dst = c.pixels[idx]
+    var dst_r = ((dst >> 24) & 0xff) as int
+    var dst_g = ((dst >> 16) & 0xff) as int
+    var dst_b = ((dst >> 8) & 0xff) as int
+    var dst_a = (dst & 0xff) as int
+    var out_red = blend_div255(color.r as int, cov_a) + blend_div255(dst_r, keep)
+    var out_green = blend_div255(color.g as int, cov_a) + blend_div255(dst_g, keep)
+    var out_blue = blend_div255(color.b as int, cov_a) + blend_div255(dst_b, keep)
+    var out_alpha = cov_a + blend_div255(dst_a, keep)
+    if out_red > 255 { out_red = 255 }
+    if out_green > 255 { out_green = 255 }
+    if out_blue > 255 { out_blue = 255 }
+    if out_alpha > 255 { out_alpha = 255 }
+    c.pixels[idx] = (out_red as u32 << 24) | (out_green as u32 << 16) | (out_blue as u32 << 8) | (out_alpha as u32)
+}
+
 // FreeType path: renders each codepoint through the glyph cache and
 // alpha-blends the grayscale coverage into the canvas, clipped to
 // bounds_clip() (blend_at itself does not check clips).
@@ -1358,6 +1400,25 @@ pub fn frame_t.text_ft(*self, font_t font, point_t at, string text, color_t colo
                 }
                 prof.prof_ink_flush(pg, pvisit, pnonz, pc255, ppart, pcov0, pclip, pruns, pmaxrun)
                 prof.prof_ink_flush_runs(pr1, pr2, pr3, pr4, pr5, pr6, pr7, pr8, pr9)
+            } else if !prof.prof_is_enabled() {
+                // Unprofiled ink loop: inline the blend (see
+                // ink_blend_inline). The bounds check before the call
+                // mirrors the clip test above, so no out-of-canvas
+                // write can occur; cov == 0 cells are skipped.
+                blend_div255_init()
+                for int gy = 0; gy < g.rows; gy += 1 {
+                    var py = oy + gy
+                    if py < cy0 || py >= cy1 { continue }
+                    var base = gy * g.pitch
+                    for int gx = 0; gx < g.width; gx += 1 {
+                        var px = ox + gx
+                        if px < cx0 || px >= cx1 { continue }
+                        var b = g.cov[base + gx] as int
+                        if b > 0 {
+                            ink_blend_inline(c, px, py, color, b)
+                        }
+                    }
+                }
             } else {
                 for int gy = 0; gy < g.rows; gy += 1 {
                     var py = oy + gy
