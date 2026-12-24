@@ -85,7 +85,16 @@ if command -v /usr/bin/time >/dev/null 2>&1; then
     HELLO_PEAK_KIB="$(grep 'Maximum resident set size' "$HELLO_TIME_LOG" | sed -E 's/.*: +([0-9]+).*/\1/' || true)"
     HELLO_ELAPSED="$(grep 'Elapsed (wall clock)' "$HELLO_TIME_LOG" | sed -E 's/.*: +(.+)$/\1/' || true)"
     [[ "$HELLO_PEAK_KIB" =~ ^[0-9]+$ ]] || HELLO_PEAK_KIB=0
+    # Never pass an empty expansion into the JSON assembly below: an empty
+    # $HELLO_ELAPSED would silently drop one sys.argv slot and misalign
+    # every later field (noop_tmp / startup_wall_tmp included).
+    HELLO_ELAPSED="${HELLO_ELAPSED:-unknown}"
 fi
+# Same guard for the other scalar expansions, so a failed build/parse
+# surfaces as a named empty value instead of a shifted argv.
+OUTPUT="${OUTPUT:-$ROOT/benchmarks/results.json}"
+PHASE="${PHASE:-run}"
+HELLO_PEAK_KIB="${HELLO_PEAK_KIB:-0}"
 
 # --- bench subcommands ------------------------------------------------------
 run_bench() {
@@ -117,7 +126,13 @@ mkdir -p "$(dirname "$OUTPUT")"
 python3 - "$OUTPUT" "$PHASE" "$ROOT" "$HELLO_BIN" "$TMP" "$HELLO_PEAK_KIB" "$HELLO_ELAPSED" "$STARTUP_TMP" "$TMP/noop_times" "$TMP/startup_wall_times" <<'PY'
 import json, os, platform, re, subprocess, sys, datetime
 
-output, phase, root, hello_bin, tmp, hello_peak_kib, hello_elapsed, startup_tmp, noop_tmp, startup_wall_tmp = sys.argv[1:10]
+# 10 expected arguments after the script name. Fail loudly with the actual
+# argv instead of raising a bare ValueError on unpack (which made the
+# earlier failure look like an arity bug in the heredoc).
+if len(sys.argv) != 11:
+    sys.stderr.write(f"bench.sh: expected 10 arguments, got {len(sys.argv) - 1}: {sys.argv[1:]!r}\n")
+    sys.exit(2)
+output, phase, root, hello_bin, tmp, hello_peak_kib, hello_elapsed, startup_tmp, noop_tmp, startup_wall_tmp = sys.argv[1:11]
 
 def parse_kv(path, prefix):
     # Accumulate across ALL lines starting with prefix (later lines may add
