@@ -91,11 +91,14 @@ pub fn offscreen_t.with_hinting(self, bool hinting):offscreen_t {
 
 pub fn offscreen_t.with_threads(self, int threads):offscreen_t {
     // Records the requested worker count on the canvas. Large fill_rect
-    // calls then fan out across OS threads (core/parallel.x); the
-    // started count is reported by parallel_workers() once a parallel
-    // fill has actually run. threads <= 1 keeps the serial path.
+    // calls (at least 2^20 device pixels) then fan out across OS
+    // threads (core/parallel.x); the started count is reported by
+    // parallel_workers() once a parallel fill has actually run.
+    // threads <= 1 keeps the serial path; threads are capped at 4
+    // total including the calling thread.
     var t = self
     if threads > 0 {
+        if threads > 4 { threads = 4 }
         t.threads_v = threads
         t.canvas.workers_v = threads
     }
