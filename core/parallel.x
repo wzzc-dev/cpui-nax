@@ -117,7 +117,11 @@ pub fn par_worker(anyptr arg) {
     par_fill_rows(a.job, a.band_y0, a.band_y1)
 }
 
-const PAR_MIN_ROWS = 32
+// Dispatch threshold: only fan a fill out when it overwrites at least
+// 2^20 device pixels (upstream cpui-render's MIN_BAND_PIXELS). A row
+// count alone dispatched many tiny fills whose thread-pool round trip
+// cost more than the serial work, making threads=4 slower than threads=1.
+const PAR_MIN_PIXELS = 1048576
 
 // Fills rows [job.y0, job.y1) on the calling thread. Exposed so
 // parallel.n can run the main band after spawning workers.
@@ -125,4 +129,4 @@ pub fn par_fill_band(anyptr job, int y0, int y1) {
     par_fill_rows(job, y0, y1)
 }
 
-pub fn par_min_rows():int { return PAR_MIN_ROWS }
+pub fn par_min_pixels():int { return PAR_MIN_PIXELS }

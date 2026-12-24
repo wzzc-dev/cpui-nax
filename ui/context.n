@@ -2,6 +2,7 @@ mod ui
 
 import fmt
 import cpui.core as core
+import cpui.core.prof as prof
 
 // ---------------------------------------------------------------------------
 // FrameOutput and Context (ports context.rs, headless software renderer).
@@ -108,28 +109,137 @@ fn bit_i(bool on):int {
     return 0
 }
 
-fn node_paint_key(node_t n):string {
-    var key = n.text + '|' + n.label + '|' + n.placeholder + '|' + n.input_value_v
-    key = key + '|' + n.icon_name + '|' + n.value_v + '|' + n.title_text_v + '|' + n.description_v + '|' + n.badge_text_v + '|' + n.shortcut_v + '|' + n.key_v
-    key = key + fmt.sprintf('|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f', n.slider_value_v, n.progress_value_v, n.progress_max_v, n.style.opacity_v, n.image_opacity_v, n.scroll_offset_v, n.scroll_content_v, n.scroll_view_v)
+// Damage identity for one node, hashed to a single u64 instead of a
+// formatted string. The previous fmt.sprintf version built ~10 formatted
+// strings (each with variadic reflection dispatch) plus O(n) string
+// concatenations per node per frame; the phase profile measured damage
+// at 7.9 ms of a 9.3 ms static hello frame for 11 nodes. This hash mixes
+// every field the string version encoded, in the same order and with the
+// same quantization (floats scaled to 1/1000 or 1/100), so a key change
+// still means exactly the same set of paint-relevant mutations. The
+// string fields hash byte-by-byte (FNV-1a) instead of being concatenated;
+// the only loss is that two distinct field tuples whose hash collides
+// would skip a repaint, which the string version never risked. The
+// mixing below is deliberately lossy only in the same way the old
+// %.3f/%.2f quantization was: values differing below the quantization
+// step still produced identical keys.
+fn pk_mix(u64 h, u64 v):u64 {
+    return (h ^ (v + 0x9e3779b97f4a7c15)) * 0x100000001b3
+}
+
+fn pk_str(u64 h, string s):u64 {
+    for int i = 0; i < s.len(); i += 1 {
+        h = pk_mix(h, s[i] as u64)
+    }
+    return pk_mix(h, 0x2d)
+}
+
+fn pk_int(u64 h, int v):u64 {
+    return pk_mix(h, v as u64)
+}
+
+fn pk_f3(u64 h, f32 v):u64 {
+    return pk_mix(h, ((v * 1000.0 + 0.5) as int) as u64)
+}
+
+fn pk_f2(u64 h, f32 v):u64 {
+    return pk_mix(h, ((v * 100.0 + 0.5) as int) as u64)
+}
+
+fn pk_bool(u64 h, bool v):u64 {
+    var b = 0
+    if v { b = 1 }
+    return pk_mix(h, b as u64)
+}
+
+fn node_paint_key(node_t n):u64 {
+    var h = 0xcbf29ce484222325 as u64
+    h = pk_str(h, n.text)
+    h = pk_str(h, n.label)
+    h = pk_str(h, n.placeholder)
+    h = pk_str(h, n.input_value_v)
+    h = pk_str(h, n.icon_name)
+    h = pk_str(h, n.value_v)
+    h = pk_str(h, n.title_text_v)
+    h = pk_str(h, n.description_v)
+    h = pk_str(h, n.badge_text_v)
+    h = pk_str(h, n.shortcut_v)
+    h = pk_str(h, n.key_v)
+    h = pk_f3(h, n.slider_value_v)
+    h = pk_f3(h, n.progress_value_v)
+    h = pk_f3(h, n.progress_max_v)
+    h = pk_f3(h, n.style.opacity_v)
+    h = pk_f3(h, n.image_opacity_v)
+    h = pk_f3(h, n.scroll_offset_v)
+    h = pk_f3(h, n.scroll_content_v)
+    h = pk_f3(h, n.scroll_view_v)
     // Hover/press/focus only alter painting for nodes that react to pointer or
     // keyboard focus; non-interactive containers must not dirty the whole tree.
-    var hov_i = 0
-    var press_i = 0
-    var foc_i = 0
-    var ring_i = 0
+    var hov = false
+    var press = false
+    var foc = false
+    var ring = false
     if n.interactive_v || n.focusable_v || n.track_pointer_v {
-        hov_i = bit_i(n.resp_v.hovered_v)
-        press_i = bit_i(n.resp_v.pressed_v)
-        foc_i = bit_i(n.resp_v.focused_v)
-        ring_i = bit_i(n.resp_v.focus_ring_v)
+        hov = n.resp_v.hovered_v
+        press = n.resp_v.pressed_v
+        foc = n.resp_v.focused_v
+        ring = n.resp_v.focus_ring_v
     }
-    key = key + fmt.sprintf('|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d', bit_i(n.disabled_v), hov_i, press_i, foc_i, ring_i, bit_i(n.loading_v), bit_i(n.icon_only_v), bit_i(n.checked_v), bit_i(n.selected_v), bit_i(n.open_v))
-    key = key + fmt.sprintf('|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d', bit_i(n.current_v), bit_i(n.active_item_v), bit_i(n.danger_v), bit_i(n.hidden_v), bit_i(n.muted_v), bit_i(n.underline_v), bit_i(n.line_through_v), bit_i(n.has_image_v), bit_i(n.image_bilinear_v), bit_i(n.has_aria_range_v))
-    key = key + fmt.sprintf('|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d', n.button_variant_v, n.image_fit_v, n.revision_v, n.custom_tag_v, bit_i(n.custom_opaque_v), bit_i(n.track_pointer_v), bit_i(n.canvas_ime_v), bit_i(n.wrap_v), bit_i(n.has_children_v), n.tone_v)
-    key = key + fmt.sprintf('|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f', n.text_size_v, n.line_height_v, n.letter_spacing_v, n.style.radius.tl, n.style.radius.tr, n.style.radius.br, n.style.radius.bl, n.style.border_w, n.style.ring_w)
-    key = key + fmt.sprintf('|%d|%d|%d|%d|%d|%d|%d|%d', n.style.bg_v.pack() as int, n.style.border_color.pack() as int, n.style.text_color_v.pack() as int, n.style.ring_color.pack() as int, n.style.padding_v.top as int, n.style.padding_v.right as int, n.style.padding_v.bottom as int, n.style.padding_v.left as int)
-    key = key + fmt.sprintf('|%d|%d|%d|%d|%d|%d|%d|%d', bit_i(n.style.has_bg), bit_i(n.style.has_border), bit_i(n.style.has_bg_gradient), bit_i(n.style.overflow_hidden_v), bit_i(n.style.has_text_color), bit_i(n.style.text_muted), bit_i(n.style.italic_v), bit_i(n.style.mono_v))
+    h = pk_bool(h, n.disabled_v)
+    h = pk_bool(h, hov)
+    h = pk_bool(h, press)
+    h = pk_bool(h, foc)
+    h = pk_bool(h, ring)
+    h = pk_bool(h, n.loading_v)
+    h = pk_bool(h, n.icon_only_v)
+    h = pk_bool(h, n.checked_v)
+    h = pk_bool(h, n.selected_v)
+    h = pk_bool(h, n.open_v)
+    h = pk_bool(h, n.current_v)
+    h = pk_bool(h, n.active_item_v)
+    h = pk_bool(h, n.danger_v)
+    h = pk_bool(h, n.hidden_v)
+    h = pk_bool(h, n.muted_v)
+    h = pk_bool(h, n.underline_v)
+    h = pk_bool(h, n.line_through_v)
+    h = pk_bool(h, n.has_image_v)
+    h = pk_bool(h, n.image_bilinear_v)
+    h = pk_bool(h, n.has_aria_range_v)
+    h = pk_int(h, n.button_variant_v)
+    h = pk_int(h, n.image_fit_v)
+    h = pk_int(h, n.revision_v)
+    h = pk_int(h, n.custom_tag_v)
+    h = pk_bool(h, n.custom_opaque_v)
+    h = pk_bool(h, n.track_pointer_v)
+    h = pk_bool(h, n.canvas_ime_v)
+    h = pk_bool(h, n.wrap_v)
+    h = pk_bool(h, n.has_children_v)
+    h = pk_int(h, n.tone_v)
+    h = pk_f3(h, n.text_size_v)
+    h = pk_f3(h, n.line_height_v)
+    h = pk_f3(h, n.letter_spacing_v)
+    h = pk_f3(h, n.style.radius.tl)
+    h = pk_f3(h, n.style.radius.tr)
+    h = pk_f3(h, n.style.radius.br)
+    h = pk_f3(h, n.style.radius.bl)
+    h = pk_f3(h, n.style.border_w)
+    h = pk_f3(h, n.style.ring_w)
+    h = pk_int(h, n.style.bg_v.pack() as int)
+    h = pk_int(h, n.style.border_color.pack() as int)
+    h = pk_int(h, n.style.text_color_v.pack() as int)
+    h = pk_int(h, n.style.ring_color.pack() as int)
+    h = pk_int(h, n.style.padding_v.top as int)
+    h = pk_int(h, n.style.padding_v.right as int)
+    h = pk_int(h, n.style.padding_v.bottom as int)
+    h = pk_int(h, n.style.padding_v.left as int)
+    h = pk_bool(h, n.style.has_bg)
+    h = pk_bool(h, n.style.has_border)
+    h = pk_bool(h, n.style.has_bg_gradient)
+    h = pk_bool(h, n.style.overflow_hidden_v)
+    h = pk_bool(h, n.style.has_text_color)
+    h = pk_bool(h, n.style.text_muted)
+    h = pk_bool(h, n.style.italic_v)
+    h = pk_bool(h, n.style.mono_v)
     var bs_i = 0
     if n.style.border_style == core.border_style_t.DASHED { bs_i = 1 }
     if n.style.border_style == core.border_style_t.DOTTED { bs_i = 2 }
@@ -145,16 +255,28 @@ fn node_paint_key(node_t n):string {
     if n.style.text_align_v == core.text_align_t.END { align_i = 2 }
     if n.align_v == core.text_align_t.CENTER { align_i = 3 }
     if n.align_v == core.text_align_t.END { align_i = 4 }
-    key = key + fmt.sprintf('|%.3f|%d|%d|%d|%d|%d|%.3f|%.3f', n.style.text_size_v, bs_i, n.style.bg_gradient_v.shape.kind, n.style.shadows.len(), weight_i, align_i, n.style.bg_gradient_v.shape.angle, n.style.letter_spacing_v)
-    var stops_sig = ''
+    h = pk_f3(h, n.style.text_size_v)
+    h = pk_int(h, bs_i)
+    h = pk_int(h, n.style.bg_gradient_v.shape.kind)
+    h = pk_int(h, n.style.shadows.len())
+    h = pk_int(h, weight_i)
+    h = pk_int(h, align_i)
+    h = pk_f3(h, n.style.bg_gradient_v.shape.angle)
+    h = pk_f3(h, n.style.letter_spacing_v)
     for int gs = 0; gs < n.style.bg_gradient_v.stops.len(); gs += 1 {
         var stp = n.style.bg_gradient_v.stops[gs]
-        stops_sig = stops_sig + fmt.sprintf('%d:%.3f,', stp.color.pack() as int, stp.at)
+        h = pk_int(h, stp.color.pack() as int)
+        h = pk_f3(h, stp.at)
     }
-    key = key + '|' + stops_sig
-    key = key + fmt.sprintf('|%d|%.2f|%.2f|%.2f|%.3f', bit_i(n.has_image_v) + bit_i(n.image_v.valid_v), n.image_v.width_v as f32, n.image_v.height_v as f32, n.aria_value_num_v, n.aria_min_v)
-    key = key + '|' + n.aria_label_v + '|' + n.aria_description_v + '|' + n.aria_value_v
-    return key
+    h = pk_int(h, bit_i(n.has_image_v) + bit_i(n.image_v.valid_v))
+    h = pk_f2(h, n.image_v.width_v as f32)
+    h = pk_f2(h, n.image_v.height_v as f32)
+    h = pk_f2(h, n.aria_value_num_v)
+    h = pk_f3(h, n.aria_min_v)
+    h = pk_str(h, n.aria_label_v)
+    h = pk_str(h, n.aria_description_v)
+    h = pk_str(h, n.aria_value_v)
+    return h
 }
 
 pub type context_t = struct {
@@ -176,7 +298,6 @@ pub type context_t = struct {
     [window_t] windows_v = []
     [window_t] hidden_windows_v = []
     string last_title_v = ''
-    bool profile_v = false
     bool inspect_v = false
     [node_t] last_nodes = []
 }
@@ -326,10 +447,6 @@ pub fn context_t.set_system_text_scale(*self, f32 scale) {
     }
 }
 
-pub fn context_t.profile_frames(*self, bool on) {
-    self.profile_v = on
-}
-
 pub fn context_t.inspect_focus(*self, bool on) {
     self.inspect_v = on
 }
@@ -370,6 +487,7 @@ fn ctx_clamp_rect(core.rect_t r, core.rect_t bounds):core.rect_t {
 // overlapping areas are subtracted so each damaged pixel is counted
 // once. A moved control therefore damages only its old and new rects.
 fn ctx_dirty_compact([core.rect_t] list, core.rect_t bounds):[core.rect_t] {
+    var prof_t0 = prof.prof_start()
     [core.rect_t] clamped = []
     for int i = 0; i < list.len(); i += 1 {
         var cr = ctx_clamp_rect(list[i], bounds)
@@ -422,12 +540,14 @@ fn ctx_dirty_compact([core.rect_t] list, core.rect_t bounds):[core.rect_t] {
             if pieces[k].w > 0.0 && pieces[k].h > 0.0 { out.push(pieces[k]) }
         }
     }
+    prof.prof_stop(21, prof_t0)
     return out
 }
 
 // One immediate-mode frame: declare widgets with app.ui(&mut ui), resolve
 // interactions against the previous frame's layout, lay out, paint.
 pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t {
+    var prof_pre0 = prof.prof_start()
     var st = &self.state_v
     st.frame_index += 1
     if self.input.time > 0.0 {
@@ -489,6 +609,7 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
         st.focus_visible = true
     }
 
+    ctx_flush_pending_toggles(self)
     app.ui(&u)
     // ui.set_zoom() called during the build applies immediately: recompute the
     // logical viewport and root rect before layout and rasterization.
@@ -563,7 +684,7 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
     st.repaint_requested = false
     var full = want_repaint || target.dirty || st.prev_rects.len() == 0
     [core.rect_t] dirty = []
-    [string] cur_keys = []
+    [u64] cur_keys = []
     for int i = 0; i < u.nodes.len(); i += 1 {
         var cur = u.nodes[i].rect
         var old = core.rect_t{}
@@ -594,6 +715,8 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
     } else {
         dirty = ctx_dirty_compact(dirty, bounds)
     }
+    prof.prof_stop(19, prof_pre0)
+    var prof_paint0 = prof.prof_start()
 
     // Paint onto the retained offscreen canvas. Full repaints clear and fill
     // the whole target; partial repaints fill/clear and paint only dirty rects.
@@ -601,6 +724,12 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
     cv.clear()
     if !full && dirty.len() == 0 {
         // Nothing changed: keep the existing pixels and snapshot untouched.
+        target.dirty = false
+    } else if prof.prof_enabled() && prof.prof_skip_paint() {
+        // CPUI_PAINT_PROFILE=1 + CPUI_PAINT_SKIP=1: measure build/layout/
+        // damage only, exactly as hello_static does for the static scene.
+        // Pixels and the snapshot are left untouched (no raster work), so
+        // this is a measurement-only path, never taken by default.
         target.dirty = false
     } else {
         var fr = core.frame_t.new(cv, target.scale_v * zoom, u.width_logical, u.height_logical, self.theme_v)
@@ -632,6 +761,7 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
         target.refresh_snapshot()
         target.dirty = false
     }
+    prof.prof_stop(20, prof_paint0)
     var damaged_area = 0.0 as f32
     if full {
         damaged_area = bounds.area()

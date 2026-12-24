@@ -124,7 +124,7 @@ pub fn ui_flush_overlays(ptr<ui_t> ui) {
         nd.overlay_member_v = true
         var panel_idx = ui_add_child_at(ui, 0, nd)
         if q.record_owner >= 0 {
-            overlay_record_panel(ui, q.record_owner, panel_idx)
+            overlay_record_panel_owner(ui, q.record_owner, panel_idx, q.panel_owner)
         }
         if q.has_cb && !(q.cb is null) {
             var prev = ui.parent
@@ -258,6 +258,7 @@ fn ov_add_panel(ptr<ui_t> ui, int owner, core.rect_t tr, f32 width, f32 est_h, p
 fn ov_close_panel(ptr<ui_t> ui, int owner) {
     overlay_set_open(ui, owner, false)
     overlay_record_panel(ui, owner, -1)
+    overlay_anchor_clear(ui, owner)
 }
 
 fn ov_close_all(ptr<ui_t> ui) {
@@ -821,28 +822,40 @@ pub fn context_menu_t.children(self, fn(ptr<ui_t>):void cb):bool {
     }
     if open && inp.key_pressed(core.key_t.ESCAPE) {
         ov_close_panel(ui, owner)
+        overlay_anchor_clear(ui, owner)
         open = false
     }
     if open && inp.has_pointer && inp.pressed {
         var prev_panel = overlay_prev_panel_rect(ui, owner)
         var in_panel = prev_panel.w > 0.0 && prev_panel.contains(inp.pointer.x, inp.pointer.y)
+        if !in_panel { in_panel = overlay_pointer_in_owned_panel(ui, owner, inp.pointer) }
         var in_target = self.target_v.rect().contains(inp.pointer.x, inp.pointer.y)
         if !in_panel && !in_target {
             ov_close_panel(ui, owner)
+            overlay_anchor_clear(ui, owner)
             open = false
         }
     }
     if open {
-        var anchor = self.target_v.rect()
-        var px = anchor.x
-        var py = anchor.y
-        if inp.has_pointer { px = inp.pointer.x; py = inp.pointer.y }
+        // Anchor at open time and reuse it while open: deriving the panel
+        // position from the live pointer moves it under the cursor, so the
+        // release frame lands outside the rebuilt panel.
+        var saved = overlay_anchor_get(ui, owner)
+        var px = saved.x
+        var py = saved.y
+        if saved.w <= 0.0 {
+            var anchor = self.target_v.rect()
+            px = anchor.x
+            py = anchor.y
+            if inp.has_pointer { px = inp.pointer.x; py = inp.pointer.y }
+        }
         var max_x = ui.width_logical - self.width_v - 4.0
         if px > max_x { px = max_x }
         if px < 4.0 { px = 4.0 }
         var max_y = ui.height_logical - 120.0 - 4.0
         if py > max_y { py = max_y }
         if py < 4.0 { py = 4.0 }
+        overlay_anchor_set(ui, owner, core.rect_t.new(px, py, 1.0, 1.0))
         var exact_anchor = core.rect_t.new(px, py, 0.0, 0.0)
         ov_queue_panel(ui, owner, owner, exact_anchor, self.width_v, 120.0, popup_side_t.BOTTOM, popup_align_t.START, ov_menu_style(ui), 'context-menu-panel', true, true, true, cb)
     }

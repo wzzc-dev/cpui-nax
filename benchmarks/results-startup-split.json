@@ -1,0 +1,166 @@
+{
+  "tool": "scripts/bench.sh",
+  "phase": "startup-split",
+  "generated_at_utc": "2026-12-24T02:52:09+00:00",
+  "commit": "021550ec15ffa834902266ca3a2bbb070a1ecfe2",
+  "branch": "wzzc-dev/perf-startup-split-parallel-threshold",
+  "host": {
+    "uname": "Linux-6.8.0-147-generic-x86_64-with-glibc2.39",
+    "cpu_model": "Intel(R) Xeon(R) Gold 5218 CPU @ 2.30GHz",
+    "cpu_count": 32,
+    "mem_total_kib": 65838612
+  },
+  "nax_version": "v0.7.4 (pinned via scripts/nax.sh)",
+  "methodology": {
+    "environment": "headless offscreen software rasterizer, FreeType text backend (5x7 bitmap fallback when static FreeType is unavailable), no GPU; parallel comparison uses the libuv row-band worker pool",
+    "frame_timing": "libc CLOCK_MONOTONIC around context_t.frame() only; excludes PNG encoding",
+    "hello_startup_combined": "python time.perf_counter around the hello process with --png; includes process startup, first frame and PNG encoding. Combined number only; not directly comparable to upstream's run-to-window-appearing (no PNG encode)",
+    "process_start": "measured externally in the same bench binary: median wall clock of `bench noop` (main() parses args and exits, no UI/font/backend init) = runtime init + module load before main() can run. The in-process components below come from one `startup` run of the same binary; startup_wall_ms (median external wall of `bench startup --png`) minus setup_ns, first_frame_ns and png_encode_ns is reported as the cross-check residue (process_exit_and_write_ms), expected small in magnitude but noise-dominated (it subtracts one in-process run from a median of three external runs); a negative value means that in-process run was slower than the external median; the first attempt subtracted bench components from hello's wall clock, which produced a negative residue and was discarded",
+    "first_frame_render": "bench.n startup mode: CLOCK_MONOTONIC around the first context_t.frame() call only",
+    "png_encode": "bench.n startup mode: CLOCK_MONOTONIC around core.png_encode() only; file write excluded",
+    "idle_rss": "bench.n reads /proc/self/status VmRSS after the frame is built and the framebuffer retained",
+    "hello_peak_rss": "/usr/bin/time -v maximum resident set size for the hello --png process",
+    "hello_frames": "200 measured frames after 20 warmup frames, 800x600; target.invalidate() before each frame forces a full repaint (background + all widgets), matching the upstream full-frame claim. The static variant (no invalidate) measures build/layout/damage only, since a static scene has no damage and painting is skipped",
+    "list_frames": "120 measured frames after 20 warmup frames, pointer over the list viewport, +24px scroll per frame (100k rows, 10 visible rows)",
+    "raster": "200 measured iterations after 20 warmup: canvas clear + full-screen fill_rect + one text line, 800x600",
+    "parallel_comparison": "hello and raster rerun with --threads 1 (serial) and --threads 4 (3 pooled libuv worker threads plus the calling thread, row-band fill_rect only). hello is layout/text bound, so whole-frame time is expected to barely move; raster isolates the fill cost."
+  },
+  "upstream_claims": {
+    "idle_rss_800x600_mb": 28,
+    "hello_executable_mb": 3,
+    "hello_startup_ms": 100,
+    "frame_800x600_ms": 0.1,
+    "list_scroll_frame_ms": 0.2
+  },
+  "metrics": {
+    "hello_executable_bytes": 16647432,
+    "hello_startup_wall_ms": {
+      "runs": [
+        129.86369617283344,
+        130.89890033006668,
+        131.47771637886763
+      ],
+      "median_ms": 130.89890033006668,
+      "note": "combined: process start + first frame + PNG encode (see hello_startup_split)"
+    },
+    "hello_startup_split": {
+      "process_start_ms": 5.896103568375111,
+      "noop_runs_ms": [
+        5.609300918877125,
+        5.896103568375111,
+        7.243713364005089
+      ],
+      "setup_ms": 21.960528,
+      "first_frame_render_ms": 13.721167,
+      "png_encode_ms": 93.255156,
+      "startup_wall_ms": {
+        "runs": [
+          116.09994154423475,
+          121.80642411112785,
+          143.53835862129927
+        ],
+        "median_ms": 121.80642411112785
+      },
+      "process_exit_and_write_ms": -7.130426888872137
+    },
+    "hello_first_frame_render_ms": 13.721167,
+    "hello_peak_rss_kib": 19200,
+    "hello_peak_rss_elapsed": "0:00.12",
+    "idle_rss_800x600_kib": 11936,
+    "hello_idle_rss_kib": 31164,
+    "hello_frame": {
+      "frames": 200,
+      "warmup": 20,
+      "median_ms": 4.153742,
+      "mean_ms": 4.21784,
+      "min_ms": 3.628284
+    },
+    "hello_static_frame": {
+      "frames": 200,
+      "warmup": 20,
+      "median_ms": 0.433481,
+      "mean_ms": 0.469062,
+      "min_ms": 0.377947
+    },
+    "list_scroll_frame": {
+      "frames": 120,
+      "warmup": 20,
+      "median_ms": 5.988144,
+      "mean_ms": 6.134236,
+      "min_ms": 5.253669,
+      "final_offset": 3360,
+      "avg_visible_rows": 10.0,
+      "nodes": 26
+    },
+    "raster_micro": {
+      "frames": 200,
+      "warmup": 20,
+      "median_ms": 1.22782,
+      "mean_ms": 1.240036,
+      "min_ms": 1.113289
+    },
+    "parallel_comparison": {
+      "hello_threads_1": {
+        "parallel_workers": 1,
+        "median_ms": 4.074674,
+        "mean_ms": 4.213288,
+        "min_ms": 3.45624
+      },
+      "hello_threads_4": {
+        "parallel_workers": 1,
+        "median_ms": 3.929697,
+        "mean_ms": 4.010854,
+        "min_ms": 3.247361
+      },
+      "raster_threads_1": {
+        "parallel_started": 0,
+        "median_ms": 0.971872,
+        "mean_ms": 1.006264,
+        "min_ms": 0.928162
+      },
+      "raster_threads_4": {
+        "parallel_started": 0,
+        "median_ms": 0.984518,
+        "mean_ms": 1.021745,
+        "min_ms": 0.929117
+      }
+    }
+  },
+  "verdicts": {
+    "hello_executable_mb": {
+      "measured": 15.876228332519531,
+      "claim": 3,
+      "unit": "MB",
+      "status": "MISS",
+      "ratio_vs_claim": 5.292
+    },
+    "hello_startup_ms": {
+      "measured": 130.89890033006668,
+      "claim": 100,
+      "unit": "ms",
+      "status": "MISS",
+      "ratio_vs_claim": 1.309
+    },
+    "idle_rss_800x600_mb": {
+      "measured": 11.65625,
+      "claim": 28,
+      "unit": "MB",
+      "status": "PASS",
+      "ratio_vs_claim": 0.416
+    },
+    "hello_frame_ms": {
+      "measured": 4.153742,
+      "claim": 0.1,
+      "unit": "ms",
+      "status": "MISS",
+      "ratio_vs_claim": 41.537
+    },
+    "list_scroll_frame_ms": {
+      "measured": 5.988144,
+      "claim": 0.2,
+      "unit": "ms",
+      "status": "MISS",
+      "ratio_vs_claim": 29.941
+    }
+  }
+}

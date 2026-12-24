@@ -1,0 +1,240 @@
+mod codegen
+
+import fmt
+import os
+import libc
+
+// Code-generation micro-benchmarks for cpui-nax (see report.md).
+//
+// Each subcommand runs one kernel several times, prints one
+// `kernel=<name> run=<k> ns=<n> ...` line per run plus a `kernel=<name>
+// median_ns=... checksum=...` summary line. The runner script collects the
+// per-run ns values and takes the median of the 5 runs, matching the
+// methodology used for the C references (gcc -O2, one representative
+// kernel also at -O3).
+//
+//   codegen intloop   sum + dot-product over int arrays, 1M elements
+//   codegen fill      opaque u32 fill of an 800x600 buffer + read-back
+//   codegen blend     per-pixel alpha blend over an 800x600 buffer
+//   codegen textscan  per-byte scan / advance accumulation over 4 KB
+//   codegen call      rect-overlap predicate called 10M times
+//
+// Timing uses CLOCK_MONOTONIC via libc.clock_gettime, as in
+// benchmarks/bench/bench.n. All buffers are preallocated outside the
+// timed region; the checksum is printed so the compiler cannot
+// eliminate the work.
+
+fn now_ns():i64 {
+    var ts = libc.timespec{}
+    libc.clock_gettime(libc.CLOCK_MONOTONIC, &ts)
+    return ts.tv_sec * 1000000000 + ts.tv_nsec
+}
+
+// ---------------------------------------------------------------------------
+// intloop: sum and dot-product over int arrays (1M elements).
+// ---------------------------------------------------------------------------
+fn bench_intloop(int runs, int reps):int {
+    var n = 1000000
+    [int] a = []
+    [int] b = []
+    for int i = 0; i < n; i += 1 {
+        a.push(i * 3 + 1)
+        b.push(i * 7 + 2)
+    }
+    var checksum = 0
+    for int r = 0; r < runs; r += 1 {
+        var t0 = now_ns()
+        for int k = 0; k < reps; k += 1 {
+            var s = 0
+            var d = 0
+            for int i = 0; i < n; i += 1 {
+                s += a[i]
+                d += a[i] * b[i]
+            }
+            checksum += s + d
+        }
+        var t1 = now_ns()
+        fmt.printf('kernel=intloop run=%d ns=%d\n', r, t1 - t0)
+    }
+    fmt.printf('kernel=intloop checksum=%d\n', checksum)
+    return checksum
+}
+
+// ---------------------------------------------------------------------------
+// fill: opaque fast path - direct packed u32 write over 800x600, then a
+// full read-back accumulation. Mirrors the shape of canvas_t.clear_rect
+// (core/frame.n) and an opaque fill_rect, but without clip/coverage work.
+// ---------------------------------------------------------------------------
+fn bench_fill(int runs, int reps):int {
+    var w = 800
+    var h = 600
+    var n = w * h
+    [u32] px = []
+    for int i = 0; i < n; i += 1 {
+        px.push(0 as u32)
+    }
+    var packed = (200 as u32 << 24) | (100 as u32 << 16) | (50 as u32 << 8) | (255 as u32)
+    var checksum = 0
+    for int r = 0; r < runs; r += 1 {
+        var t0 = now_ns()
+        for int k = 0; k < reps; k += 1 {
+            for int i = 0; i < n; i += 1 {
+                px[i] = packed
+            }
+            var s = 0
+            for int i = 0; i < n; i += 1 {
+                s += px[i] as int
+            }
+            checksum += s
+        }
+        var t1 = now_ns()
+        fmt.printf('kernel=fill run=%d ns=%d\n', r, t1 - t0)
+    }
+    fmt.printf('kernel=fill checksum=%d\n', checksum)
+    return checksum
+}
+
+// ---------------------------------------------------------------------------
+// blend: per-pixel alpha blend over 800x600. Mirrors the arithmetic of
+// canvas_t.blend_at (core/frame.n:112-135) with coverage fixed at 1.0
+// (cov_a = src alpha) so the per-pixel integer math dominates.
+// ---------------------------------------------------------------------------
+fn blend_pixel(u32 dst, int sr, int sg, int sb, int sa):u32 {
+    var keep = 255 - sa
+    var dr = ((dst >> 24) & 0xff) as int
+    var dg = ((dst >> 16) & 0xff) as int
+    var db = ((dst >> 8) & 0xff) as int
+    var da = (dst & 0xff) as int
+    var out_red = (sr * sa + 127) / 255 + (dr * keep + 127) / 255
+    var out_green = (sg * sa + 127) / 255 + (dg * keep + 127) / 255
+    var out_blue = (sb * sa + 127) / 255 + (db * keep + 127) / 255
+    var out_alpha = sa + (da * keep + 127) / 255
+    if out_red > 255 { out_red = 255 }
+    if out_green > 255 { out_green = 255 }
+    if out_blue > 255 { out_blue = 255 }
+    if out_alpha > 255 { out_alpha = 255 }
+    return (out_red as u32 << 24) | (out_green as u32 << 16) | (out_blue as u32 << 8) | out_alpha as u32
+}
+
+fn bench_blend(int runs, int reps):int {
+    var w = 800
+    var h = 600
+    var n = w * h
+    [u32] px = []
+    for int i = 0; i < n; i += 1 {
+        px.push((10 as u32 << 24) | (20 as u32 << 16) | (30 as u32 << 8) | (255 as u32))
+    }
+    var checksum = 0
+    for int r = 0; r < runs; r += 1 {
+        var t0 = now_ns()
+        for int k = 0; k < reps; k += 1 {
+            for int i = 0; i < n; i += 1 {
+                px[i] = blend_pixel(px[i], 200, 100, 50, 128)
+            }
+            var s = 0
+            for int i = 0; i < n; i += 1 {
+                s += px[i] as int
+            }
+            checksum += s
+        }
+        var t1 = now_ns()
+        fmt.printf('kernel=blend run=%d ns=%d\n', r, t1 - t0)
+    }
+    fmt.printf('kernel=blend checksum=%d\n', checksum)
+    return checksum
+}
+
+// ---------------------------------------------------------------------------
+// textscan: per-byte scan / advance accumulation over a 4 KB string.
+// Mimics the byte loop shape in core/text.n (s[i] indexing, UTF-8-ish
+// classification, per-byte advance accumulation).
+// ---------------------------------------------------------------------------
+fn bench_textscan(int runs, int reps):int {
+    var s = ''
+    for int i = 0; i < 4096; i += 1 {
+        s = s + 'a'
+    }
+    var checksum = 0
+    for int r = 0; r < runs; r += 1 {
+        var t0 = now_ns()
+        for int k = 0; k < reps; k += 1 {
+            var advance = 0.0
+            var count = 0
+            for int i = 0; i < s.len(); i += 1 {
+                var b = s[i] as int
+                if b >= 48 && b <= 57 {
+                    advance += 5.0
+                } else if b >= 65 && b <= 90 {
+                    advance += 7.5
+                } else if b >= 97 && b <= 122 {
+                    advance += 6.0
+                } else {
+                    advance += 3.0
+                }
+                count += 1
+            }
+            checksum += count + advance as int
+        }
+        var t1 = now_ns()
+        fmt.printf('kernel=textscan run=%d ns=%d\n', r, t1 - t0)
+    }
+    fmt.printf('kernel=textscan checksum=%d\n', checksum)
+    return checksum
+}
+
+// ---------------------------------------------------------------------------
+// call: hot loop calling a small pure rect-overlap predicate 10M times.
+// Mirrors the overlap test shape in core/frame.n (ry_overlap /
+// rect_t.intersect) plus a branch on the result.
+// ---------------------------------------------------------------------------
+fn rects_overlap(f32 x0, f32 y0, f32 w0, f32 h0, f32 x1, f32 y1, f32 w1, f32 h1):bool {
+    if x0 + w0 <= x1 { return false }
+    if x1 + w1 <= x0 { return false }
+    if y0 + h0 <= y1 { return false }
+    if y1 + h1 <= y0 { return false }
+    return true
+}
+
+fn bench_call(int runs, int reps):int {
+    var checksum = 0
+    for int r = 0; r < runs; r += 1 {
+        var t0 = now_ns()
+        for int k = 0; k < reps; k += 1 {
+            var hits = 0
+            for int i = 0; i < 10000000; i += 1 {
+                if rects_overlap(i as f32 * 0.1, 10.0, 24.0, 24.0, 100.0, 10.0, 24.0, 24.0) {
+                    hits += 1
+                }
+            }
+            checksum += hits
+        }
+        var t1 = now_ns()
+        fmt.printf('kernel=call run=%d ns=%d\n', r, t1 - t0)
+    }
+    fmt.printf('kernel=call checksum=%d\n', checksum)
+    return checksum
+}
+
+fn main() {
+    var args = os.args()
+    if args.len() < 2 {
+        fmt.printf('usage: codegen <intloop|fill|blend|textscan|call>\n')
+        return
+    }
+    // Each run is timed separately and printed; the runner takes the
+    // median of the 5 runs. Reps chosen so one run takes ~50-200 ms.
+    var runs = 5
+    if args[1] == 'intloop' {
+        bench_intloop(runs, 20)
+    } else if args[1] == 'fill' {
+        bench_fill(runs, 50)
+    } else if args[1] == 'blend' {
+        bench_blend(runs, 20)
+    } else if args[1] == 'textscan' {
+        bench_textscan(runs, 200)
+    } else if args[1] == 'call' {
+        bench_call(runs, 3)
+    } else {
+        fmt.printf('unknown kernel: %s\n', args[1])
+    }
+}

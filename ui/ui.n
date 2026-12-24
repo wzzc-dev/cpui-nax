@@ -303,7 +303,7 @@ pub type context_state_t = struct {
     bool focus_visible = false
     int prev_focused_id = -1
     [open_req_t] pending_open = []
-    [string] prev_keys = []
+    [u64] prev_keys = []
     [string] canvas_sigs = []
     bool repaint_requested = false
     bool wake_requested = false
@@ -361,6 +361,14 @@ pub type context_state_t = struct {
     [int] overlay_ids = []
     [int] overlay_flags = []
     [int] overlay_panel_ids = []
+    // panel_owner for each overlay entry (parallel to overlay_ids).
+    [int] overlay_panel_owners = []
+    // Context-menu anchor rect captured at open time, keyed by owner id.
+    [int] overlay_anchor_ids = []
+    [core.rect_t] overlay_anchor_rects = []
+    // Header node ids whose accordion/collapsible toggle was flushed before
+    // this frame's build so the body appears in the same frame.
+    [int] flushed_toggle_ids = []
     // Deferred popup interactions report changed/closed on the following frame.
     [int] overlay_changed_pend = []
     [int] overlay_closed_pend = []
@@ -1235,6 +1243,10 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
     var n = self.nodes[idx]
     if n.finalized_v { return }
     n.finalized_v = true
+    // Persist the flag immediately: later reloads of `n` from self.nodes
+    // (e.g. after num_apply_delta) must not drop it, or a second
+    // ui_finalize_all pass re-applies pointer/keyboard effects.
+    self.nodes[idx] = n
     var r = response_t{}
     r.id_v = n.id_v
     var inp = self.inp as ptr<core.input_t>
@@ -1280,7 +1292,9 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
             r.released_v = true
             r.clicks_v = 1
             if n.kind == node_kind_t.CHECKBOX || n.kind == node_kind_t.SWITCH || n.kind == node_kind_t.TOGGLE || n.kind == node_kind_t.COLLAPSIBLE_HEADER {
-                if !(n.bool_bound is null) {
+                if n.kind == node_kind_t.COLLAPSIBLE_HEADER && ctx_flushed_toggle(self, n.id_v) {
+                    // Bound already flipped before build; only report the change.
+                } else if !(n.bool_bound is null) {
                     var bptr = n.bool_bound as ptr<bool>
                     var bnv = !(*bptr)
                     *bptr = bnv
@@ -1293,7 +1307,9 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
                 if choice_bind(self, idx, n.value_v) { r.changed_v = true }
             }
             if n.kind == node_kind_t.ACCORDION_HEADER {
-                if accordion_toggle(self, idx) { r.changed_v = true }
+                if ctx_flushed_toggle(self, n.id_v) {
+                    r.changed_v = true
+                } else if accordion_toggle(self, idx) { r.changed_v = true }
             }
             if n.kind == node_kind_t.CALENDAR_DAY {
                 if cal_day_apply(self, idx) { r.changed_v = true }
@@ -1333,6 +1349,7 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
                     if num_apply_delta(self, idx, -n.step_v) { r.changed_v = true }
                 }
                 n = self.nodes[idx]
+                n.finalized_v = true
             }
             st.pressed_id = -1
             if st.last_click_id == n.id_v && st.last_click_time >= 0.0 {
@@ -1510,7 +1527,7 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
             r.clicked_v = true
         }
         if (n.kind == node_kind_t.TOGGLE || n.kind == node_kind_t.COLLAPSIBLE_HEADER) && (space || enter) {
-            if !(n.bool_bound is null) {
+            if !(n.bool_bound is null) && !(n.kind == node_kind_t.COLLAPSIBLE_HEADER && ctx_flushed_toggle(self, n.id_v)) {
                 var bp = n.bool_bound as ptr<bool>
                 var old_b = *bp
                 *bp = !old_b
@@ -1526,7 +1543,9 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
             r.clicks_v = 1
         }
         if n.kind == node_kind_t.ACCORDION_HEADER && (space || enter) {
-            if accordion_toggle(self, idx) { r.changed_v = true }
+            if ctx_flushed_toggle(self, n.id_v) {
+                r.changed_v = true
+            } else if accordion_toggle(self, idx) { r.changed_v = true }
             r.clicked_v = true
             r.clicks_v = 1
         }
@@ -1544,17 +1563,21 @@ pub fn ui_finalize_node(ptr<ui_t> self, int idx) {
             if up && !down {
                 if num_apply_delta(self, idx, n.step_v) { r.changed_v = true }
                 n = self.nodes[idx]
+                n.finalized_v = true
             } else if down && !up {
                 if num_apply_delta(self, idx, -n.step_v) { r.changed_v = true }
                 n = self.nodes[idx]
+                n.finalized_v = true
             }
             if inp.text != '' {
                 if num_apply_typed(self, idx, inp.text) { r.changed_v = true }
                 n = self.nodes[idx]
+                n.finalized_v = true
             }
             if inp.key_pressed(core.key_t.BACKSPACE) {
                 if num_apply_backspace(self, idx) { r.changed_v = true }
                 n = self.nodes[idx]
+                n.finalized_v = true
             }
         }
         if n.kind == node_kind_t.TIME_INPUT {
@@ -1790,6 +1813,49 @@ pub fn ui_finalize_all(ptr<ui_t> self) {
 pub fn ui_node_response(ptr<ui_t> self, int idx):response_t {
     ui_finalize_node(self, idx)
     return self.nodes[idx].resp_v
+}
+
+fn ctx_flushed_toggle(ptr<ui_t> self, int id):bool {
+    var st = self.state_p as ptr<context_state_t>
+    for int i = 0; i < st.flushed_toggle_ids.len(); i += 1 {
+        if st.flushed_toggle_ids[i] == id { return true }
+    }
+    return false
+}
+
+// Flip accordion/collapsible bound state before the frame's build, so the
+// body is constructed in the same frame the header release/key activation
+// lands. Decisions use the previous frame's layout (st.prev_rects) and the
+// persistent pressed_id, exactly as ui_finalize_node would on release.
+fn ctx_flush_pending_toggles(ptr<context_t> c) {
+    var st = &c.state_v
+    st.flushed_toggle_ids = []
+    var inp = &c.input
+    if !inp.has_pointer && inp.keys.len() == 0 && inp.shortcuts.len() == 0 { return }
+    var kb = inp.key_pressed(core.key_t.ENTER) || inp.key_pressed(core.key_t.SPACE)
+    for int i = 0; i < c.last_nodes.len(); i += 1 {
+        var n = c.last_nodes[i]
+        if n.kind != node_kind_t.ACCORDION_HEADER && n.kind != node_kind_t.COLLAPSIBLE_HEADER { continue }
+        if n.disabled_v || i >= st.prev_rects.len() { continue }
+        var pr = st.prev_rects[i]
+        if pr.w <= 0.0 || pr.h <= 0.0 { continue }
+        var hit = inp.released && st.pressed_id == n.id_v && inp.has_pointer && pr.contains(inp.pointer.x, inp.pointer.y)
+        var via_kb = kb && st.focused_id == n.id_v
+        if !hit && !via_kb { continue }
+        if n.kind == node_kind_t.ACCORDION_HEADER {
+            if n.int_bound is null { continue }
+            var ip = n.int_bound as ptr<int>
+            if n.multi_v {
+                var bit = bit_for(n.item_idx_v)
+                if ((*ip) & bit) != 0 { *ip = (*ip) - bit } else { *ip = (*ip) + bit }
+            } else if (*ip) == n.item_idx_v { *ip = -1 } else { *ip = n.item_idx_v }
+        } else {
+            if n.bool_bound is null { continue }
+            var bp = n.bool_bound as ptr<bool>
+            *bp = !(*bp)
+        }
+        st.flushed_toggle_ids.push(n.id_v)
+    }
 }
 
 pub fn ui_add_common_node(ptr<ui_t> self, node_kind_t kind):int {
