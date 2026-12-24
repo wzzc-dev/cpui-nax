@@ -407,6 +407,111 @@ pub fn prof_ink_reset() {
     ink_r9 = 0
 }
 
+// ---------------------------------------------------------------------------
+// glyph-cache chain probe (measurement only, off by default).
+//
+// Activated only when CPUI_GLYPH_PROBE=1. Records, per ft_cache_find
+// lookup: the full bucket-chain length (1..8, 9+), the hit depth
+// (0 = head, 1 = second entry, ...), the number of entries compared on a
+// miss, and separate timers for the hash computation vs the chain walk.
+// The probe path walks the whole chain (the production path stops at the
+// first hit), so walk_ns is inflated by the extra tail traversal; chain
+// lengths, depths, and step counts are exact. Timers include two clock
+// calls per measurement, so use them for shares, not absolutes.
+// var glyph_probe_enabled_v = false
+var glyph_probe_enabled_v = false
+var glyph_probe_enabled_checked = false
+
+var glyph_calls = 0 as i64
+var glyph_hits = 0 as i64
+var glyph_misses = 0 as i64
+var glyph_miss_steps = 0 as i64
+var glyph_chain_len_sum = 0 as i64
+var glyph_depth_sum = 0 as i64
+var glyph_hash_ns = 0 as i64
+var glyph_walk_ns = 0 as i64
+[i64; 9] glyph_chain_hist = []
+[i64; 9] glyph_depth_hist = []
+
+pub fn prof_glyph_probe():bool {
+    if glyph_probe_enabled_checked { return glyph_probe_enabled_v }
+    glyph_probe_enabled_checked = true
+    var v = libc.getenv('CPUI_GLYPH_PROBE'.to_cstr())
+    if v != null {
+        var s = v.to_string()
+        if s.len() > 0 && s[0] == 49 { glyph_probe_enabled_v = true }
+    }
+    return glyph_probe_enabled_v
+}
+
+pub fn prof_glyph_start():i64 {
+    if !prof_glyph_probe() { return 0 }
+    return prof_now_ns()
+}
+
+pub fn prof_glyph_accum(int kind, i64 t0) {
+    if t0 == 0 { return }
+    var dt = prof_now_ns() - t0
+    if kind == 1 { glyph_hash_ns += dt }
+    if kind == 2 { glyph_walk_ns += dt }
+}
+
+pub fn prof_glyph_record(int chain_len, int depth, int steps) {
+    if !prof_glyph_probe() { return }
+    glyph_calls += 1
+    glyph_chain_len_sum += chain_len
+    if chain_len >= 1 && chain_len <= 8 {
+        glyph_chain_hist[chain_len - 1] += 1
+    } else if chain_len > 8 {
+        glyph_chain_hist[8] += 1
+    }
+    if depth >= 0 {
+        glyph_hits += 1
+        glyph_depth_sum += depth
+        if depth <= 7 {
+            glyph_depth_hist[depth] += 1
+        } else {
+            glyph_depth_hist[8] += 1
+        }
+    } else {
+        glyph_misses += 1
+        glyph_miss_steps += steps
+    }
+}
+
+pub fn prof_glyph_reset() {
+    if !prof_glyph_probe() { return }
+    glyph_calls = 0
+    glyph_hits = 0
+    glyph_misses = 0
+    glyph_miss_steps = 0
+    glyph_chain_len_sum = 0
+    glyph_depth_sum = 0
+    glyph_hash_ns = 0
+    glyph_walk_ns = 0
+    for int i = 0; i < 9; i += 1 {
+        glyph_chain_hist[i] = 0
+        glyph_depth_hist[i] = 0
+    }
+}
+
+pub fn prof_glyph_snapshot(int frames):[i64; 32] {
+    [i64; 32] out = []
+    out[0] = glyph_calls
+    out[1] = glyph_hits
+    out[2] = glyph_misses
+    out[3] = glyph_miss_steps
+    for int i = 0; i < 9; i += 1 {
+        out[4 + i] = glyph_chain_hist[i]
+        out[13 + i] = glyph_depth_hist[i]
+    }
+    out[22] = glyph_hash_ns
+    out[23] = glyph_walk_ns
+    out[24] = glyph_chain_len_sum
+    out[25] = glyph_depth_sum
+    return out
+}
+
 pub fn prof_ink_snapshot():[i64; 18] {
     [i64; 18] out = []
     out[0] = ink_glyphs
@@ -435,6 +540,7 @@ pub fn prof_reset() {
     // CPUI_PAINT_PROFILE: reset them even when the paint profiler is off.
     prof_probe_reset()
     prof_ink_reset()
+    prof_glyph_reset()
     if !prof_enabled() { return }
     text_ns = 0
     text_lookup_ns = 0
