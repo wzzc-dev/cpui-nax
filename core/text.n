@@ -2,6 +2,7 @@ mod core
 
 import fmt
 import "font_ft.x"
+import "prof.x"
 
 // ---------------------------------------------------------------------------
 // Text metrics and the built-in bitmap font (core/font_data.n).
@@ -224,6 +225,7 @@ pub fn glyph_advance(font_t font, int code):f32 {
 // Measured width of a single line, in logical pixels. Decodes UTF-8
 // codepoints so non-ASCII text is measured per glyph, not per byte.
 pub fn text_measure(font_t font, string text):size_t {
+    var prof_t0 = prof.prof_start()
     f32 w = 0.0
     int i = 0
     for i < text.len() {
@@ -231,6 +233,7 @@ pub fn text_measure(font_t font, string text):size_t {
         w += glyph_advance(font, cp)
         i += text_seq_len(text, i)
     }
+    prof.prof_stop(3, prof_t0)
     return size_t{w: w, h: font_line_height(font)}
 }
 

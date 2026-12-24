@@ -18,6 +18,7 @@
 // font_metrics formula in core/text.n.
 
 import libc
+import "prof.x"
 
 #linkid FT_Init_FreeType
 fn ft_init(anyptr library):int
@@ -244,42 +245,43 @@ pub fn ft_face_path(int face_id):string {
 // unavailable or the glyph is missing (index 0 and no rendered bitmap),
 // in which case callers fall back.
 fn ft_render(int face_id, int code, int pixel_size, ptr<f32> advance_out):ft_glyph_t {
+    var prof_t0 = prof.prof_start()
     var out = ft_glyph_t{}
     *advance_out = 0.0
     if pixel_size < 1 { pixel_size = 1 }
-    if code <= 0 { return out }
-    if !ft_load_face(face_id) { return out }
+    if code <= 0 { prof.prof_stop(5, prof_t0); return out }
+    if !ft_load_face(face_id) { prof.prof_stop(5, prof_t0); return out }
     var face = ft_faces[face_id].handle
-    if face == null { return out }
+    if face == null { prof.prof_stop(5, prof_t0); return out }
     var err = ft_set_pixel_sizes(face, pixel_size as u32, pixel_size as u32)
-    if err != 0 { return out }
+    if err != 0 { prof.prof_stop(5, prof_t0); return out }
     var idx = ft_get_char_index(face, code as u32)
-    if idx == 0 && code != 32 { return out }
+    if idx == 0 && code != 32 { prof.prof_stop(5, prof_t0); return out }
     var err2 = ft_load_char(face, code as u32, FT_LOAD_DEFAULT)
-    if err2 != 0 { return out }
+    if err2 != 0 { prof.prof_stop(5, prof_t0); return out }
     var slot = ft_slot_read_anyptr(face, FT_FACE_GLYPH_OFF)
-    if slot == null { return out }
+    if slot == null { prof.prof_stop(5, prof_t0); return out }
     // FT_Vector.advance.x is in 1/64 pixel units.
     var ax = ft_slot_read_i32(slot, FT_SLOT_ADVANCE_OFF) as f32
     *advance_out = ax / 64.0
     var err3 = ft_render_glyph(slot, FT_RENDER_MODE_NORMAL)
-    if err3 != 0 { return out }
+    if err3 != 0 { prof.prof_stop(5, prof_t0); return out }
     // FT_Bitmap is an inline struct inside the glyph slot, not a pointer:
     // rows/width/pitch/buffer live at slot + 152 + {0,4,8,16}.
     var rows = ft_slot_read_u32(slot, FT_SLOT_BITMAP_OFF) as int
     var width = ft_slot_read_u32(slot, FT_SLOT_BITMAP_OFF + 4) as int
     var pitch = ft_slot_read_i32(slot, FT_SLOT_BITMAP_OFF + 8) as int
-    if width <= 0 || rows <= 0 || pitch < width { return out }
-    if rows * pitch > FT_COV_CAP { return out }
+    if width <= 0 || rows <= 0 || pitch < width { prof.prof_stop(5, prof_t0); return out }
+    if rows * pitch > FT_COV_CAP { prof.prof_stop(5, prof_t0); return out }
     var buffer = ft_slot_read_anyptr(slot, FT_SLOT_BITMAP_OFF + 16)
-    if buffer == null { return out }
+    if buffer == null { prof.prof_stop(5, prof_t0); return out }
     var left = ft_slot_read_i32(slot, FT_SLOT_BITMAP_LEFT_OFF) as int
     var top = ft_slot_read_i32(slot, FT_SLOT_BITMAP_TOP_OFF) as int
     // Copy row by row with libc.memcpy into a scratch buffer, then read
     // back through that buffer (byte-by-byte reads straight off the
     // FreeType buffer crashed in probing; memcpy first is safe).
     var scratch = libc.malloc((rows * pitch) as u64)
-    if scratch == null { return out }
+    if scratch == null { prof.prof_stop(5, prof_t0); return out }
     for int y = 0; y < rows; y += 1 {
         var saddr = buffer + ((y * pitch) as anyptr)
         var daddr = scratch + ((y * pitch) as anyptr)
@@ -297,6 +299,7 @@ fn ft_render(int face_id, int code, int pixel_size, ptr<f32> advance_out):ft_gly
     out.top = top
     out.cov_len = rows * pitch
     out.present = true
+    prof.prof_stop(5, prof_t0)
     return out
 }
 
@@ -335,17 +338,23 @@ fn ft_cache_store(int face_id, int code, int pixel_size, ft_glyph_t g, f32 adv) 
 // caching every space in every measurement re-ran FT_Load_Char and
 // FT_Render_Glyph (~100 us per call, measured).
 pub fn ft_glyph_advance(int face_id, int code, int pixel_size):f32 {
+    var prof_t0 = prof.prof_start()
     var hit = ft_cache_find(face_id, code, pixel_size)
     if hit >= 0 {
+        if prof_t0 != 0 { prof.prof_hit() }
+        prof.prof_stop(4, prof_t0)
         return ft_cache()[hit].advance
     }
+    if prof_t0 != 0 { prof.prof_miss() }
     var adv = 0.0 as f32
     var g = ft_render(face_id, code, pixel_size, &adv)
     if !g.present {
         ft_cache_store(face_id, code, pixel_size, g, 0.0)
+        prof.prof_stop(4, prof_t0)
         return 0.0
     }
     ft_cache_store(face_id, code, pixel_size, g, adv)
+    prof.prof_stop(4, prof_t0)
     return adv
 }
 
@@ -353,19 +362,25 @@ pub fn ft_glyph_advance(int face_id, int code, int pixel_size):f32 {
 // in font units at the requested pixel size, converted to logical pixels
 // by dividing by the face's units_per_EM (read once per load).
 pub fn ft_glyph(int face_id, int code, int pixel_size, ptr<f32> advance_out):ft_glyph_t {
+    var prof_t0 = prof.prof_start()
     var hit = ft_cache_find(face_id, code, pixel_size)
     if hit >= 0 {
+        if prof_t0 != 0 { prof.prof_hit() }
+        prof.prof_stop(4, prof_t0)
         *advance_out = ft_cache()[hit].advance
         return ft_cache()[hit].glyph
     }
+    if prof_t0 != 0 { prof.prof_miss() }
     var adv = 0.0 as f32
     var g = ft_render(face_id, code, pixel_size, &adv)
     if !g.present {
         *advance_out = 0.0
+        prof.prof_stop(4, prof_t0)
         return g
     }
     ft_cache_store(face_id, code, pixel_size, g, adv)
     *advance_out = adv
+    prof.prof_stop(4, prof_t0)
     return g
 }
 
