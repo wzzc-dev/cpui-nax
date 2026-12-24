@@ -1,8 +1,11 @@
 # Nax 代码生成质量测量报告（code-generation measurement）
 
 日期：2026-12-24（本机时钟 Dec 24）。基线分支：`wzzc-dev/render-pipeline`
-（提交 `31083da`）；本测量在 `wzzc-dev/codegen-measurement` 分支上进行，
-**没有修改任何框架代码**，只新增 `benchmarks/codegen/` 下的微基准、报告与运行脚本。
+（提交 `845885f`，含 PR #9 round-2 与 PR #11）；本测量在
+`wzzc-dev/codegen-measurement` 分支上进行，**没有修改任何框架代码**，
+只新增 `benchmarks/codegen/` 下的微基准、报告与运行脚本。
+（注：kernel 测量最初在 `31083da` 基线上完成，§4 地板推导与 §2.3
+已按当前栈顶数字勘误。）
 
 ## 结论（先说数字）
 
@@ -19,15 +22,18 @@
 blend `159091968197760000`，textscan `28672000`，call `7185`），
 证明 C 参照与 Nax 版本做的是同一份工作。
 
-**核心判断：Nax 的代码生成地板不是 0.1 ms 目标的主要障碍，架构才是。**
+**核心判断（以当前栈顶 `845885f` 数字为准，见 §4）：Nax 的代码生成
+地板是 painting 内的放大因素（7–20×），但不是全部差距。**
 最纯粹的算术循环（intloop）Nax 比 C-O2 慢 4.63×；带边界检查/函数调用的
-形状慢到 15–19×。即使把所有像素工作按最乐观的 fill 比率（9.21×）折算回
-C-O2 速度，hello 全帧也只能从 1114.9 ms 降到约 **742 ms**，list 滚动从
-2347.7 ms 降到约 **876 ms**——离上游宣称的 0.1 ms / 0.2 ms 还有三个数量
-级。换句话说：**代码生成地板占 hello 帧的约 37%（418 ms 里的约 373 ms
-是“可被更快的循环消除的”部分），但消除它仍不能把帧带到接近目标；
-剩下 63%（约 697 ms 的 build/layout/damage）与 list 的大部分时间
-是纯架构成本，与编译器无关。** 详细推导见 §4。
+形状慢到 15–19×。当前 hello 全帧 4.15 ms 中 painting 占 89.6%
+（3.72 ms），build/layout 仅 0.43 ms。即使把 painting 按最乐观的
+fill 比率（9.21×）折算回 C-O2 速度，全帧也只能降到约 **0.83 ms**，
+仍高于上游 0.1 ms 约 8×；按 blend 比率（19.44×）则为约 **0.62 ms**。
+也就是说：**代码生成至多把帧差距缩小约一个数量级，剩下的仍是
+painting 内部的架构成本（文本渲染、边缘 blend、脏矩形计算），
+而非 build/layout。** 详细推导见 §4。注意：早期基线
+（`results-parallel.json` 的 1114.9 ms）已作废，round-2 优化后
+数字已更新。
 
 另一个关键发现：**`--cpu x86-64-v3/v4` 对所有 kernel 都没有可测的收益**
 （fill 甚至略慢 1.4%，blend 快 1.8%，intloop 慢 4.1%）。原因见 §3：
@@ -164,17 +170,17 @@ peephole → schedule → reg_alloc → cross_native`，直接编码 x86-64
 
 ### 2.3 框架侧的对应证据（不改框架，只记录）
 
-- `core/frame.n:137-181` 的 `fill_rect` 对每个像素都调用
-  `self.blend_at(x, y, color, cov_x * cov_y)`，而 `blend_at`
-  （112-135）每次都做 `clamp_f`、浮点→整数转换与 4 次除法。
-  即使矩形完全不透明（`cov == 1.0`），也走完整混合路径。
-  **`frame_t.opaque_v`（`core/frame.n:535, 811`）只被写入，
-  从不被读取**——不存在不透明直写快路径，`fill` kernel 测的
-  “理想直写”在框架里根本没有对应代码。这是本任务最值得记录的
-  架构发现：一个安全、局部、纯算法的修复（opaque 时直接打包写
-  `pixels[idx] = packed`），但按任务要求**未在此任务中实施**。
-- `canvas_t.clear_rect`（`core/frame.n:77-92`）是直写，但
-  `fill_rect` 不调用它；背景填充走 `blend_at` 路径。
+- （勘误：早期基线 `31083da` 的 `fill_rect` 确实对每个像素走
+  `blend_at`，不透明也走混合路径，`frame_t.opaque_v` 只写不读。
+  但当前栈顶 `845885f`（含 round-2 `91f5a88`）已修复：
+  `canvas_t.fill_rect`（`core/frame.n:148+`）在内部矩形
+  （`y >= interior_y0 && y < interior_y1` 且 `opaque && cov_y >= 1.0`）
+  时调用 `fill_row_opaque` 直写打包像素，仅边缘像素走
+  `blend_at`。`frame_t.opaque_v` 仍只被写入不被读取，但
+  不影响 `fill_rect` 的快路径。`fill` kernel 测的直写形状
+  现已有对应代码。）
+- `canvas_t.clear_rect`（`core/frame.n:77-92`）是直写；`fill_rect`
+  的内部矩形现已走同类直写路径。
 
 ## 3. 构建标志审计
 
@@ -223,75 +229,68 @@ peephole → schedule → reg_alloc → cross_native`，直接编码 x86-64
 
 ## 4. 结论：代码生成地板占多少？
 
-取 `benchmarks/results-parallel.json`（提交 `4015b5c`，同机
-`wzzc-dev/render-pipeline` 基线；本任务未重跑 `bench.sh`，
-因为该文件已记录 200 帧/120 帧中位数，且框架代码未动）：
+取当前栈顶 `845885f`（含 PR #9 round-2 与 PR #11 启动拆分/并行阈值，
+`benchmarks/results-startup-split.json`，同机 200 帧/120 帧中位数）：
 
-- hello 全帧中位 **1114.92 ms**，其中 `hello_static`（build/layout/
-  damage，不含 painting）中位 **696.77 ms**，故 painting 部分
-  约 **418.15 ms**。
-- list 滚动帧中位 **2347.65 ms**（10 个可见行，100k 行虚拟列表）。
+- hello 全帧中位 **4.15 ms**，其中 `hello_static`（build/layout/
+  damage，不含 painting）中位 **0.43 ms**，故 painting 部分
+  约 **3.72 ms（占 89.6%）**。
+- list 滚动帧中位 **5.99 ms**（10 个可见行，100k 行虚拟列表；
+  list 的 layout/static 成本未单独分离）。
 - raster 微基准（clear + 全屏 fill_rect + 一行文本）中位
-  **87.22 ms**，其中 `raster` 的 threads=1/4 为 90.46 / 47.26 ms
-  （并行只加速 fill_rect 行带）。
+  **1.23 ms**，threads=1/4 为 0.97 / 0.98 ms（已对齐上游
+  2^20 像素阈值，800×600 单填充不派发）。
 
 把 painting 部分按各 kernel 的 Nax/C-O2 比率折算（假设该部分
-工作在 C-O2 速度下运行）：
+工作在 C-O2 速度下运行；比率取 §1.4 中位表）：
 
 | 假设 | hello 全帧地板 | list 滚动地板 |
 |---|---:|---:|
-| painting 按 `fill` 9.21× 折算（最乐观：全部像素直写） | 696.77 + 418.15/9.21 = **742.2 ms** | 696.77* + 1650.88/9.21 = **876.0 ms** |
-| painting 按 `blend` 19.44× 折算（全走混合路径） | 696.77 + 418.15/19.44 = **718.3 ms** | — |
-| 全帧按 `intloop` 4.63× 折算（纯算术下限，含 layout） | **240.8 ms** | **507.1 ms** |
-| 全帧按 `call` 14.70× 折算 | **75.8 ms** | **159.7 ms** |
+| painting 按 `fill` 9.21× 折算（最乐观：全部像素直写） | 0.43 + 3.72/9.21 = **0.83 ms** | 5.99/9.21* = **0.65 ms** |
+| painting 按 `blend` 19.44× 折算（全走混合路径） | 0.43 + 3.72/19.44 = **0.62 ms** | — |
+| 全帧按 `intloop` 4.63× 折算（纯算术下限，含 layout） | **0.90 ms** | **1.29 ms** |
+| 全帧按 `call` 14.70× 折算 | **0.28 ms** | **0.41 ms** |
 
-\* list 的 696.77 ms 用 hello_static 作为 layout 的代理（list 每帧
-也要 build/layout 26 个节点；实际 list 的 layout 成本未单独分离，
-故此行是上界估计）。
+\* list 的 layout/static 成本未分离，此行按全帧折算是下界估计，
+实际地板介于 0.65 ms（全 painting 假设）与 5.99 ms（全 layout
+假设）之间，需先测 `list_static` 才能定量。
 
 **解读：**
 
-- 代码生成地板的**上界**（全部工作按最差 kernel `blend` 19.44×
-  折算）也只有约 57–159 ms；**下界**（按 `intloop` 4.63×）是
-  241–507 ms。也就是说，**即便 Nax 编译出的代码与 gcc -O2
-  一样快，hello 帧仍在 240–742 ms 量级，list 在 160–876 ms
-  量级**——比上游宣称的 0.1 ms / 0.2 ms 慢 3–4 个数量级。
-  代码生成**不能**解释 hello 4.15 ms 那个（已过时的）数字背后的
-  差距，更不能解释当前实测的 1114.92 ms / 2347.65 ms。
-- 任务陈述中的 “hello 全帧 4.15 ms / list 5.99 ms” 与
-  `results-parallel.json` 的 1114.92 ms / 2347.65 ms 不一致
-  （前者可能来自更早的、未记录在该 JSON 中的运行或不同的帧
-  定义）。本报告以可复现的 `results-parallel.json` 为准；
-  若按 4.15 ms / 5.99 ms 的口径，结论方向不变：按 `fill`
-  9.21× 折算，4.15 ms → 约 0.45 ms（仍高于 0.1 ms 目标），
-  5.99 ms → 约 0.65 ms（仍高于 0.2 ms 目标）；按 `blend`
-  19.44× 折算则为 0.21 ms / 0.31 ms。**即使按任务给的乐观
-  数字，代码生成至多把差距缩小一个数量级，剩下的仍是架构。**
+- **即便 Nax 编译出的代码与 gcc -O2 一样快，hello 帧仍在
+  0.6–0.9 ms 量级（比上游 0.1 ms 高约 6–9×），list 在
+  0.4–1.3 ms 量级（比上游 0.2 ms 高约 2–6×）**。代码生成是
+  painting 内的放大因素（7–20×），但不是全部差距：当前帧的
+  主要剩余成本在 painting（fill/blend/文本路径），而非
+  build/layout（仅 0.43 ms）。
+- 早期基线（`results-parallel.json`，1114.92 ms / 2347.65 ms）
+  的地板推导已作废：round-2 优化已把帧压到 4.15 ms，
+  且 `fill_rect` 不透明直写快路径已落地（见 §2.3 勘误）。
+  本节结论以当前栈顶数字为准。
 
 ### 建议：下一步做什么
 
-1. **先做行级增量缓存（incremental dirty-rect caching），不是先
-   优化编译器。** 依据：hello_static（build/layout/damage）占
-   hello 全帧的 62.5%（696.77/1114.92 ms），而代码生成地板
-   最乐观也只能把 painting 部分从 418 ms 压到约 45 ms——总帧
-   仍 >740 ms。list 每帧只重绘 10 个可见行，却要重跑整套
-   build/layout；增量缓存直接砍掉这部分，与编译器速度无关。
-   这与 `f59e053` 的 fine-grained dirty rects 是同一方向的
-   延续，但需要把“节点未变则跳过 build/layout”的缓存真正
-   接到 `ctx.frame` 的热路径上。
-2. **并行：在增量缓存之后再看。** 当前 threads=4 对 raster
-   微基准有效（90.46 → 47.26 ms），但对 hello 全帧无效
-   （1196.60 → 1237.22 ms，略慢）——因为 hello 的瓶颈在
-   单线程的 build/layout，fill_rect 占比太低。增量缓存把
-   layout 成本降下来后，raster 占比上升，并行才有意义。
-3. **opaque 直写快路径值得做（架构内、与编译器无关）。**
-   `frame_t.opaque_v` 已存在但从不被读取；让 `fill_rect` 在
-   不透明时直接打包写像素，可把 fill 的成本从 `blend` 量级
-   （19.44×）降到 `fill` 量级（9.21×）——约 2× 的 painting
-   收益，且不依赖后端改进。记录于此，按任务要求未实施。
+1. **先做 painting 路径开销分解，再决定行级增量缓存。**
+   当前 painting 占 hello 帧 89.6%（3.72/4.15 ms），
+   build/layout 仅 0.43 ms——行级增量缓存最多砍掉 layout
+   部分，对 hello 帧收益有限。应先分解 painting 内部：
+   文本渲染（FreeType 逐字形）占比、blend 边缘像素占比、
+   fill 占比、PNG/脏矩形计算占比，定位真正的 3.72 ms。
+   list 需先测 `list_static` 分离 layout 成本，再判断
+   增量缓存的位置。
+2. **并行：800×600 已不派发（阈值对齐后持平），大画布再看。**
+   当前阈值 2^20 像素使 800×600 单填充保持串行（threads=1
+   vs 4 持平）；若后续出现 6K/多显示器场景，阈值化并行
+   仍有效，但 hello 帧的瓶颈在单线程 painting 循环而非
+   fill_rect 派发。
+3. **opaque 直写快路径已落地（round-2），不再是待办。**
+   `fill_rect` 内部矩形已走 `fill_row_opaque`；剩余 blend
+   成本在边缘像素与半透明填充。后续若做 painting 分解，
+   重点应放在文本路径与边缘 blend 的 `idiv`/未内联问题，
+   而非 fill 直写。
 4. **PNG 编码 / 启动 / 动态链接：不是帧时间的问题。**
-   `hello --png` 的启动中位 1831.89 ms、首帧 1425.75 ms，
-   其中 PNG 编码与进程启动是独立的、一次性的成本；它们
+   `hello --png` 的启动中位 130.90 ms、首帧 13.72 ms，
+   其中 PNG 编码 93.26 ms 与进程启动是独立的、一次性的成本；它们
    影响“启动体验”，不影响稳态帧率。当前优先级低于
    增量缓存。动态链接（`--ldflags -static` 被拒绝、内置
    链接器不支持）只影响可执行文件体积/启动，与帧时间无关。
