@@ -1,0 +1,4 @@
+list_scroll frames=120 warmup=20 median_ns=6085118 mean_ns=6242960 min_ns=5693402 median_us=6085.118 mean_us=6242.960 min_us=5693.402
+list_scroll final_offset=3360 avg_visible_rows=10.0 nodes=26
+list_static frames=120 warmup=20 median_ns=6093460 mean_ns=6375746 min_ns=5943248 median_us=6093.459 mean_us=6375.746 min_us=5943.248
+list_static final_offset=6720 avg_visible_rows=10.0

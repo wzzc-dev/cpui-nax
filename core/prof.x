@@ -310,10 +310,131 @@ pub fn prof_probe_snapshot(int frames):[i64; 16] {
     return out
 }
 
+// ---------------------------------------------------------------------------
+// text_ft ink-loop probe (measurement only, off by default).
+//
+// Activated only when CPUI_INK_PROBE=1. Reports, per frame, whether the
+// per-glyph ink loop has run-length structure worth batching: how many
+// glyph bitmaps are drawn, how many clip-visible cells are scanned, how
+// many are cov == 0 / partial / 255, how many cells are clipped by the
+// x clip, and the run-length distribution of consecutive cells sharing
+// the same coverage byte within a row (runs break at cov == 0, at a
+// coverage change, at a clip cut, and at row ends). Counts are exact;
+// the probe path duplicates the ink loop with the same blend calls, so
+// pixels are unchanged. Runs are recorded in fixed-length buckets:
+// len 1..8, and 9+ (bucket index 8). max_run_len is the longest run
+// seen since reset.
+var ink_probe_enabled_v = false
+var ink_probe_enabled_checked = false
+
+var ink_glyphs = 0 as i64
+var ink_visited = 0 as i64
+var ink_nonzero = 0 as i64
+var ink_cov255 = 0 as i64
+var ink_partial = 0 as i64
+var ink_cov0 = 0 as i64
+var ink_clipped = 0 as i64
+var ink_runs = 0 as i64
+var ink_max_run_len = 0 as i64
+var ink_r1 = 0 as i64
+var ink_r2 = 0 as i64
+var ink_r3 = 0 as i64
+var ink_r4 = 0 as i64
+var ink_r5 = 0 as i64
+var ink_r6 = 0 as i64
+var ink_r7 = 0 as i64
+var ink_r8 = 0 as i64
+var ink_r9 = 0 as i64
+
+pub fn prof_ink_probe():bool {
+    if ink_probe_enabled_checked { return ink_probe_enabled_v }
+    ink_probe_enabled_checked = true
+    var v = libc.getenv('CPUI_INK_PROBE'.to_cstr())
+    if v != null {
+        var s = v.to_string()
+        if s.len() > 0 && s[0] == 49 { ink_probe_enabled_v = true }
+    }
+    return ink_probe_enabled_v
+}
+
+pub fn prof_ink_flush(int glyphs, int visited, int nonzero, int cov255,
+        int partial, int cov0, int clipped, int runs, int max_run_len) {
+    if !prof_ink_probe() { return }
+    ink_glyphs += glyphs
+    ink_visited += visited
+    ink_nonzero += nonzero
+    ink_cov255 += cov255
+    ink_partial += partial
+    ink_cov0 += cov0
+    ink_clipped += clipped
+    ink_runs += runs
+    if max_run_len > ink_max_run_len { ink_max_run_len = max_run_len }
+}
+
+pub fn prof_ink_flush_runs(int r1, int r2, int r3, int r4, int r5,
+        int r6, int r7, int r8, int r9) {
+    if !prof_ink_probe() { return }
+    ink_r1 += r1
+    ink_r2 += r2
+    ink_r3 += r3
+    ink_r4 += r4
+    ink_r5 += r5
+    ink_r6 += r6
+    ink_r7 += r7
+    ink_r8 += r8
+    ink_r9 += r9
+}
+
+pub fn prof_ink_reset() {
+    if !prof_ink_probe() { return }
+    ink_glyphs = 0
+    ink_visited = 0
+    ink_nonzero = 0
+    ink_cov255 = 0
+    ink_partial = 0
+    ink_cov0 = 0
+    ink_clipped = 0
+    ink_runs = 0
+    ink_max_run_len = 0
+    ink_r1 = 0
+    ink_r2 = 0
+    ink_r3 = 0
+    ink_r4 = 0
+    ink_r5 = 0
+    ink_r6 = 0
+    ink_r7 = 0
+    ink_r8 = 0
+    ink_r9 = 0
+}
+
+pub fn prof_ink_snapshot():[i64; 18] {
+    [i64; 18] out = []
+    out[0] = ink_glyphs
+    out[1] = ink_visited
+    out[2] = ink_nonzero
+    out[3] = ink_cov255
+    out[4] = ink_partial
+    out[5] = ink_cov0
+    out[6] = ink_clipped
+    out[7] = ink_runs
+    out[8] = ink_r1
+    out[9] = ink_r2
+    out[10] = ink_r3
+    out[11] = ink_r4
+    out[12] = ink_r5
+    out[13] = ink_r6
+    out[14] = ink_r7
+    out[15] = ink_r8
+    out[16] = ink_r9
+    out[17] = ink_max_run_len
+    return out
+}
+
 pub fn prof_reset() {
-    // The stroke probe is independent of CPUI_PAINT_PROFILE: reset it
-    // even when the paint profiler is off.
+    // The stroke probe and the ink probe are independent of
+    // CPUI_PAINT_PROFILE: reset them even when the paint profiler is off.
     prof_probe_reset()
+    prof_ink_reset()
     if !prof_enabled() { return }
     text_ns = 0
     text_lookup_ns = 0

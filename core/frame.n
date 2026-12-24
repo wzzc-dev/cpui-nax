@@ -1217,6 +1217,57 @@ pub fn frame_t.measure(*self, font_t font, string text):f32 {
     return text_measure_width(font, text)
 }
 
+fn ink_flush_run(int run_len, ptr<int> runs, ptr<int> max_run, ptr<int> r1,
+        ptr<int> r2, ptr<int> r3, ptr<int> r4, ptr<int> r5, ptr<int> r6,
+        ptr<int> r7, ptr<int> r8, ptr<int> r9) {
+    *runs += 1
+    if run_len > *max_run { *max_run = run_len }
+    if run_len == 1 { *r1 += 1 } else if run_len == 2 { *r2 += 1 } else if run_len == 3 { *r3 += 1 } else if run_len == 4 { *r4 += 1 } else if run_len == 5 { *r5 += 1 } else if run_len == 6 { *r6 += 1 } else if run_len == 7 { *r7 += 1 } else if run_len == 8 { *r8 += 1 } else { *r9 += 1 }
+}
+
+// Inlined glyph-ink blend for the unprofiled path. Produces exactly
+// the pixels canvas_t.blend_at(px, py, color, b as f32 / 255.0) would
+// produce for a cov byte b in [1, 255], with the destination already
+// clip-checked by the caller (cx0 <= px < cx1, cy0 <= py < cy1, both
+// inside the canvas), and without the per-pixel blend_at dispatch,
+// blend_div255_init guard, profiler hooks, or float coverage round
+// trip. Equivalence: the probe showed cov_i == b for every byte
+// (verified exhaustively over all 256 values), so the lookup math
+// below is blend_at's own with cov_i replaced by b. The cov_a == 255
+// shortcut (out = source color) and the opaque direct write are the
+// same identities blend_at uses. Only used when profiling is off
+// (prof_is_enabled() false); the profiled path keeps calling
+// blend_at so blend_calls / edge_calls / opaque_calls stay exact.
+// Text colors in this codebase are opaque (a == 255); the
+// colour.a != 255 case is still handled exactly as blend_at does,
+// so non-opaque colors cannot change a pixel either.
+fn ink_blend_inline(ptr<canvas_t> c, int px, int py, int src_r, int src_g,
+        int src_b, int src_a, u32 packed, int b) {
+    var cov_a = b
+    if src_a != 255 { cov_a = blend_div255(b, src_a) }
+    if cov_a <= 0 { return }
+    var idx = py * c.width_v + px
+    if cov_a == 255 {
+        c.pixels[idx] = packed
+        return
+    }
+    var keep = 255 - cov_a
+    var dst = c.pixels[idx]
+    var dst_r = ((dst >> 24) & 0xff) as int
+    var dst_g = ((dst >> 16) & 0xff) as int
+    var dst_b = ((dst >> 8) & 0xff) as int
+    var dst_a = (dst & 0xff) as int
+    var out_red = blend_div255(src_r, cov_a) + blend_div255(dst_r, keep)
+    var out_green = blend_div255(src_g, cov_a) + blend_div255(dst_g, keep)
+    var out_blue = blend_div255(src_b, cov_a) + blend_div255(dst_b, keep)
+    var out_alpha = cov_a + blend_div255(dst_a, keep)
+    if out_red > 255 { out_red = 255 }
+    if out_green > 255 { out_green = 255 }
+    if out_blue > 255 { out_blue = 255 }
+    if out_alpha > 255 { out_alpha = 255 }
+    c.pixels[idx] = (out_red as u32 << 24) | (out_green as u32 << 16) | (out_blue as u32 << 8) | (out_alpha as u32)
+}
+
 // FreeType path: renders each codepoint through the glyph cache and
 // alpha-blends the grayscale coverage into the canvas, clipped to
 // bounds_clip() (blend_at itself does not check clips).
@@ -1282,15 +1333,110 @@ pub fn frame_t.text_ft(*self, font_t font, point_t at, string text, color_t colo
             var ox = (cur_x * scale) as int + g.left
             var oy = ((cur_y + font.size_v * 0.88) * scale) as int - g.top
             var prof_bt0 = prof.prof_start()
-            for int gy = 0; gy < g.rows; gy += 1 {
-                var py = oy + gy
-                if py < cy0 || py >= cy1 { continue }
-                for int gx = 0; gx < g.width; gx += 1 {
-                    var px = ox + gx
-                    if px < cx0 || px >= cx1 { continue }
-                    var cov = g.cov[gy * g.pitch + gx] as f32 / 255.0
-                    if cov > 0.0 {
+            if prof.prof_ink_probe() {
+                // Measurement only (CPUI_INK_PROBE=1): same clip checks,
+                // same blend_at calls, same order -- the row scan is
+                // additionally grouped into same-coverage-byte runs.
+                int pg = 0
+                int pvisit = 0
+                int pnonz = 0
+                int pc255 = 0
+                int ppart = 0
+                int pcov0 = 0
+                int pclip = 0
+                int pruns = 0
+                int pmaxrun = 0
+                int pr1 = 0
+                int pr2 = 0
+                int pr3 = 0
+                int pr4 = 0
+                int pr5 = 0
+                int pr6 = 0
+                int pr7 = 0
+                int pr8 = 0
+                int pr9 = 0
+                pg = 1
+                for int gy = 0; gy < g.rows; gy += 1 {
+                    var py = oy + gy
+                    if py < cy0 || py >= cy1 { continue }
+                    int run_cov = -1
+                    int run_len = 0
+                    for int gx = 0; gx < g.width; gx += 1 {
+                        var px = ox + gx
+                        if px < cx0 || px >= cx1 {
+                            pclip += 1
+                            if run_len > 0 {
+                                ink_flush_run(run_len, &pruns, &pmaxrun, &pr1, &pr2, &pr3, &pr4, &pr5, &pr6, &pr7, &pr8, &pr9)
+                                run_len = 0
+                                run_cov = -1
+                            }
+                            continue
+                        }
+                        pvisit += 1
+                        var b = g.cov[gy * g.pitch + gx] as int
+                        if b == 0 {
+                            pcov0 += 1
+                            if run_len > 0 {
+                                ink_flush_run(run_len, &pruns, &pmaxrun, &pr1, &pr2, &pr3, &pr4, &pr5, &pr6, &pr7, &pr8, &pr9)
+                                run_len = 0
+                                run_cov = -1
+                            }
+                            continue
+                        }
+                        pnonz += 1
+                        if b == 255 { pc255 += 1 } else { ppart += 1 }
+                        var cov = b as f32 / 255.0
                         c.blend_at(px, py, color, cov)
+                        if b == run_cov { run_len += 1 } else {
+                            if run_len > 0 {
+                                ink_flush_run(run_len, &pruns, &pmaxrun, &pr1, &pr2, &pr3, &pr4, &pr5, &pr6, &pr7, &pr8, &pr9)
+                            }
+                            run_cov = b
+                            run_len = 1
+                        }
+                    }
+                    if run_len > 0 {
+                        ink_flush_run(run_len, &pruns, &pmaxrun, &pr1, &pr2, &pr3, &pr4, &pr5, &pr6, &pr7, &pr8, &pr9)
+                    }
+                }
+                prof.prof_ink_flush(pg, pvisit, pnonz, pc255, ppart, pcov0, pclip, pruns, pmaxrun)
+                prof.prof_ink_flush_runs(pr1, pr2, pr3, pr4, pr5, pr6, pr7, pr8, pr9)
+            } else if !prof.prof_is_enabled() {
+                // Unprofiled ink loop: inline the blend (see
+                // ink_blend_inline). The bounds check before the call
+                // mirrors the clip test above, so no out-of-canvas
+                // write can occur; cov == 0 cells are skipped. Source
+                // channel values are lifted out of the pixel loop.
+                blend_div255_init()
+                var src_r = color.r as int
+                var src_g = color.g as int
+                var src_b = color.b as int
+                var src_a = color.a as int
+                var packed = color.pack()
+                for int gy = 0; gy < g.rows; gy += 1 {
+                    var py = oy + gy
+                    if py < cy0 || py >= cy1 { continue }
+                    var base = gy * g.pitch
+                    for int gx = 0; gx < g.width; gx += 1 {
+                        var px = ox + gx
+                        if px < cx0 || px >= cx1 { continue }
+                        var b = g.cov[base + gx] as int
+                        if b > 0 {
+                            ink_blend_inline(c, px, py, src_r, src_g, src_b, src_a, packed, b)
+                        }
+                    }
+                }
+            } else {
+                for int gy = 0; gy < g.rows; gy += 1 {
+                    var py = oy + gy
+                    if py < cy0 || py >= cy1 { continue }
+                    for int gx = 0; gx < g.width; gx += 1 {
+                        var px = ox + gx
+                        if px < cx0 || px >= cx1 { continue }
+                        var cov = g.cov[gy * g.pitch + gx] as f32 / 255.0
+                        if cov > 0.0 {
+                            c.blend_at(px, py, color, cov)
+                        }
                     }
                 }
             }
