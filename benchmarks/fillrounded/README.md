@@ -94,6 +94,74 @@ only, the rest are stroke). Counts agree.
    only (no `memset`: it fills single bytes, not a u32 pattern);
    otherwise revert both and document the no-go here.
 
+## Iterations tried (both reverted — no-go)
+
+Two iterations were tried against the probe, per the task timebox.
+Both were verified pixel-identical (unit 14/14, integration 28/28,
+snapshots 6/6 at 0 differing pixels) and measured with interleaved
+unprofiled A/B pairs (before, after, before, after, …; 6 pairs each;
+raw logs in `benchmarks/fillrounded/raw/ab1/` and `ab2/`). Neither
+showed a clean win on both scenes, so both were reverted:
+`core/frame.n` is byte-identical to the probe checkpoint `7647ccb`
+(only the default-off `CPUI_FILL_PROBE` hook and this README remain).
+
+### Iteration 1: constant-coverage straight runs in `fill_rounded`
+
+Top/bottom radius-band rows were walked in segments: pixels with
+`qx <= 0 && qy > 0` (run quadrant, `mx = 0`, so `len =
+sqrt_approx(qy*qy)` and `m` are row/rad constants) were blended as one
+constant-coverage run — opaque cov == 1.0 runs via a direct store,
+other runs with the cached coverage — and every other pixel took the
+generic SDF. Run boundaries were found by scanning with the same
+qx/qy tests as `rounded_sdf_fast` and never crossed the `cx` radius
+switch, so `qy` stayed row-constant and the coverage was bit-identical
+by construction. The probe confirmed the effect: hello `sdf_px`
+3,982 → 1,489/frame and probe `row` 1.248 → 0.635 ms/frame, with the
+quadrant counts unchanged.
+
+Unprofiled interleaved A/B (6 pairs, then a re-run of the same 6
+pairs to check reproducibility):
+
+| Run | hello before | hello after | list before | list after |
+|---|---:|---:|---:|---:|
+| A/B batch 1 | 3.047 | 2.764 (−9.3%, 6/6) | 5.417 | 5.664 (+4.6%, 1/6) |
+| A/B batch 2 | 2.942 | 2.920 (−0.8%, 4/6) | 5.393 | 5.363 (−0.6%, 4/6) |
+
+The first batch's hello gain did not reproduce (−9.3% → −0.8%) and
+its list regression flipped sign, i.e. both were host drift, not the
+change. The remaining per-pixel `dx/rad` recomputation in the segment
+scan offsets most of the SDF saving in unprofiled time. Rejected.
+
+### Iteration 2: pointer-walking `fill_row_opaque`
+
+The row writer was changed from `c.pixels[base + x]` to a walked
+`anyptr` (`*(base as ptr<u32>)`, `base += 4`), so each store advances
+the pointer instead of recomputing the index. Pixels identical (same
+packed value, same order). Unprofiled interleaved A/B, 6 pairs,
+against iteration 1 (run cache) as `before`:
+
+| Scene | Before median | After median | Delta | After wins |
+|---|---:|---:|---:|---:|
+| hello | 2.793 ms | 2.854 ms | +2.19% | 1/6 |
+| list | 5.728 ms | 5.546 ms | −3.18% | 5/6 |
+
+The pointer walk helped list (whose `fill_rect` interior is 98.7% of
+fill px) but hurt hello, where `fill_rounded`'s straight spans
+dominate the opaque writes. A mixed result with no clean win on both
+scenes is not a keep. Rejected.
+
+### Conclusion
+
+The fill paths are already direct stores wherever the coverage is
+constant: the full-screen background is 100% `fill_row_opaque`, and
+`fill_rounded`'s straight spans already bypass the SDF. The residual
+is loop/index overhead (probe `resid` 0.457–0.500 ms/frame on hello)
+that the Nax codegen does not vectorize away and that neither run
+caching nor pointer walking removes cleanly. This closes the item as
+a documented no-go; do not retry run caching or bulk row writes for
+these paths without a new measurement that shows a larger SDF/blend
+share.
+
 ## Guardrails
 
 - Pixels must not change: unit 14/14, integration 28/28, all 6 golden
