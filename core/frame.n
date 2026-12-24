@@ -1241,13 +1241,14 @@ fn ink_flush_run(int run_len, ptr<int> runs, ptr<int> max_run, ptr<int> r1,
 // Text colors in this codebase are opaque (a == 255); the
 // colour.a != 255 case is still handled exactly as blend_at does,
 // so non-opaque colors cannot change a pixel either.
-fn ink_blend_inline(ptr<canvas_t> c, int px, int py, color_t color, int b) {
+fn ink_blend_inline(ptr<canvas_t> c, int px, int py, int src_r, int src_g,
+        int src_b, int src_a, u32 packed, int b) {
     var cov_a = b
-    if color.a != 255 { cov_a = blend_div255(b, color.a as int) }
+    if src_a != 255 { cov_a = blend_div255(b, src_a) }
     if cov_a <= 0 { return }
     var idx = py * c.width_v + px
     if cov_a == 255 {
-        c.pixels[idx] = color.pack()
+        c.pixels[idx] = packed
         return
     }
     var keep = 255 - cov_a
@@ -1256,9 +1257,9 @@ fn ink_blend_inline(ptr<canvas_t> c, int px, int py, color_t color, int b) {
     var dst_g = ((dst >> 16) & 0xff) as int
     var dst_b = ((dst >> 8) & 0xff) as int
     var dst_a = (dst & 0xff) as int
-    var out_red = blend_div255(color.r as int, cov_a) + blend_div255(dst_r, keep)
-    var out_green = blend_div255(color.g as int, cov_a) + blend_div255(dst_g, keep)
-    var out_blue = blend_div255(color.b as int, cov_a) + blend_div255(dst_b, keep)
+    var out_red = blend_div255(src_r, cov_a) + blend_div255(dst_r, keep)
+    var out_green = blend_div255(src_g, cov_a) + blend_div255(dst_g, keep)
+    var out_blue = blend_div255(src_b, cov_a) + blend_div255(dst_b, keep)
     var out_alpha = cov_a + blend_div255(dst_a, keep)
     if out_red > 255 { out_red = 255 }
     if out_green > 255 { out_green = 255 }
@@ -1404,8 +1405,14 @@ pub fn frame_t.text_ft(*self, font_t font, point_t at, string text, color_t colo
                 // Unprofiled ink loop: inline the blend (see
                 // ink_blend_inline). The bounds check before the call
                 // mirrors the clip test above, so no out-of-canvas
-                // write can occur; cov == 0 cells are skipped.
+                // write can occur; cov == 0 cells are skipped. Source
+                // channel values are lifted out of the pixel loop.
                 blend_div255_init()
+                var src_r = color.r as int
+                var src_g = color.g as int
+                var src_b = color.b as int
+                var src_a = color.a as int
+                var packed = color.pack()
                 for int gy = 0; gy < g.rows; gy += 1 {
                     var py = oy + gy
                     if py < cy0 || py >= cy1 { continue }
@@ -1415,7 +1422,7 @@ pub fn frame_t.text_ft(*self, font_t font, point_t at, string text, color_t colo
                         if px < cx0 || px >= cx1 { continue }
                         var b = g.cov[base + gx] as int
                         if b > 0 {
-                            ink_blend_inline(c, px, py, color, b)
+                            ink_blend_inline(c, px, py, src_r, src_g, src_b, src_a, packed, b)
                         }
                     }
                 }
