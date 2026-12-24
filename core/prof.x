@@ -185,7 +185,135 @@ pub fn prof_sdf_call() {
     sdf_calls += 1
 }
 
+// ---------------------------------------------------------------------------
+// stroke_rounded band probe (measurement only, off by default).
+//
+// Activated only when CPUI_STROKE_PROBE=1. Separates stroke_rounded's
+// interior direct-writes from edge-band work, which the aggregate
+// opaque/edge/SDF counters cannot: band pixels by outcome (saturated
+// direct-write, no-sqrt arithmetic, sqrt branch split into true corner
+// diagonals vs one-component straight edges), coverage-zero discards,
+// and blend_at calls by coverage >= 1 vs < 1. Timers: whole row x-loop
+// (probe_row_ns), the sqrt branch body (probe_sqrt_ns), and the band
+// blend_at call (probe_blend_ns, includes ~2 clock calls per blend).
+// probe_row_ns - probe_sqrt_ns - probe_blend_ns bounds the remaining
+// per-pixel coverage arithmetic. Counts are exact; timers are inflated
+// by the probe's own clock calls, so use them for shares, not absolutes.
+var probe_enabled_v = false
+var probe_enabled_checked = false
+
+var probe_calls = 0 as i64
+var probe_rows = 0 as i64
+var probe_interior_px = 0 as i64
+var probe_band_px = 0 as i64
+var probe_sat_px = 0 as i64
+var probe_nosat_px = 0 as i64
+var probe_sqrt_px = 0 as i64
+var probe_sqrt_corner_px = 0 as i64
+var probe_sqrt_straight_px = 0 as i64
+var probe_cov0_px = 0 as i64
+var probe_blend_px = 0 as i64
+var probe_blend_cov1_px = 0 as i64
+var probe_blend_covlt1_px = 0 as i64
+var probe_row_ns = 0 as i64
+var probe_sqrt_ns = 0 as i64
+var probe_blend_ns = 0 as i64
+
+pub fn prof_stroke_probe():bool {
+    if probe_enabled_checked { return probe_enabled_v }
+    probe_enabled_checked = true
+    var v = libc.getenv('CPUI_STROKE_PROBE'.to_cstr())
+    if v != null {
+        var s = v.to_string()
+        if s.len() > 0 && s[0] == 49 {
+            probe_enabled_v = true
+        }
+    }
+    return probe_enabled_v
+}
+
+pub fn prof_probe_start():i64 {
+    if !prof_stroke_probe() { return 0 }
+    return prof_now_ns()
+}
+
+pub fn prof_probe_accum(int kind, i64 t0) {
+    if t0 == 0 { return }
+    var dt = prof_now_ns() - t0
+    if kind == 1 { probe_row_ns += dt }
+    if kind == 2 { probe_sqrt_ns += dt }
+    if kind == 3 { probe_blend_ns += dt }
+}
+
+pub fn prof_probe_call() {
+    if !prof_stroke_probe() { return }
+    probe_calls += 1
+}
+
+// Row-local band counts, flushed once per row by stroke_rounded.
+pub fn prof_probe_row(int interior, int band, int sat, int nosat, int sqrt_px,
+        int sqrt_corner, int sqrt_straight, int cov0, int blend, int blend_cov1,
+        int blend_covlt1) {
+    if !prof_stroke_probe() { return }
+    probe_rows += 1
+    probe_interior_px += interior
+    probe_band_px += band
+    probe_sat_px += sat
+    probe_nosat_px += nosat
+    probe_sqrt_px += sqrt_px
+    probe_sqrt_corner_px += sqrt_corner
+    probe_sqrt_straight_px += sqrt_straight
+    probe_cov0_px += cov0
+    probe_blend_px += blend
+    probe_blend_cov1_px += blend_cov1
+    probe_blend_covlt1_px += blend_covlt1
+}
+
+pub fn prof_probe_reset() {
+    if !prof_stroke_probe() { return }
+    probe_calls = 0
+    probe_rows = 0
+    probe_interior_px = 0
+    probe_band_px = 0
+    probe_sat_px = 0
+    probe_nosat_px = 0
+    probe_sqrt_px = 0
+    probe_sqrt_corner_px = 0
+    probe_sqrt_straight_px = 0
+    probe_cov0_px = 0
+    probe_blend_px = 0
+    probe_blend_cov1_px = 0
+    probe_blend_covlt1_px = 0
+    probe_row_ns = 0
+    probe_sqrt_ns = 0
+    probe_blend_ns = 0
+}
+
+pub fn prof_probe_snapshot(int frames):[i64; 16] {
+    [i64; 16] out = []
+    out[0] = probe_calls
+    out[1] = probe_rows
+    out[2] = probe_interior_px
+    out[3] = probe_band_px
+    out[4] = probe_sat_px
+    out[5] = probe_nosat_px
+    out[6] = probe_sqrt_px
+    out[7] = probe_sqrt_corner_px
+    out[8] = probe_sqrt_straight_px
+    out[9] = probe_cov0_px
+    out[10] = probe_blend_px
+    out[11] = probe_blend_cov1_px
+    out[12] = probe_blend_covlt1_px
+    out[13] = probe_row_ns
+    out[14] = probe_sqrt_ns
+    out[15] = probe_blend_ns
+    return out
+}
+
 pub fn prof_reset() {
+    // The stroke probe is independent of CPUI_PAINT_PROFILE: reset it
+    // even when the paint profiler is off.
+    prof_probe_reset()
     if !prof_enabled() { return }
     text_ns = 0
     text_lookup_ns = 0
