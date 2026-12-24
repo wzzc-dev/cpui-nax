@@ -9,6 +9,31 @@ import cpui.core as core
 import cpui.ui as ui
 import cpui.core.prof as prof
 
+// Prints the accumulated stroke-band probe counters (only when
+// CPUI_STROKE_PROBE=1; a no-op otherwise). Fields are documented in
+// core/prof.x: prof_probe_snapshot returns 16 i64 counters in a fixed
+// order. Independent of CPUI_PAINT_PROFILE.
+fn report_stroke_probe(int frames) {
+    if !prof.prof_stroke_probe() { return }
+    var p = prof.prof_probe_snapshot(frames)
+    var f = frames
+    if f <= 0 { f = 1 }
+    fmt.printf('stroke_probe frames=%d calls=%d rows=%d\n', f, p[0], p[1])
+    fmt.printf('stroke_probe interior_px=%d band_px=%d sat_px=%d nosat_px=%d sqrt_px=%d sqrt_corner_px=%d sqrt_straight_px=%d cov0_px=%d\n',
+        p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9])
+    fmt.printf('stroke_probe blend_px=%d blend_cov1_px=%d blend_covlt1_px=%d\n', p[10], p[11], p[12])
+    fmt.printf('stroke_probe row_ns=%d sqrt_ns=%d blend_ns=%d\n', p[13], p[14], p[15])
+    fmt.printf('stroke_probe per_frame_ms row=%.3f sqrt=%.3f blend=%.3f resid=%.3f\n',
+        p[13] as f64 / f as f64 / 1000000.0, p[14] as f64 / f as f64 / 1000000.0,
+        p[15] as f64 / f as f64 / 1000000.0,
+        (p[13] - p[14] - p[15]) as f64 / f as f64 / 1000000.0)
+    fmt.printf('stroke_probe per_frame_counts interior=%.1f band=%.1f sat=%.1f nosat=%.1f sqrt=%.1f sqrt_corner=%.1f sqrt_straight=%.1f cov0=%.1f blend=%.1f blend_cov1=%.1f blend_covlt1=%.1f\n',
+        p[2] as f64 / f as f64, p[3] as f64 / f as f64, p[4] as f64 / f as f64,
+        p[5] as f64 / f as f64, p[6] as f64 / f as f64, p[7] as f64 / f as f64,
+        p[8] as f64 / f as f64, p[9] as f64 / f as f64, p[10] as f64 / f as f64,
+        p[11] as f64 / f as f64, p[12] as f64 / f as f64)
+}
+
 // Prints the accumulated paint-profiler counters (only when
 // CPUI_PAINT_PROFILE=1; a no-op otherwise). Fields are documented in
 // core/prof.x: prof_snapshot returns 32 i64 counters in a fixed order.
@@ -203,6 +228,7 @@ fn bench_hello(int frames, int warmup, int threads) {
         samples.push(t1 - t0)
     }
     report_profile(frames)
+    report_stroke_probe(frames)
     print_stats('hello_full', samples, frames, warmup)
     fmt.printf('hello_parallel_workers=%d\n', target.parallel_workers())
     // Static frame: no invalidate, so ctx.frame() does build/layout/damage
@@ -298,6 +324,7 @@ fn bench_list(int frames, int warmup) {
         }
     }
     report_profile(frames)
+    report_stroke_probe(frames)
     print_stats('list_scroll', samples, frames, warmup)
     fmt.printf('list_scroll final_offset=%.0f avg_visible_rows=%.1f nodes=%d\n', app.last_offset, total as f64 / frames as f64, ctx.last_nodes.len())
     // list_static: same scroll deltas, but painting disabled. Clear

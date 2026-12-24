@@ -565,7 +565,20 @@ pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width,
     var rad_bl = corners.bl
     if rad_bl > cmaxr { rad_bl = cmaxr }
     if rad_bl < 0.0 { rad_bl = 0.0 }
+    prof.prof_probe_call()
     for int y = iy0; y < iy1; y += 1 {
+        var probe_t0 = prof.prof_probe_start()
+        var probe_interior = 0
+        var probe_band = 0
+        var probe_sat = 0
+        var probe_nosat = 0
+        var probe_sqrt_px = 0
+        var probe_sqrt_corner = 0
+        var probe_sqrt_straight = 0
+        var probe_cov0 = 0
+        var probe_blend = 0
+        var probe_blend_cov1 = 0
+        var probe_blend_covlt1 = 0
         var py = y as f32 + 0.5
         var dy = abs_f(py - cy) - hy
         var in_y = py > outer.y + inset && py < outer.bottom() - inset
@@ -587,8 +600,10 @@ pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width,
                 } else {
                     self.blend_at(x, y, color, 1.0)
                 }
+                probe_interior += 1
                 continue
             }
+            probe_band += 1
             var dx = abs_f(px - cx) - hx
             var rad = rad_l
             if px >= cx { rad = rad_r }
@@ -607,11 +622,14 @@ pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width,
                     } else {
                         self.blend_at(x, y, color, 1.0)
                     }
+                    probe_sat += 1
                     continue
                 }
+                probe_nosat += 1
             } else {
                 var sdf_t0 = prof.prof_start()
                 if sdf_t0 != 0 { prof.prof_sdf_call() }
+                var probe_sqrt_t0 = prof.prof_probe_start()
                 var mx = qx
                 if mx < 0.0 { mx = 0.0 }
                 var my = qy
@@ -622,14 +640,31 @@ pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width,
                 if m > 0.0 { m = 0.0 }
                 sdf = m + len - rad
                 prof.prof_stop(9, sdf_t0)
+                prof.prof_probe_accum(2, probe_sqrt_t0)
+                probe_sqrt_px += 1
+                if qx > 0.0 && qy > 0.0 {
+                    probe_sqrt_corner += 1
+                } else {
+                    probe_sqrt_straight += 1
+                }
             }
             var cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
             // The half of the border lying inside the rect (CPUI strokes inside/centered).
             cov = cov * clamp_f((0.5 as f32) - (sdf + width), 0.0, 1.0)
             if cov > 0.0 {
+                var probe_blend_t0 = prof.prof_probe_start()
                 self.blend_at(x, y, color, cov)
+                prof.prof_probe_accum(3, probe_blend_t0)
+                probe_blend += 1
+                if cov >= 1.0 { probe_blend_cov1 += 1 } else { probe_blend_covlt1 += 1 }
+            } else {
+                probe_cov0 += 1
             }
         }
+        prof.prof_probe_accum(1, probe_t0)
+        prof.prof_probe_row(probe_interior, probe_band, probe_sat, probe_nosat,
+            probe_sqrt_px, probe_sqrt_corner, probe_sqrt_straight, probe_cov0,
+            probe_blend, probe_blend_cov1, probe_blend_covlt1)
     }
     prof.prof_stop(10, prof_t0)
     prof.prof_stop(14, prof_t0)
