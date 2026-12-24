@@ -106,10 +106,51 @@ pub fn color_t.premul(color_t c, f32 coverage):u32 {
     return ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | (a * 255.0 + 0.5) as u32
 }
 
+// ---------------------------------------------------------------------------
+// /255 rounding lookup for blend_at.
+//
+// Every division in blend_at is of the form (v * m + 127) / 255 with
+// v, m in [0, 255] (cov_i and colour alpha; a channel byte and cov_a /
+// keep). The table stores exactly that expression for all 65536 input
+// pairs, indexed by (v << 8) | m. It is built lazily on first use, once
+// per process, before any blending; the single guard flag is checked on
+// every call but only the init loop runs once. Because the table is
+// defined as the old formula itself, every entry is bit-identical by
+// construction -- no rounding edge case can differ. The Nax compiler
+// does not strength-reduce integer division (benchmarks/codegen/report.md),
+// so this table, not codegen, is what removes the divisions.
+//
+// When colour.a == 255 the cov_a division degenerates:
+// (cov_i * 255 + 127) / 255 == cov_i for all cov_i in [0, 255], because
+// the dividend is 255 * cov_i + 127 with 0 <= 127 < 255. That branch
+// skips the lookup entirely. The same shortcut applies at cov_a == 255
+// (keep == 0): the destination terms vanish and the output is the source
+// color exactly, so the blend is skipped.
+// ---------------------------------------------------------------------------
+
+[u8] blend_div255_table = []
+var blend_div255_ready = false
+
+fn blend_div255_init() {
+    if blend_div255_ready { return }
+    blend_div255_table = []
+    for int v = 0; v < 256; v += 1 {
+        for int m = 0; m < 256; m += 1 {
+            blend_div255_table.push(((v * m + 127) / 255) as u8)
+        }
+    }
+    blend_div255_ready = true
+}
+
+fn blend_div255(int v, int m):int {
+    return blend_div255_table[(v << 8) | m] as int
+}
+
 // Blends one premultiplied pixel. Hot path: integer arithmetic only, no
 // struct construction, and the fully-opaque fast path writes the packed
 // source color directly.
 pub fn canvas_t.blend_at(*self, int x, int y, color_t color, f32 coverage) {
+    blend_div255_init()
     var prof_t0 = prof.prof_start()
     var prof_kind = 6
     if color.a < 255 { prof_kind = 8 } else if coverage < 1.0 { prof_kind = 7 }
@@ -123,15 +164,26 @@ pub fn canvas_t.blend_at(*self, int x, int y, color_t color, f32 coverage) {
     }
     var cov = clamp_f(coverage, 0.0, 1.0)
     var cov_i = (cov * 255.0 + 0.5) as int
-    var cov_a = (cov_i * (color.a as int) + 127) / 255
+    var cov_a = cov_i
+    if color.a != 255 { cov_a = blend_div255(cov_i, color.a as int) }
     if cov_a <= 0 { prof.prof_stop(prof_kind, prof_t0); return }
     var keep = 255 - cov_a
     var idx = y * self.width_v + x
     var dst = self.pixels[idx]
-    var out_red = ((color.r as int) * cov_a + 127) / 255 + (((dst >> 24) & 0xff) as int * keep + 127) / 255
-    var out_green = ((color.g as int) * cov_a + 127) / 255 + (((dst >> 16) & 0xff) as int * keep + 127) / 255
-    var out_blue = ((color.b as int) * cov_a + 127) / 255 + (((dst >> 8) & 0xff) as int * keep + 127) / 255
-    var out_alpha = cov_a + ((dst & 0xff) as int * keep + 127) / 255
+    var dst_r = ((dst >> 24) & 0xff) as int
+    var dst_g = ((dst >> 16) & 0xff) as int
+    var dst_b = ((dst >> 8) & 0xff) as int
+    var dst_a = (dst & 0xff) as int
+    var out_red = color.r as int
+    var out_green = color.g as int
+    var out_blue = color.b as int
+    var out_alpha = 255
+    if cov_a != 255 {
+        out_red = blend_div255(color.r as int, cov_a) + blend_div255(dst_r, keep)
+        out_green = blend_div255(color.g as int, cov_a) + blend_div255(dst_g, keep)
+        out_blue = blend_div255(color.b as int, cov_a) + blend_div255(dst_b, keep)
+        out_alpha = cov_a + blend_div255(dst_a, keep)
+    }
     if out_red > 255 { out_red = 255 }
     if out_green > 255 { out_green = 255 }
     if out_blue > 255 { out_blue = 255 }
