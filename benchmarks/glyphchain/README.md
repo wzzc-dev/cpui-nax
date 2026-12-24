@@ -2,14 +2,19 @@
 
 Base: `main` tip `20e3c7b` (PR #23 merged). PR #18 replaced the
 4,096-slot linear scan with a 1,024-bucket hash index over the
-unchanged FIFO ring. This item probes what remains — chain walk vs
-hash computation — and then tries a direct-index / open-addressing
-table over the same ring, same key (`face_id`, `pixel_size` as
-passed, `code`, plus `valid`), same FIFO eviction semantics
+unchanged FIFO ring. This item probed what remains — chain walk vs
+hash computation — and tried a direct-index / open-addressing table
+over the same ring, same key (`face_id`, `pixel_size` as passed,
+`code`, plus `valid`), same FIFO eviction semantics
 (`ft_cache_store` overwrites slot `ft_cache_next`, advances modulo
 4,096).
 
-## Probe (step 1, checkpoint)
+**Verdict: no-go.** Two implementation iterations were tried and
+both made the unprofiled medians worse. All code changes were
+reverted; only the env-gated probe (`CPUI_GLYPH_PROBE=1`,
+default off) and this document remain.
+
+## Probe (step 1, checkpoint `cbba234`)
 
 Env-gated `CPUI_GLYPH_PROBE=1` in `core/prof.x` / `core/font_ft.x`
 (independent of `CPUI_PAINT_PROFILE`, default off). The probe path
@@ -57,18 +62,70 @@ Measured frames only: hello 200 frames, list 120 frames.
 
 There is no chain-walk problem left to fix: the longest chain ever
 seen is 2, and 100% of hello lookups hit the bucket head. The
-remaining per-lookup cost is (a) the hash mix itself (three `u32`
-multiplies plus two xor-shift/multiply finaliser rounds) and (b) a
+remaining per-lookup cost is (a) the hash mix itself and (b) a
 single field comparison on an entry that is ~8 KB apart from its
-neighbours (`ft_cache_entry_t` embeds an 8 KB `ft_glyph_t`), i.e.
-one strided cache-line touch per lookup. An open-addressing table
-of compact 16-byte entries (`face_id`, `pixel_size`, `code`,
-`slot_idx`) keeps the ring and FIFO eviction untouched, removes
-both the chain walk and the 8 KB stride, and keeps the same hash
-quality — that is the candidate implemented in step 2. A cheaper
-hash alone can only save a few ns per lookup (the mix is already
-~5 multiplies), so it is only tried as iteration 2 if the table
-alone is not a clean win.
+neighbours (`ft_cache_entry_t` embeds an 8 KB `ft_glyph_t`). An
+open-addressing table of compact 16-byte entries (`face_id`,
+`pixel_size`, `code`, `slot_idx`) was the candidate: it keeps the
+ring and FIFO eviction untouched, removes both the chain walk and
+the 8 KB stride, and keeps the same hash quality.
+
+## Iteration 1 — open-addressing table
+
+`core/font_ft.x` only: 8,192-entry compact table (load factor
+≤ 0.5), linear probing, backward-shift deletion on FIFO eviction
+(Knuth 6.4R), `ft_cache_find` via probe, `ft_cache_store` removing
+the overwritten slot's old key before inserting the new one. Same
+hash mix as #18. Correctness: profiled counts unchanged (hello
+359,800 hits / 0 misses / `ft_render_ns=0`; list 508,573 / 8),
+unit 14/14 passed.
+
+Unprofiled, interleaved A/B, 3 pairs, before = base `20e3c7b`,
+after = iteration 1 (per-pair medians; raw runs in the A/B script
+output, not committed):
+
+| metric | before median | after median | delta |
+|---|---:|---:|---:|
+| hello_full | 2.816 ms | 3.130 ms | **+11.2%** |
+| hello_static | 0.404 ms | 0.315 ms | −22.0% |
+| list_scroll | 5.378 ms | 5.711 ms | **+6.2%** |
+| list_static | 5.350 ms | 5.537 ms | +3.5% |
+
+Profiled `ft_lookup_ns` barely moved (hello 21.2 → 21.8 ms,
+list 31.1 → 32.4 ms per run), so the table did not even buy the
+lookup time it was supposed to. `hello_static` improved because
+measurement is pure `ft_glyph_advance`, but the headline full-frame
+numbers got worse in every pair.
+
+## Iteration 2 — inlined probe + cheaper hash
+
+Dropped the `ft_index_probe` helper call and the `ft_cache()`
+indirection from the hot path, and cut the hash to one xor-shift
+finaliser (the probe showed chain lengths of at most 2, so the
+second multiply/shift bought nothing). Profiled `ft_lookup_ns`
+did fall (hello 19.7 ms, list 28.1 ms), but unprofiled medians
+still got worse:
+
+| metric | before median | after median | delta |
+|---|---:|---:|---:|
+| hello_full | 2.730 ms | 3.010 ms | **+10.3%** |
+| hello_static | 0.301 ms | 0.354 ms | +17.6% |
+| list_scroll | 5.036 ms | 5.517 ms | **+9.6%** |
+| list_static | 5.166 ms | 5.518 ms | +6.8% |
+
+## Why the table lost
+
+The bucket-head chain is already a direct index for the common
+case: one hash, one head load, one field comparison, done. The
+open-addressing table replaced that with a hash plus a probe loop
+with a data-dependent exit — under the pinned Nax codegen the
+loop and the extra indirection cost more than the 8 KB stride it
+removed, and the probe timers (which included two clock calls)
+overstated how much of the lookup the stride actually was. The
+`ft_lookup_ns` profiled win in iteration 2 did not survive to
+unprofiled frame times, which is the only number that matters
+here. Per the task's timebox (two iterations, then stop), no
+further tuning was attempted.
 
 ## Before medians (unprofiled, base `20e3c7b`, 3 runs)
 
@@ -86,3 +143,24 @@ Note: `hello_static` / `list_static` still build and measure the UI
 (`ft_glyph_advance` runs in layout), so they are not neutral
 controls for a cache change — they move with the lookup too, as in
 `benchmarks/glyphcache/README.md`.
+
+## Verification (reverted state, base `20e3c7b` + probe only)
+
+- Unit: `timeout 180 ./scripts/nax.sh test tests/tests.n` —
+  **All 14 passed**.
+- Integration: `timeout 240 ./scripts/nax.sh test
+  tests/integration/integration.n` — **All 28 passed**.
+- Snapshots: `timeout 540 ./scripts/snapshot.sh` — **6 passed, 0
+  failed**, 0 differing pixels, max channel delta 0 on every golden.
+- `CPUI_PAINT_PROFILE=1`: hello 359,800 hits / 0 misses,
+  `ft_render_ns=0`; list 508,573 hits / 8 misses — identical to
+  before (the probe is independent of this switch and off by
+  default).
+
+Edge cases: unchanged by construction — the production lookup,
+store, ring cursor, and negative-caching paths are byte-for-byte
+the base implementation; only the env-gated probe path was added
+to `ft_cache_find`. The ring-wrap (4,097 distinct keys evicting
+the first), negative-cache (space / unmapped codepoints), and
+cross-face / cross-size behaviour documented in
+`benchmarks/glyphcache/README.md` therefore still hold.
