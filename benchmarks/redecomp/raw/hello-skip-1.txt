@@ -1,0 +1,11 @@
+paint_profile frames=200 text_ns=0 text_lookup_ns=0 text_blend_ns=0 text_other_ns=0 text_measure_ns=38214883 text_ft_calls=0
+paint_profile ft_lookup_ns=14191911 ft_render_ns=0 ft_cache_hits=232000 ft_cache_misses=0
+paint_profile opaque_ns=0 edge_ns=0 partial_ns=0 sdf_ns=0 fill_ns=0 fill_rect_ns=0 fill_rounded_ns=0 fill_gradient_ns=0 stroke_ns=0
+paint_profile line_ns=0 circle_ns=0 fill_path_ns=0 draw_image_ns=0
+paint_profile prepaint_ns=98735908 paint_ns=52052 damage_ns=0
+paint_profile blend_calls=0 edge_calls=0 partial_calls=0 opaque_calls=0 opaque_pixels=0 sdf_calls=0
+paint_profile per_frame_ms text=0.000 text_lookup=0.000 text_blend=0.000 text_other=0.000 text_measure=0.191 ft_render=0.000 opaque=0.000 edge=0.000 partial=0.000 sdf=0.000 fill=0.000 paint=0.000 prepaint=0.494 damage=0.000
+hello_full frames=200 warmup=20 median_ns=453514 mean_ns=498674 min_ns=364527 median_us=453.514 mean_us=498.674 min_us=364.527
+hello_parallel_workers=1
+hello_static frames=200 warmup=20 median_ns=435702 mean_ns=480538 min_ns=357192 median_us=435.702 mean_us=480.538 min_us=357.192
+hello_idle vmrss_kib=30396
