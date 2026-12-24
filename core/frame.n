@@ -501,6 +501,148 @@ pub fn canvas_t.fill_gradient(*self, rect_t rect, corners_t corners, gradient_t 
     prof.prof_stop(13, prof_t0)
 }
 
+// Evaluates the sqrt branch for a top/bottom straight-edge pixel
+// (qx <= 0, qy > 0) and returns the stroke coverage, exactly as the
+// generic loop in stroke_rounded computes it (mx = 0, so len is
+// sqrt_approx(my*my); m = max(qx, qy) clamped at 0). The band cache
+// calls this once per constant-sdf run instead of once per pixel.
+fn stroke_run_cov(f32 qx, f32 qy, f32 rad, f32 width):f32 {
+    var my = qy
+    if my < 0.0 { my = 0.0 }
+    var len = sqrt_approx(my * my)
+    var m = qx
+    if qy > m { m = qy }
+    if m > 0.0 { m = 0.0 }
+    var sdf = m + len - rad
+    var cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
+    cov = cov * clamp_f((0.5 as f32) - (sdf + width), 0.0, 1.0)
+    return cov
+}
+
+// Blends one constant-coverage run of stroke band pixels. probe_kind
+// selects the probe accounting: 0 = run-start pixel (a fresh
+// stroke_run_cov evaluation, counted as one sqrt pixel), 1 = run
+// continuation (cached coverage). Keeping the per-pixel blend and
+// probe bookkeeping in a helper keeps the row loop's live ranges
+// small enough for the Nax register allocator.
+fn stroke_run_blend(ptr<canvas_t> c, int y, int x, color_t color, f32 cov,
+        int probe_kind, ptr<int> band, ptr<int> sqrt_px, ptr<int> sqrt_straight,
+        ptr<int> cov0, ptr<int> blend, ptr<int> blend_cov1, ptr<int> blend_covlt1) {
+    if cov > 0.0 {
+        if prof.prof_stroke_probe() {
+            var probe_blend_t0 = prof.prof_probe_start()
+            c.blend_at(x, y, color, cov)
+            prof.prof_probe_accum(3, probe_blend_t0)
+        } else {
+            c.blend_at(x, y, color, cov)
+        }
+        *blend += 1
+        if cov >= 1.0 { *blend_cov1 += 1 } else { *blend_covlt1 += 1 }
+    } else {
+        *cov0 += 1
+    }
+    *band += 1
+    if probe_kind == 0 {
+        *sqrt_px += 1
+        *sqrt_straight += 1
+    }
+}
+
+// One constant-coverage straight run [x0, x1) on a top/bottom row:
+// evaluates stroke_run_cov once (with the profile timers the generic
+// loop uses for a sqrt pixel) and blends every pixel of the run.
+fn stroke_run_cov_profiled(ptr<canvas_t> c, int y, int x0, int x1, color_t color,
+        f32 width, f32 qx, f32 qy, f32 rad,
+        ptr<int> band, ptr<int> sqrt_px, ptr<int> sqrt_straight,
+        ptr<int> cov0, ptr<int> blend, ptr<int> blend_cov1, ptr<int> blend_covlt1) {
+    var cov = 0.0 as f32
+    if prof.prof_stroke_probe() {
+        var sdf_t0 = prof.prof_start()
+        if sdf_t0 != 0 { prof.prof_sdf_call() }
+        var probe_sqrt_t0 = prof.prof_probe_start()
+        cov = stroke_run_cov(qx, qy, rad, width)
+        prof.prof_stop(9, sdf_t0)
+        prof.prof_probe_accum(2, probe_sqrt_t0)
+    } else {
+        cov = stroke_run_cov(qx, qy, rad, width)
+    }
+    for int x = x0; x < x1; x += 1 {
+        var kind = 1
+        if x == x0 { kind = 0 }
+        stroke_run_blend(c, y, x, color, cov, kind,
+            band, sqrt_px, sqrt_straight, cov0, blend, blend_cov1, blend_covlt1)
+    }
+}
+
+// One generic (non-run) band pixel of stroke_rounded, extracted
+// verbatim from the old per-pixel loop so the segmented row walk in
+// stroke_rounded stays small enough for the Nax register allocator.
+// dx/qx/qy are computed by the caller with the same f32 sequence as
+// before; this helper only does the branch, saturation check, and
+// blend, and returns 1 when the pixel was fully handled (saturated
+// direct write) and 0 otherwise. Probe counters are passed as
+// pointers and updated in place.
+fn stroke_band_pixel(ptr<canvas_t> c, int y, int x, color_t color, f32 width,
+        bool opaque, u32 packed, f32 qx, f32 qy, f32 rad,
+        ptr<int> sat, ptr<int> nosat, ptr<int> sqrt_px, ptr<int> sqrt_corner,
+        ptr<int> sqrt_straight, ptr<int> cov0, ptr<int> blend,
+        ptr<int> blend_cov1, ptr<int> blend_covlt1):int {
+    var sdf = 0.0 as f32
+    if qx <= 0.0 && qy <= 0.0 {
+        var m0 = qx
+        if qy > m0 { m0 = qy }
+        sdf = m0 - rad
+        if sdf <= -width - 0.5 {
+            if opaque {
+                if prof.prof_enabled() { prof.prof_opaque_pixels(1) }
+                c.pixels[y * c.width_v + x] = packed
+            } else {
+                c.blend_at(x, y, color, 1.0)
+            }
+            *sat += 1
+            return 1
+        }
+        *nosat += 1
+    } else {
+        var sdf_t0 = prof.prof_start()
+        if sdf_t0 != 0 { prof.prof_sdf_call() }
+        var probe_sqrt_t0 = prof.prof_probe_start()
+        var mx = qx
+        if mx < 0.0 { mx = 0.0 }
+        var my = qy
+        if my < 0.0 { my = 0.0 }
+        var len = sqrt_approx(mx * mx + my * my)
+        var m = qx
+        if qy > m { m = qy }
+        if m > 0.0 { m = 0.0 }
+        sdf = m + len - rad
+        prof.prof_stop(9, sdf_t0)
+        prof.prof_probe_accum(2, probe_sqrt_t0)
+        *sqrt_px += 1
+        if qx > 0.0 && qy > 0.0 {
+            *sqrt_corner += 1
+        } else {
+            *sqrt_straight += 1
+        }
+    }
+    var cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
+    cov = cov * clamp_f((0.5 as f32) - (sdf + width), 0.0, 1.0)
+    if cov > 0.0 {
+        if prof.prof_stroke_probe() {
+            var probe_blend_t0 = prof.prof_probe_start()
+            c.blend_at(x, y, color, cov)
+            prof.prof_probe_accum(3, probe_blend_t0)
+        } else {
+            c.blend_at(x, y, color, cov)
+        }
+        *blend += 1
+        if cov >= 1.0 { *blend_cov1 += 1 } else { *blend_covlt1 += 1 }
+    } else {
+        *cov0 += 1
+    }
+    return 0
+}
+
 pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width, color_t color) {
     var prof_t0 = prof.prof_start()
     var clip = self.bounds_clip()
@@ -588,6 +730,96 @@ pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width,
             rad_l = rad_bl
             rad_r = rad_br
         }
+        // Band cache (iteration 1): the SDF depends on the pixel only
+        // through (qx, qy, rad). qx is a function of x and the side
+        // radius, qy of y and the side radius. On top/bottom rows
+        // (qy > 0) every pixel with qx <= 0 takes the sqrt branch with
+        // mx = 0, so len = sqrt_approx(qy*qy) and m are row-constant:
+        // the whole straight run shares one sdf and one coverage.
+        // The row is walked in segments, like fill_rounded: interior
+        // span, left straight run, left corner band, right corner
+        // band, right straight run, each segment either a
+        // constant-coverage run (stroke_run_cov once, then
+        // stroke_run_blend per pixel) or generic pixels
+        // (stroke_band_pixel). The run test recomputes dx/qx/qy with
+        // the same f32 operation sequence as the generic loop, so a
+        // pixel classified as a run pixel gets exactly the generic
+        // result. Segment boundaries are found by scanning with the
+        // same qx/qy tests, never by algebraic inversion, so
+        // sub-pixel rects and radius clamping cannot shift a pixel
+        // across a boundary.
+        var cache_on = !in_y
+        if cache_on {
+            var seg = ix0
+            var seg_end = ix0
+            for true {
+                if seg_end >= ix1 { break }
+                var px = seg_end as f32 + 0.5
+                var dx_seg = abs_f(px - cx) - hx
+                var rad_seg = rad_l
+                if px >= cx { rad_seg = rad_r }
+                if dx_seg + rad_seg <= 0.0 && dy + rad_seg > 0.0 {
+                    seg_end += 1
+                } else {
+                    break
+                }
+            }
+            if seg_end > seg {
+                // Left straight run: one coverage for the whole run.
+                var px0 = seg as f32 + 0.5
+                var rad0 = rad_l
+                if px0 >= cx { rad0 = rad_r }
+                stroke_run_cov_profiled(self, y, seg, seg_end, color, width,
+                    abs_f(px0 - cx) - hx + rad0, dy + rad0, rad0,
+                    &probe_band, &probe_sqrt_px, &probe_sqrt_straight,
+                    &probe_cov0, &probe_blend, &probe_blend_cov1,
+                    &probe_blend_covlt1)
+            }
+            // Generic band from the first non-run pixel on.
+            seg = seg_end
+            for true {
+                if seg >= ix1 { break }
+                var px = seg as f32 + 0.5
+                var dx_seg = abs_f(px - cx) - hx
+                var rad_seg = rad_l
+                if px >= cx { rad_seg = rad_r }
+                if dx_seg + rad_seg <= 0.0 && dy + rad_seg > 0.0 {
+                    // Right straight run (same constant-coverage shape).
+                    var end = seg
+                    for true {
+                        if end >= ix1 { break }
+                        var px2 = end as f32 + 0.5
+                        var dx2 = abs_f(px2 - cx) - hx
+                        var rad2 = rad_l
+                        if px2 >= cx { rad2 = rad_r }
+                        if dx2 + rad2 <= 0.0 && dy + rad2 > 0.0 {
+                            end += 1
+                        } else {
+                            break
+                        }
+                    }
+                    stroke_run_cov_profiled(self, y, seg, end, color, width,
+                        dx_seg + rad_seg, dy + rad_seg, rad_seg,
+                        &probe_band, &probe_sqrt_px, &probe_sqrt_straight,
+                        &probe_cov0, &probe_blend, &probe_blend_cov1,
+                        &probe_blend_covlt1)
+                    seg = end
+                    continue
+                }
+                probe_band += 1
+                stroke_band_pixel(self, y, seg, color, width, opaque, packed,
+                    dx_seg + rad_seg, dy + rad_seg, rad_seg,
+                    &probe_sat, &probe_nosat, &probe_sqrt_px, &probe_sqrt_corner,
+                    &probe_sqrt_straight, &probe_cov0, &probe_blend,
+                    &probe_blend_cov1, &probe_blend_covlt1)
+                seg += 1
+            }
+            prof.prof_probe_accum(1, probe_t0)
+            prof.prof_probe_row(probe_interior, probe_band, probe_sat, probe_nosat,
+                probe_sqrt_px, probe_sqrt_corner, probe_sqrt_straight, probe_cov0,
+                probe_blend, probe_blend_cov1, probe_blend_covlt1)
+            continue
+        }
         for int x = ix0; x < ix1; x += 1 {
             var px = x as f32 + 0.5
             if in_y && px > outer.x + inset && px < outer.right() - inset {
@@ -609,57 +841,11 @@ pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width,
             if px >= cx { rad = rad_r }
             var qx = dx + rad
             var qy = dy + rad
-            var sdf = 0.0 as f32
-            if qx <= 0.0 && qy <= 0.0 {
-                var m0 = qx
-                if qy > m0 { m0 = qy }
-                sdf = m0 - rad
-                if sdf <= -width - 0.5 {
-                    // Both coverage factors saturate at 1.0.
-                    if opaque {
-                        if prof.prof_enabled() { prof.prof_opaque_pixels(1) }
-                        self.pixels[y * self.width_v + x] = packed
-                    } else {
-                        self.blend_at(x, y, color, 1.0)
-                    }
-                    probe_sat += 1
-                    continue
-                }
-                probe_nosat += 1
-            } else {
-                var sdf_t0 = prof.prof_start()
-                if sdf_t0 != 0 { prof.prof_sdf_call() }
-                var probe_sqrt_t0 = prof.prof_probe_start()
-                var mx = qx
-                if mx < 0.0 { mx = 0.0 }
-                var my = qy
-                if my < 0.0 { my = 0.0 }
-                var len = sqrt_approx(mx * mx + my * my)
-                var m = qx
-                if qy > m { m = qy }
-                if m > 0.0 { m = 0.0 }
-                sdf = m + len - rad
-                prof.prof_stop(9, sdf_t0)
-                prof.prof_probe_accum(2, probe_sqrt_t0)
-                probe_sqrt_px += 1
-                if qx > 0.0 && qy > 0.0 {
-                    probe_sqrt_corner += 1
-                } else {
-                    probe_sqrt_straight += 1
-                }
-            }
-            var cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
-            // The half of the border lying inside the rect (CPUI strokes inside/centered).
-            cov = cov * clamp_f((0.5 as f32) - (sdf + width), 0.0, 1.0)
-            if cov > 0.0 {
-                var probe_blend_t0 = prof.prof_probe_start()
-                self.blend_at(x, y, color, cov)
-                prof.prof_probe_accum(3, probe_blend_t0)
-                probe_blend += 1
-                if cov >= 1.0 { probe_blend_cov1 += 1 } else { probe_blend_covlt1 += 1 }
-            } else {
-                probe_cov0 += 1
-            }
+            stroke_band_pixel(self, y, x, color, width, opaque, packed,
+                qx, qy, rad,
+                &probe_sat, &probe_nosat, &probe_sqrt_px, &probe_sqrt_corner,
+                &probe_sqrt_straight, &probe_cov0, &probe_blend,
+                &probe_blend_cov1, &probe_blend_covlt1)
         }
         prof.prof_probe_accum(1, probe_t0)
         prof.prof_probe_row(probe_interior, probe_band, probe_sat, probe_nosat,
