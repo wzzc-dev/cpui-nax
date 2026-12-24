@@ -347,12 +347,12 @@ fn ft_cache_find(int face_id, int code, int pixel_size):int {
     var cache = ft_cache()
     var found = -1
     var idx = ft_index_heads[ft_cache_bucket(face_id, code, pixel_size)]
-    for idx >= 0 {
+    for idx >= 0 && found < 0 {
         if cache[idx].valid && cache[idx].face_id == face_id && cache[idx].pixel_size == pixel_size && cache[idx].code == code {
             found = idx
-            break
+        } else {
+            idx = ft_index_nexts[idx]
         }
-        idx = ft_index_nexts[idx]
     }
     return found
 }
