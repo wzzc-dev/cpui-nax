@@ -345,6 +345,36 @@ fn ft_render(int face_id, int code, int pixel_size, ptr<f32> advance_out):ft_gly
 // glyph and advance) the scan would have returned.
 fn ft_cache_find(int face_id, int code, int pixel_size):int {
     var cache = ft_cache()
+    if prof.prof_glyph_probe() {
+        // Measurement only (CPUI_GLYPH_PROBE=1): time the hash and the
+        // chain walk separately and record the full chain length plus
+        // hit depth / miss steps. Walks the whole chain so chain_len is
+        // exact; the production path below stops at the first hit.
+        var ht0 = prof.prof_glyph_start()
+        var bucket = ft_cache_bucket(face_id, code, pixel_size)
+        prof.prof_glyph_accum(1, ht0)
+        var wt0 = prof.prof_glyph_start()
+        var found = -1
+        var depth = 0
+        var chain_len = 0
+        var idx = ft_index_heads[bucket]
+        for idx >= 0 {
+            chain_len += 1
+            if cache[idx].valid && cache[idx].face_id == face_id && cache[idx].pixel_size == pixel_size && cache[idx].code == code {
+                if found < 0 { found = idx }
+            } else {
+                depth += 1
+            }
+            idx = ft_index_nexts[idx]
+        }
+        prof.prof_glyph_accum(2, wt0)
+        if found >= 0 {
+            prof.prof_glyph_record(chain_len, depth, chain_len)
+        } else {
+            prof.prof_glyph_record(chain_len, -1, chain_len)
+        }
+        return found
+    }
     var found = -1
     var idx = ft_index_heads[ft_cache_bucket(face_id, code, pixel_size)]
     for idx >= 0 && found < 0 {
