@@ -99,14 +99,45 @@ var ft_lib_ok = false
 // Lazily calloc'd cache: a static 4096 x 8 KB array is 33.5 MB of zero
 // pages embedded in every binary's .data section. Allocating on first
 // use keeps the executable small and the pages untouched until needed.
+// Hash index over the ring: FT_INDEX_BUCKETS bucket heads plus a per-slot
+// next pointer, so ft_cache_find walks only the few slots sharing a
+// bucket instead of all FT_CACHE_CAP entries. The ring and ft_cache_next
+// are unchanged (FIFO eviction); the index mirrors exactly the valid
+// slots, and ft_cache_store unlinks a slot from its old bucket before
+// overwriting it. Both index arrays are lazily calloc'd with ft_cache()
+// and initialised to -1 (empty) once.
+const FT_INDEX_BUCKETS = 1024
+
 ptr<[ft_cache_entry_t; FT_CACHE_CAP]> ft_cache_ptr = null
+[int; FT_INDEX_BUCKETS] ft_index_heads = []
+[int; FT_CACHE_CAP] ft_index_nexts = []
 var ft_cache_next = 0
 
 fn ft_cache():ptr<[ft_cache_entry_t; FT_CACHE_CAP]> {
     if ft_cache_ptr == null {
         ft_cache_ptr = libc.calloc(1, @sizeof([ft_cache_entry_t; FT_CACHE_CAP]) as u64) as ptr<[ft_cache_entry_t; FT_CACHE_CAP]>
+        for int i = 0; i < FT_INDEX_BUCKETS; i += 1 {
+            ft_index_heads[i] = -1
+        }
+        for int i = 0; i < FT_CACHE_CAP; i += 1 {
+            ft_index_nexts[i] = -1
+        }
     }
     return ft_cache_ptr
+}
+
+// Bucket for a cache key. Keyed on exactly the three fields ft_cache_find
+// compares (face_id, pixel_size, code); the hash is only a bucket
+// selector -- a chain walk still compares all three fields in place, so
+// a bucket collision can never return the wrong glyph. Negative values
+// (pixel_size < 1 reaches here unclamped) are fine: the int -> u32 cast
+// is two's complement and multiplication wraps.
+fn ft_cache_bucket(int face_id, int code, int pixel_size):int {
+    var h = (code as u32) * 2654435761 as u32 ^ (face_id as u32) * 2246822519 as u32 ^ (pixel_size as u32) * 3266489917 as u32
+    h ^= h >> 16
+    h *= 2246822519 as u32
+    h ^= h >> 13
+    return (h >> 22) as int & (FT_INDEX_BUCKETS - 1)
 }
 
 fn ft_slot_read_i32(anyptr base, int off):i32 {
@@ -303,24 +334,57 @@ fn ft_render(int face_id, int code, int pixel_size, ptr<f32> advance_out):ft_gly
     return out
 }
 
-// Finds the cache slot for (face_id, pixel_size, code), or -1. The scan
-// reads the scalar fields in place: copying a whole ft_cache_entry_t (an
-// 8 KB ft_glyph_t) per probed entry made every lookup copy tens of MB
-// before it could hit, which dominated text measurement.
+// Finds the cache slot for (face_id, pixel_size, code), or -1. Walks
+// only the hash bucket's chain (a handful of entries, not all
+// FT_CACHE_CAP) and reads the scalar fields in place: copying a whole
+// ft_cache_entry_t (an 8 KB ft_glyph_t) per probed entry made every
+// lookup copy tens of MB before it could hit, which dominated text
+// measurement. The chain holds exactly the valid slots stored under
+// this key's hash, and the field comparison is the same one the old
+// linear scan used, so a hit here is the same slot (hence the same
+// glyph and advance) the scan would have returned.
 fn ft_cache_find(int face_id, int code, int pixel_size):int {
     var cache = ft_cache()
-    for int i = 0; i < FT_CACHE_CAP; i += 1 {
-        if cache[i].valid && cache[i].face_id == face_id && cache[i].pixel_size == pixel_size && cache[i].code == code {
-            return i
+    var found = -1
+    var idx = ft_index_heads[ft_cache_bucket(face_id, code, pixel_size)]
+    for idx >= 0 && found < 0 {
+        if cache[idx].valid && cache[idx].face_id == face_id && cache[idx].pixel_size == pixel_size && cache[idx].code == code {
+            found = idx
+        } else {
+            idx = ft_index_nexts[idx]
         }
     }
-    return -1
+    return found
 }
 
 fn ft_cache_store(int face_id, int code, int pixel_size, ft_glyph_t g, f32 adv) {
+    var cache = ft_cache()
     var slot_idx = ft_cache_next
     ft_cache_next = (ft_cache_next + 1) % FT_CACHE_CAP
-    ft_cache()[slot_idx] = ft_cache_entry_t{
+    // Unlink the slot from the bucket chain of its previous key first,
+    // so FIFO eviction stays identical: once overwritten, the old key
+    // misses exactly as it would have under the linear scan.
+    if cache[slot_idx].valid {
+        var old_bucket = ft_cache_bucket(cache[slot_idx].face_id, cache[slot_idx].code, cache[slot_idx].pixel_size)
+        var prev = -1
+        var found = false
+        for int idx = ft_index_heads[old_bucket]; idx >= 0 && !found; idx = ft_index_nexts[idx] {
+            if idx == slot_idx {
+                found = true
+            } else {
+                prev = idx
+            }
+        }
+        if found {
+            if prev < 0 {
+                ft_index_heads[old_bucket] = ft_index_nexts[slot_idx]
+            } else {
+                ft_index_nexts[prev] = ft_index_nexts[slot_idx]
+            }
+            ft_index_nexts[slot_idx] = -1
+        }
+    }
+    cache[slot_idx] = ft_cache_entry_t{
         face_id: face_id,
         pixel_size: pixel_size,
         code: code,
@@ -328,6 +392,9 @@ fn ft_cache_store(int face_id, int code, int pixel_size, ft_glyph_t g, f32 adv) 
         advance: adv,
         valid: true,
     }
+    var bucket = ft_cache_bucket(face_id, code, pixel_size)
+    ft_index_nexts[slot_idx] = ft_index_heads[bucket]
+    ft_index_heads[bucket] = slot_idx
 }
 
 // Advance-only lookup for text measurement. Renders (and caches) on a miss,
