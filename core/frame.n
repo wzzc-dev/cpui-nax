@@ -485,9 +485,44 @@ pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width,
     var iy0 = floor_i(outer.y)
     var ix1 = ceil_i(outer.right())
     var iy1 = ceil_i(outer.bottom())
+    // Row-level precomputation: the SDF's center, half extents and
+    // clamped corner radii depend only on the rect and corners, so
+    // they are computed once here instead of per pixel (rounded_sdf_fast
+    // recomputed them on every call). Per row, dy and the left/right
+    // radii are fixed too. Pixels with both q components <= 0 take the
+    // same max(qx, qy) - rad fast branch rounded_sdf_fast uses, and a
+    // result <= -(width + 0.5) saturates both coverage factors at 1.0,
+    // so it is a direct write. Only the diagonal corner zones (both q
+    // components > 0) pay the Newton sqrt, via the branch copied
+    // verbatim from rounded_sdf_fast, so outputs are bit-identical.
+    var cx = rect.x + rect.w * 0.5
+    var cy = rect.y + rect.h * 0.5
+    var hx = rect.w * 0.5
+    var hy = rect.h * 0.5
+    var cmaxr = hx
+    if hy < cmaxr { cmaxr = hy }
+    var rad_tl = corners.tl
+    if rad_tl > cmaxr { rad_tl = cmaxr }
+    if rad_tl < 0.0 { rad_tl = 0.0 }
+    var rad_tr = corners.tr
+    if rad_tr > cmaxr { rad_tr = cmaxr }
+    if rad_tr < 0.0 { rad_tr = 0.0 }
+    var rad_br = corners.br
+    if rad_br > cmaxr { rad_br = cmaxr }
+    if rad_br < 0.0 { rad_br = 0.0 }
+    var rad_bl = corners.bl
+    if rad_bl > cmaxr { rad_bl = cmaxr }
+    if rad_bl < 0.0 { rad_bl = 0.0 }
     for int y = iy0; y < iy1; y += 1 {
         var py = y as f32 + 0.5
+        var dy = abs_f(py - cy) - hy
         var in_y = py > outer.y + inset && py < outer.bottom() - inset
+        var rad_l = rad_tl
+        var rad_r = rad_tr
+        if py >= cy {
+            rad_l = rad_bl
+            rad_r = rad_br
+        }
         for int x = ix0; x < ix1; x += 1 {
             var px = x as f32 + 0.5
             if in_y && px > outer.x + inset && px < outer.right() - inset {
@@ -502,7 +537,40 @@ pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width,
                 }
                 continue
             }
-            var sdf = rounded_sdf_fast(rect, corners, px, py)
+            var dx = abs_f(px - cx) - hx
+            var rad = rad_l
+            if px >= cx { rad = rad_r }
+            var qx = dx + rad
+            var qy = dy + rad
+            var sdf = 0.0 as f32
+            if qx <= 0.0 && qy <= 0.0 {
+                var m0 = qx
+                if qy > m0 { m0 = qy }
+                sdf = m0 - rad
+                if sdf <= -width - 0.5 {
+                    // Both coverage factors saturate at 1.0.
+                    if opaque {
+                        if prof.prof_enabled() { prof.prof_opaque_pixels(1) }
+                        self.pixels[y * self.width_v + x] = packed
+                    } else {
+                        self.blend_at(x, y, color, 1.0)
+                    }
+                    continue
+                }
+            } else {
+                var sdf_t0 = prof.prof_start()
+                if sdf_t0 != 0 { prof.prof_sdf_call() }
+                var mx = qx
+                if mx < 0.0 { mx = 0.0 }
+                var my = qy
+                if my < 0.0 { my = 0.0 }
+                var len = sqrt_approx(mx * mx + my * my)
+                var m = qx
+                if qy > m { m = qy }
+                if m > 0.0 { m = 0.0 }
+                sdf = m + len - rad
+                prof.prof_stop(9, sdf_t0)
+            }
             var cov = clamp_f((0.5 as f32) - sdf, 0.0, 1.0)
             // The half of the border lying inside the rect (CPUI strokes inside/centered).
             cov = cov * clamp_f((0.5 as f32) - (sdf + width), 0.0, 1.0)
