@@ -72,11 +72,14 @@ Two pinned-toolchain issues, both in `core/font_ft.x`:
 - Different `face_id` / `pixel_size` for the same codepoint: distinct
   advances, no cross-hit.
 - Ring wrap: storing 4,097 distinct keys (codes 65..4161, face 0,
-  size 16) evicts the first key; re-querying it returns the same
-  advance (re-rendered), the last-stored key still hits, and no
-  stale-chain hit occurs. `nonzero_stored` = 1,444 of 4,096 keys had
-  a real advance in this range (the rest are unmapped codepoints,
-  negatively cached at 0.0 — also exercised).
+  size 16) evicts the first key. Victim code 65 ('A', advance 11)
+  returns the same advance on re-query after the wrap — it was
+  evicted and re-rendered, not served from a stale chain entry — and
+  survivor code 122 ('z', advance 8, stored during the fill and still
+  within the last 4,096 slots) returns the same advance on repeat
+  queries. The fill also exercises negative caching: 1,444 of the
+  4,096 fill keys had a real advance; the rest are unmapped
+  codepoints cached at 0.0.
 - `CPUI_PAINT_PROFILE=1` (after): hello 359,800 hits / 0 misses /
   `ft_render_ns=0`; list 508,573 hits / 8 misses (identical counts to
   before). Unchanged behaviour, faster lookup.
