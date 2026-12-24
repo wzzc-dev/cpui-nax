@@ -34,6 +34,26 @@ fn report_stroke_probe(int frames) {
         p[11] as f64 / f as f64, p[12] as f64 / f as f64)
 }
 
+// Prints the accumulated text-ink probe counters (only when
+// CPUI_INK_PROBE=1). Fields are documented in core/prof.x:
+// prof_ink_snapshot returns 18 i64 counters: glyphs, visited,
+// nonzero, cov255, partial, cov0, clipped, runs, run lengths
+// 1..8 and 9+, then the longest run seen.
+fn report_ink_probe(int frames) {
+    if !prof.prof_ink_probe() { return }
+    var p = prof.prof_ink_snapshot()
+    var f = frames
+    if f <= 0 { f = 1 }
+    fmt.printf('ink_probe frames=%d glyphs=%d visited=%d nonzero=%d cov255=%d partial=%d cov0=%d clipped=%d runs=%d\n',
+        f, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7])
+    fmt.printf('ink_probe run_len 1=%d 2=%d 3=%d 4=%d 5=%d 6=%d 7=%d 8=%d 9+=%d max=%d\n',
+        p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15], p[16], p[17])
+    fmt.printf('ink_probe per_frame glyphs=%.1f visited=%.1f nonzero=%.1f cov255=%.1f partial=%.1f cov0=%.1f clipped=%.1f runs=%.1f\n',
+        p[0] as f64 / f as f64, p[1] as f64 / f as f64, p[2] as f64 / f as f64,
+        p[3] as f64 / f as f64, p[4] as f64 / f as f64, p[5] as f64 / f as f64,
+        p[6] as f64 / f as f64, p[7] as f64 / f as f64)
+}
+
 // Prints the accumulated paint-profiler counters (only when
 // CPUI_PAINT_PROFILE=1; a no-op otherwise). Fields are documented in
 // core/prof.x: prof_snapshot returns 32 i64 counters in a fixed order.
@@ -229,6 +249,7 @@ fn bench_hello(int frames, int warmup, int threads) {
     }
     report_profile(frames)
     report_stroke_probe(frames)
+    report_ink_probe(frames)
     print_stats('hello_full', samples, frames, warmup)
     fmt.printf('hello_parallel_workers=%d\n', target.parallel_workers())
     // Static frame: no invalidate, so ctx.frame() does build/layout/damage
@@ -325,6 +346,7 @@ fn bench_list(int frames, int warmup) {
     }
     report_profile(frames)
     report_stroke_probe(frames)
+    report_ink_probe(frames)
     print_stats('list_scroll', samples, frames, warmup)
     fmt.printf('list_scroll final_offset=%.0f avg_visible_rows=%.1f nodes=%d\n', app.last_offset, total as f64 / frames as f64, ctx.last_nodes.len())
     // list_static: same scroll deltas, but painting disabled. Clear
