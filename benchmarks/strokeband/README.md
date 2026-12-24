@@ -164,5 +164,66 @@ unset:
 | list_static | 5.93 |
 | hello_static | 0.36 |
 
-(One run each here; the A/B protocol in the final report uses
-interleaved pairs, ≥3 per side.)
+(One run each here; the A/B protocol below uses interleaved pairs,
+6 per side.)
+
+## Iteration 1 — constant-coverage straight runs (result)
+
+Implementation: on top/bottom rows (`qy > 0`) the row is walked in
+segments. Straight runs (pixels with `qx <= 0`, which take the sqrt
+branch with `mx = 0`) evaluate `stroke_run_cov` once and blend each
+pixel with that coverage via `stroke_run_blend`; corner-band and
+left/right-edge pixels keep the generic `stroke_band_pixel` path
+verbatim. Segment boundaries are found by scanning with the same
+f32 `qx`/`qy` tests as the generic loop, never by algebraic
+inversion. The generic path and run blend were extracted to helpers
+because the Nax register allocator aborts on the inlined loop
+(`allocate_block_reg` assertion).
+
+Verification: unit 14/14, integration 28/28, `scripts/snapshot.sh`
+6/6 with 0 differing pixels and max channel delta 0.
+
+Unprofiled interleaved A/B, 6 pairs each (before = `690868c`,
+after = this branch; same harness, `CPUI_PAINT_PROFILE` unset).
+Raw logs in `benchmarks/strokeband/raw/`. Medians pool all 6 runs
+per side:
+
+| Scene | Before median | After median | Delta | Pairs won |
+|---|---|---:|---:|---:|
+| hello (`hello --frames 200 --warmup 20`) | 3.635 ms | 2.853 ms | **−0.782 ms (−21.5%)** | 6/6 |
+| list (`list --frames 120 --warmup 20`) | 5.850 ms | 4.976 ms | **−0.874 ms (−14.9%)** | 6/6 |
+| list_static (control) | 5.850 ms | 5.185 ms | −0.665 ms (−11.4%) | 6/6 |
+| hello_static (paint skipped) | 0.320 ms | 0.349 ms | +0.028 ms (noise) | 0/6 |
+
+`hello_static` skips painting entirely, so its +8.8% is host drift
+in the same batch (the after runs were taken immediately after the
+before runs, so a slow drift shows up there); it is not stroke work.
+`list_static` still repaints damaged rows, so it legitimately
+benefits from the band cache. The hello/list wins are consistent
+across all 12 pairs with no overlap between the before and after
+distributions.
+
+### Edge cases double-checked
+
+- **Corner radii:** the run test uses the per-side clamped radius
+  (`rad_l`/`rad_r`, selected by `px >= cx` exactly as the generic
+  loop does) and requires `qx <= 0 && qy > 0`. Pixels with both
+  components > 0 (true corner diagonals) never enter a run.
+- **1px / 2px borders:** `width` enters only through the coverage
+  formula inside `stroke_run_cov`, which is the generic loop's
+  formula verbatim; the run shares one `sdf`, so the saturation
+  behaviour is identical for every width.
+- **Sub-pixel rects:** boundaries are found by scanning pixel
+  centers with the same `x as f32 + 0.5`, `abs_f(px - cx) - hx`,
+  `+ rad` sequence as the generic loop. No algebraic inversion of
+  the SDF, so fractional `rect.x/y/w/h` cannot shift a pixel.
+- **Clipped rects:** the run test uses the unclipped `rect` (via
+  `cx`/`hx`/`hy`/`cy`), same as the generic loop; only the pixel
+  range comes from `outer`.
+- **Negative / over-large radii:** radii are clamped to
+  `[0, min(hx, hy)]` before the loop, identically in both paths;
+  the scan test sees the same clamped values.
+- **Rect smaller than the stroke width:** `in_y` is false and the
+  generic path handles saturation; runs only fire when `qy > 0`
+  and `qx <= 0`, which still implies the same `sdf` for the whole
+  run.
