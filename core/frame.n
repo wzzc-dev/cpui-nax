@@ -150,10 +150,13 @@ pub fn canvas_t.fill_rect(*self, rect_t rect, color_t color) {
     var iy0 = floor_i(r.y)
     var ix1 = ceil_i(r.right())
     var iy1 = ceil_i(r.bottom())
-    // Parallel row bands for large fills when workers were requested;
-    // par_fill_rect returns 0 (and draws nothing) when it cannot fan
-    // out, in which case the serial loop below runs unchanged.
-    if self.workers_v > 1 && iy1 - iy0 >= 32 && self.pixels.len() > 0 {
+    // Parallel row bands for large fills when workers were requested:
+    // dispatch only when the clipped fill covers at least 2^20 device
+    // pixels (upstream cpui-render MIN_BAND_PIXELS), so small fills
+    // never pay a thread-pool round trip. par_fill_rect returns 0 (and
+    // draws nothing) when it cannot fan out, in which case the serial
+    // loop below runs unchanged.
+    if self.workers_v > 1 && (ix1 - ix0) * (iy1 - iy0) >= 1048576 && self.pixels.len() > 0 {
         var job = parallel.fill_job_t{
             pixels: self.pixels.ref() as anyptr,
             stride: self.width_v,

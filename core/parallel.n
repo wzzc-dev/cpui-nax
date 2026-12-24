@@ -85,6 +85,9 @@ fn pool_worker(anyptr arg) {
 
 fn pool_ensure(int workers) {
     if pool_started > 0 || workers < 1 { return }
+    // Cap total threads at 4 including the calling thread (upstream
+    // cpui-render's cap), so a larger request only spawns 3 workers.
+    if workers > 3 { workers = 3 }
     pool_mutex = libc.malloc(64)
     pool_cond = libc.malloc(64)
     if pool_mutex == null || pool_cond == null { return }
@@ -129,7 +132,8 @@ fn pool_ensure(int workers) {
 // run serially.
 pub fn par_fill_rect(ptr<parallel.fill_job_t> job, int workers):int {
     var total_rows = job.y1 - job.y0
-    if workers < 1 || total_rows < parallel.par_min_rows() { return 0 }
+    var area = (job.x1 - job.x0) * total_rows
+    if workers < 1 || area < parallel.par_min_pixels() { return 0 }
     pool_ensure(workers)
     if pool_started == 0 || pool_workers == 0 { return 0 }
     var bands = pool_workers + 1
