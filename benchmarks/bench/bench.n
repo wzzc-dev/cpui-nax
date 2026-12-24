@@ -7,6 +7,37 @@ import syscall
 import libc
 import cpui.core as core
 import cpui.ui as ui
+import cpui.core.prof as prof
+
+// Prints the accumulated paint-profiler counters (only when
+// CPUI_PAINT_PROFILE=1; a no-op otherwise). Fields are documented in
+// core/prof.x: prof_snapshot returns 32 i64 counters in a fixed order.
+fn report_profile(int frames) {
+    if !prof.prof_is_enabled() { return }
+    var s = prof.prof_snapshot(frames)
+    var f = frames
+    if f <= 0 { f = 1 }
+    fmt.printf('paint_profile frames=%d text_ns=%d text_lookup_ns=%d text_blend_ns=%d text_other_ns=%d text_measure_ns=%d text_ft_calls=%d\n',
+        f, s[0], s[1], s[2], s[3], s[4], s[5])
+    fmt.printf('paint_profile ft_lookup_ns=%d ft_render_ns=%d ft_cache_hits=%d ft_cache_misses=%d\n',
+        s[6], s[7], s[8], s[9])
+    fmt.printf('paint_profile opaque_ns=%d edge_ns=%d partial_ns=%d sdf_ns=%d fill_ns=%d fill_rect_ns=%d fill_rounded_ns=%d fill_gradient_ns=%d stroke_ns=%d\n',
+        s[10], s[11], s[12], s[13], s[14], s[15], s[16], s[17], s[18])
+    fmt.printf('paint_profile line_ns=%d circle_ns=%d fill_path_ns=%d draw_image_ns=%d\n',
+        s[19], s[20], s[21], s[22])
+    fmt.printf('paint_profile prepaint_ns=%d paint_ns=%d damage_ns=%d\n',
+        s[23], s[24], s[25])
+    fmt.printf('paint_profile blend_calls=%d edge_calls=%d partial_calls=%d opaque_calls=%d opaque_pixels=%d sdf_calls=%d\n',
+        s[26], s[27], s[28], s[29], s[30], s[31])
+    fmt.printf('paint_profile per_frame_ms text=%.3f text_lookup=%.3f text_blend=%.3f text_other=%.3f text_measure=%.3f ft_render=%.3f opaque=%.3f edge=%.3f partial=%.3f sdf=%.3f fill=%.3f paint=%.3f prepaint=%.3f damage=%.3f\n',
+        s[0] as f64 / f as f64 / 1000000.0, s[1] as f64 / f as f64 / 1000000.0,
+        s[2] as f64 / f as f64 / 1000000.0, s[3] as f64 / f as f64 / 1000000.0,
+        s[4] as f64 / f as f64 / 1000000.0, s[7] as f64 / f as f64 / 1000000.0,
+        s[10] as f64 / f as f64 / 1000000.0, s[11] as f64 / f as f64 / 1000000.0,
+        s[12] as f64 / f as f64 / 1000000.0, s[13] as f64 / f as f64 / 1000000.0,
+        s[14] as f64 / f as f64 / 1000000.0, s[24] as f64 / f as f64 / 1000000.0,
+        s[23] as f64 / f as f64 / 1000000.0, s[25] as f64 / f as f64 / 1000000.0)
+}
 
 // ---------------------------------------------------------------------------
 // cpui-nax performance benchmarks (headless, serial rasterizer, bitmap font).
@@ -158,10 +189,12 @@ fn bench_hello(int frames, int warmup, int threads) {
     // ctx.frame() would skip painting entirely after the first frame. Force
     // target.dirty before each frame so background + every widget repaint.
     [i64] samples = []
+    prof.prof_reset()
     for int i = 0; i < warmup; i += 1 {
         target.invalidate()
         ctx.frame(&target, handle)
     }
+    prof.prof_reset()
     for int i = 0; i < frames; i += 1 {
         target.invalidate()
         var t0 = now_ns()
@@ -169,6 +202,7 @@ fn bench_hello(int frames, int warmup, int threads) {
         var t1 = now_ns()
         samples.push(t1 - t0)
     }
+    report_profile(frames)
     print_stats('hello_full', samples, frames, warmup)
     fmt.printf('hello_parallel_workers=%d\n', target.parallel_workers())
     // Static frame: no invalidate, so ctx.frame() does build/layout/damage
@@ -249,6 +283,7 @@ fn bench_list(int frames, int warmup) {
     ctx.input.pointer = core.point_t.new(lrect.x + lrect.w * 0.5, lrect.y + lrect.h * 0.5)
     [i64] samples = []
     var total = 0
+    prof.prof_reset()
     for int i = 0; i < warmup + frames; i += 1 {
         // Scroll by one row (24 px) each frame: the offset actually advances,
         // so the frame must repaint the visible rows each time.
@@ -262,8 +297,31 @@ fn bench_list(int frames, int warmup) {
             total += app.visible
         }
     }
+    report_profile(frames)
     print_stats('list_scroll', samples, frames, warmup)
     fmt.printf('list_scroll final_offset=%.0f avg_visible_rows=%.1f nodes=%d\n', app.last_offset, total as f64 / frames as f64, ctx.last_nodes.len())
+    // list_static: same scroll deltas, but painting disabled. Clear
+    // target.dirty before each frame so full is false; the scroll still
+    // damages the viewport, so ctx.frame() runs the full build/layout/
+    // damage path while the paint pass only repaints the damaged rows.
+    // (A fully paint-free variant is impossible via the public API: any
+    // damage triggers a paint pass. See report for the measured bound.)
+    [i64] static_samples = []
+    var static_total = 0
+    for int i = 0; i < warmup + frames; i += 1 {
+        target.dirty = false
+        ctx.input.scroll = 24.0
+        var t0 = now_ns()
+        ctx.frame(&target, handle)
+        var t1 = now_ns()
+        ctx.input.scroll = 0.0
+        if i >= warmup {
+            static_samples.push(t1 - t0)
+            static_total += app.visible
+        }
+    }
+    print_stats('list_static', static_samples, frames, warmup)
+    fmt.printf('list_static final_offset=%.0f avg_visible_rows=%.1f\n', app.last_offset, static_total as f64 / frames as f64)
 }
 
 // ---------------------------------------------------------------------------

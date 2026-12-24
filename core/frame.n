@@ -3,6 +3,7 @@ mod core
 import fmt
 import "font_ft.x"
 import "parallel.x"
+import "prof.x"
 
 
 // ---------------------------------------------------------------------------
@@ -109,16 +110,21 @@ pub fn color_t.premul(color_t c, f32 coverage):u32 {
 // struct construction, and the fully-opaque fast path writes the packed
 // source color directly.
 pub fn canvas_t.blend_at(*self, int x, int y, color_t color, f32 coverage) {
-    if x < 0 || y < 0 || x >= self.width_v || y >= self.height_v { return }
-    if coverage <= 0.0 { return }
+    var prof_t0 = prof.prof_start()
+    var prof_kind = 6
+    if color.a < 255 { prof_kind = 8 } else if coverage < 1.0 { prof_kind = 7 }
+    if prof_t0 != 0 { prof.prof_blend(coverage, color.a as int) }
+    if x < 0 || y < 0 || x >= self.width_v || y >= self.height_v { prof.prof_stop(prof_kind, prof_t0); return }
+    if coverage <= 0.0 { prof.prof_stop(prof_kind, prof_t0); return }
     if coverage >= 1.0 && color.a == 255 {
         self.pixels[y * self.width_v + x] = color.pack()
+        prof.prof_stop(prof_kind, prof_t0)
         return
     }
     var cov = clamp_f(coverage, 0.0, 1.0)
     var cov_i = (cov * 255.0 + 0.5) as int
     var cov_a = (cov_i * (color.a as int) + 127) / 255
-    if cov_a <= 0 { return }
+    if cov_a <= 0 { prof.prof_stop(prof_kind, prof_t0); return }
     var keep = 255 - cov_a
     var idx = y * self.width_v + x
     var dst = self.pixels[idx]
@@ -131,21 +137,26 @@ pub fn canvas_t.blend_at(*self, int x, int y, color_t color, f32 coverage) {
     if out_blue > 255 { out_blue = 255 }
     if out_alpha > 255 { out_alpha = 255 }
     self.pixels[idx] = (out_red as u32 << 24) | (out_green as u32 << 16) | (out_blue as u32 << 8) | (out_alpha as u32)
+    prof.prof_stop(prof_kind, prof_t0)
 }
 
 // Row-run blend for the interior of a fill: coverage 1.0 and a fixed color,
 // so the packed result is computed once per row and written directly.
 fn fill_row_opaque(ptr<canvas_t> c, int y, int x0, int x1, u32 packed) {
+    var prof_t0 = prof.prof_start()
+    if prof_t0 != 0 { prof.prof_opaque_pixels(x1 - x0) }
     var base = y * c.width_v
     for int x = x0; x < x1; x += 1 {
         c.pixels[base + x] = packed
     }
+    prof.prof_stop(6, prof_t0)
 }
 
 pub fn canvas_t.fill_rect(*self, rect_t rect, color_t color) {
+    var prof_t0 = prof.prof_start()
     var clip = self.bounds_clip()
     var r = rect.intersect(clip)
-    if r.w <= 0.0 || r.h <= 0.0 { return }
+    if r.w <= 0.0 || r.h <= 0.0 { prof.prof_stop(11, prof_t0); return }
     var ix0 = floor_i(r.x)
     var iy0 = floor_i(r.y)
     var ix1 = ceil_i(r.right())
@@ -173,6 +184,8 @@ pub fn canvas_t.fill_rect(*self, rect_t rect, color_t color) {
         var started = par_fill_rect(&job, self.workers_v - 1)
         if started > 0 {
             self.started_workers_v = started
+            prof.prof_stop(10, prof_t0)
+            prof.prof_stop(11, prof_t0)
             return
         }
     }
@@ -221,6 +234,8 @@ pub fn canvas_t.fill_rect(*self, rect_t rect, color_t color) {
             self.blend_at(x, y, color, cov_x * cov_y)
         }
     }
+    prof.prof_stop(10, prof_t0)
+    prof.prof_stop(11, prof_t0)
 }
 
 // Worker count actually started by the last parallel fill (0 if none).
@@ -267,6 +282,8 @@ pub fn rounded_sdf(rect_t r, corners_t corners, f32 px, f32 py):f32 {
 // <= 0 (strictly inside the rect, where len is 0 anyway). Interior pixels
 // dominate large fills, so this removes most sqrt_approx calls.
 fn rounded_sdf_fast(rect_t r, corners_t corners, f32 px, f32 py):f32 {
+    var prof_t0 = prof.prof_start()
+    if prof_t0 != 0 { prof.prof_sdf_call() }
     var cx = r.x + r.w * 0.5
     var cy = r.y + r.h * 0.5
     var hx = r.w * 0.5
@@ -284,7 +301,9 @@ fn rounded_sdf_fast(rect_t r, corners_t corners, f32 px, f32 py):f32 {
     if qx <= 0.0 && qy <= 0.0 {
         var m0 = qx
         if qy > m0 { m0 = qy }
-        return m0 - rad
+        var prof_res = m0 - rad
+        prof.prof_stop(9, prof_t0)
+        return prof_res
     }
     var mx = qx
     if mx < 0.0 { mx = 0.0 }
@@ -294,7 +313,9 @@ fn rounded_sdf_fast(rect_t r, corners_t corners, f32 px, f32 py):f32 {
     var m = qx
     if qy > m { m = qy }
     if m > 0.0 { m = 0.0 }
-    return m + len - rad
+    var prof_res2 = m + len - rad
+    prof.prof_stop(9, prof_t0)
+    return prof_res2
 }
 
 fn sqrt_approx(f32 v):f32 {
@@ -308,9 +329,10 @@ fn sqrt_approx(f32 v):f32 {
 }
 
 pub fn canvas_t.fill_rounded(*self, rect_t rect, corners_t corners, color_t color) {
+    var prof_t0 = prof.prof_start()
     var clip = self.bounds_clip()
     var r = rect.intersect(clip)
-    if r.w <= 0.0 || r.h <= 0.0 { return }
+    if r.w <= 0.0 || r.h <= 0.0 { prof.prof_stop(12, prof_t0); return }
     var ix0 = floor_i(r.x)
     var iy0 = floor_i(r.y)
     var ix1 = ceil_i(r.right())
@@ -383,12 +405,15 @@ pub fn canvas_t.fill_rounded(*self, rect_t rect, corners_t corners, color_t colo
             }
         }
     }
+    prof.prof_stop(10, prof_t0)
+    prof.prof_stop(12, prof_t0)
 }
 
 pub fn canvas_t.fill_gradient(*self, rect_t rect, corners_t corners, gradient_t grad) {
+    var prof_t0 = prof.prof_start()
     var clip = self.bounds_clip()
     var r = rect.intersect(clip)
-    if r.w <= 0.0 || r.h <= 0.0 { return }
+    if r.w <= 0.0 || r.h <= 0.0 { prof.prof_stop(13, prof_t0); return }
     var ix0 = floor_i(r.x)
     var iy0 = floor_i(r.y)
     var ix1 = ceil_i(r.right())
@@ -420,13 +445,16 @@ pub fn canvas_t.fill_gradient(*self, rect_t rect, corners_t corners, gradient_t 
             }
         }
     }
+    prof.prof_stop(10, prof_t0)
+    prof.prof_stop(13, prof_t0)
 }
 
 pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width, color_t color) {
+    var prof_t0 = prof.prof_start()
     var clip = self.bounds_clip()
     var outer = rect.intersect(clip)
-    if outer.w <= 0.0 || outer.h <= 0.0 { return }
-    if width <= 0.0 { return }
+    if outer.w <= 0.0 || outer.h <= 0.0 { prof.prof_stop(14, prof_t0); return }
+    if width <= 0.0 { prof.prof_stop(14, prof_t0); return }
     var inner = rect.inset(width, width)
     var ic = corners
     ic.tl = corners.tl
@@ -464,6 +492,10 @@ pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width,
             var px = x as f32 + 0.5
             if in_y && px > outer.x + inset && px < outer.right() - inset {
                 if opaque {
+                    // Counter only (no clock per pixel): this interior
+                    // write is attributed to stroke_ns, the whole-function
+                    // timer; opaque_pixels still counts it.
+                    if prof.prof_enabled() { prof.prof_opaque_pixels(1) }
                     self.pixels[y * self.width_v + x] = packed
                 } else {
                     self.blend_at(x, y, color, 1.0)
@@ -479,10 +511,13 @@ pub fn canvas_t.stroke_rounded(*self, rect_t rect, corners_t corners, f32 width,
             }
         }
     }
+    prof.prof_stop(10, prof_t0)
+    prof.prof_stop(14, prof_t0)
 }
 
 pub fn canvas_t.line(*self, f32 x0, f32 y0, f32 x1, f32 y1, f32 width, color_t color) {
-    if width <= 0.0 { return }
+    var prof_t0 = prof.prof_start()
+    if width <= 0.0 { prof.prof_stop(15, prof_t0); return }
     var clip = self.bounds_clip()
     var half = width * 0.5
     var minx = x0
@@ -531,6 +566,7 @@ pub fn canvas_t.line(*self, f32 x0, f32 y0, f32 x1, f32 y1, f32 width, color_t c
             if cov > 0.0 { self.blend_at(x, y, color, cov) }
         }
     }
+    prof.prof_stop(15, prof_t0)
 }
 
 fn max(f32 a, f32 b):f32 {
@@ -544,7 +580,8 @@ fn min(f32 a, f32 b):f32 {
 }
 
 pub fn canvas_t.circle(*self, f32 cx, f32 cy, f32 radius, f32 width, color_t color) {
-    if radius <= 0.0 { return }
+    var prof_t0 = prof.prof_start()
+    if radius <= 0.0 { prof.prof_stop(16, prof_t0); return }
     var clip = self.bounds_clip()
     var outer = radius
     var ix0 = floor_i(max(cx - outer - 1.0, clip.x))
@@ -575,6 +612,7 @@ pub fn canvas_t.circle(*self, f32 cx, f32 cy, f32 radius, f32 width, color_t col
             if cov > 0.0 { self.blend_at(x, y, color, cov) }
         }
     }
+    prof.prof_stop(16, prof_t0)
 }
 
 fn is_left(f32 x0, f32 y0, f32 x1, f32 y1, f32 px, f32 py):f32 {
@@ -615,10 +653,11 @@ pub fn polygon_contains([[f32]] pts, f32 px, f32 py, fill_rule_t rule):bool {
 }
 
 pub fn canvas_t.fill_path(*self, path_t path, fill_rule_t rule, color_t color) {
+    var prof_t0 = prof.prof_start()
     var pts = path.polyline(0.4)
-    if pts.len() < 3 { return }
+    if pts.len() < 3 { prof.prof_stop(17, prof_t0); return }
     var bounds = path.bounds().intersect(self.bounds_clip())
-    if bounds.w <= 0.0 || bounds.h <= 0.0 { return }
+    if bounds.w <= 0.0 || bounds.h <= 0.0 { prof.prof_stop(17, prof_t0); return }
     var ix0 = floor_i(bounds.x)
     var iy0 = floor_i(bounds.y)
     var ix1 = ceil_i(bounds.right())
@@ -638,13 +677,15 @@ pub fn canvas_t.fill_path(*self, path_t path, fill_rule_t rule, color_t color) {
             }
         }
     }
+    prof.prof_stop(17, prof_t0)
 }
 
 pub fn canvas_t.fill_path_gradient(*self, path_t path, fill_rule_t rule, gradient_t grad, rect_t area) {
+    var prof_t0 = prof.prof_start()
     var pts = path.polyline(0.4)
-    if pts.len() < 3 { return }
+    if pts.len() < 3 { prof.prof_stop(17, prof_t0); return }
     var bounds = path.bounds().intersect(self.bounds_clip())
-    if bounds.w <= 0.0 || bounds.h <= 0.0 { return }
+    if bounds.w <= 0.0 || bounds.h <= 0.0 { prof.prof_stop(17, prof_t0); return }
     var ix0 = floor_i(bounds.x)
     var iy0 = floor_i(bounds.y)
     var ix1 = ceil_i(bounds.right())
@@ -669,6 +710,7 @@ pub fn canvas_t.fill_path_gradient(*self, path_t path, fill_rule_t rule, gradien
             }
         }
     }
+    prof.prof_stop(17, prof_t0)
 }
 
 pub fn canvas_t.stroke_path(*self, path_t path, stroke_style_t style, color_t color) {
@@ -838,6 +880,8 @@ pub fn frame_t.measure(*self, font_t font, string text):f32 {
 // alpha-blends the grayscale coverage into the canvas, clipped to
 // bounds_clip() (blend_at itself does not check clips).
 pub fn frame_t.text_ft(*self, font_t font, point_t at, string text, color_t color) {
+    var prof_t0 = prof.prof_start()
+    if prof_t0 != 0 { prof.prof_text_call() }
     var c = self.canvas_p as ptr<canvas_t>
     var scale = self.scale_v
     var line_h = font_line_height(font)
@@ -863,11 +907,15 @@ pub fn frame_t.text_ft(*self, font_t font, point_t at, string text, color_t colo
         }
         var adv = 0.0 as f32
         var face_id = ft_face_for(font)
+        var prof_lt0 = prof.prof_start()
         var g = font_ft.ft_glyph(face_id, cp, pixel_size, &adv)
+        prof.prof_stop(1, prof_lt0)
         if !g.present {
             // CJK fallback face, then the hollow-box fallback.
             if cp >= 0x2E80 {
+                var prof_ct0 = prof.prof_start()
                 g = font_ft.ft_glyph(ft_cjk_face_for(font), cp, pixel_size, &adv)
+                prof.prof_stop(1, prof_ct0)
             }
             if !g.present {
                 if cp >= 0x80 {
@@ -892,6 +940,7 @@ pub fn frame_t.text_ft(*self, font_t font, point_t at, string text, color_t colo
             // is bitmap_top pixels above the baseline (physical).
             var ox = (cur_x * scale) as int + g.left
             var oy = ((cur_y + font.size_v * 0.88) * scale) as int - g.top
+            var prof_bt0 = prof.prof_start()
             for int gy = 0; gy < g.rows; gy += 1 {
                 var py = oy + gy
                 if py < cy0 || py >= cy1 { continue }
@@ -904,6 +953,7 @@ pub fn frame_t.text_ft(*self, font_t font, point_t at, string text, color_t colo
                     }
                 }
             }
+            prof.prof_stop(2, prof_bt0)
         }
         if adv > 0.0 {
             cur_x += adv / scale
@@ -912,6 +962,7 @@ pub fn frame_t.text_ft(*self, font_t font, point_t at, string text, color_t colo
         }
         i += step
     }
+    prof.prof_stop(0, prof_t0)
 }
 
 // Draws one line (newlines advance downward). `at` is the top-left of the line box.

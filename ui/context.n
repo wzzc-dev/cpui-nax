@@ -2,6 +2,7 @@ mod ui
 
 import fmt
 import cpui.core as core
+import cpui.core.prof as prof
 
 // ---------------------------------------------------------------------------
 // FrameOutput and Context (ports context.rs, headless software renderer).
@@ -486,6 +487,7 @@ fn ctx_clamp_rect(core.rect_t r, core.rect_t bounds):core.rect_t {
 // overlapping areas are subtracted so each damaged pixel is counted
 // once. A moved control therefore damages only its old and new rects.
 fn ctx_dirty_compact([core.rect_t] list, core.rect_t bounds):[core.rect_t] {
+    var prof_t0 = prof.prof_start()
     [core.rect_t] clamped = []
     for int i = 0; i < list.len(); i += 1 {
         var cr = ctx_clamp_rect(list[i], bounds)
@@ -538,12 +540,14 @@ fn ctx_dirty_compact([core.rect_t] list, core.rect_t bounds):[core.rect_t] {
             if pieces[k].w > 0.0 && pieces[k].h > 0.0 { out.push(pieces[k]) }
         }
     }
+    prof.prof_stop(21, prof_t0)
     return out
 }
 
 // One immediate-mode frame: declare widgets with app.ui(&mut ui), resolve
 // interactions against the previous frame's layout, lay out, paint.
 pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t {
+    var prof_pre0 = prof.prof_start()
     var st = &self.state_v
     st.frame_index += 1
     if self.input.time > 0.0 {
@@ -711,6 +715,8 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
     } else {
         dirty = ctx_dirty_compact(dirty, bounds)
     }
+    prof.prof_stop(19, prof_pre0)
+    var prof_paint0 = prof.prof_start()
 
     // Paint onto the retained offscreen canvas. Full repaints clear and fill
     // the whole target; partial repaints fill/clear and paint only dirty rects.
@@ -718,6 +724,12 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
     cv.clear()
     if !full && dirty.len() == 0 {
         // Nothing changed: keep the existing pixels and snapshot untouched.
+        target.dirty = false
+    } else if prof.prof_enabled() && prof.prof_skip_paint() {
+        // CPUI_PAINT_PROFILE=1 + CPUI_PAINT_SKIP=1: measure build/layout/
+        // damage only, exactly as hello_static does for the static scene.
+        // Pixels and the snapshot are left untouched (no raster work), so
+        // this is a measurement-only path, never taken by default.
         target.dirty = false
     } else {
         var fr = core.frame_t.new(cv, target.scale_v * zoom, u.width_logical, u.height_logical, self.theme_v)
@@ -749,6 +761,7 @@ pub fn context_t.frame(*self, ptr<offscreen_t> target, app_t app):frame_output_t
         target.refresh_snapshot()
         target.dirty = false
     }
+    prof.prof_stop(20, prof_paint0)
     var damaged_area = 0.0 as f32
     if full {
         damaged_area = bounds.area()
